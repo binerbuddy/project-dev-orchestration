@@ -502,8 +502,8 @@ eq "QUEUE_LABEL default" "$("$BIN/project-env" --project beta QUEUE_LABEL)" "que
 D="$T/deps"; mkdir -p "$D" "$T/cfg-d/projects"
 printf '%s\n' '#!/usr/bin/env bash' 'echo "$PWD" >>"$SMOKE_NPM_CALLS"; sleep 1; mkdir -p node_modules && echo built >node_modules/marker' >"$T/fakenpm"
 chmod +x "$T/fakenpm"; export SMOKE_NPM_CALLS="$T/npm-calls"; : >"$SMOKE_NPM_CALLS"
-git init -q -b main "$D/app" && (cd "$D/app" && mkdir web ws && echo '{"name":"app"}' >package.json && echo '{"lockfileVersion":3}' >package-lock.json \
-  && echo '{"name":"web"}' >web/package.json && echo '{"lockfileVersion":3,"web":1}' >web/package-lock.json \
+git init -q -b main "$D/app" && (cd "$D/app" && mkdir web ws && echo '{"name":"app","dependencies":{"x":"1"}}' >package.json && echo '{"lockfileVersion":3}' >package-lock.json \
+  && echo '{"name":"web","dependencies":{"x":"1"}}' >web/package.json && echo '{"lockfileVersion":3,"web":1}' >web/package-lock.json \
   && echo '{"name":"ws","workspaces":["a"]}' >ws/package.json && echo '{"lockfileVersion":3}' >ws/package-lock.json \
   && git add -A && git -c user.email=s@x -c user.name=s commit -qm init)
 for w in 1 2 3 4 5; do git -C "$D/app" worktree add -q "$D/wt$w" -b "b$w"; done
@@ -542,6 +542,22 @@ touch -d '30 days ago' "$gone" "$old"
 out="$("${DL[@]}" --prune --project zeta --json)"
 eq "deps-link --prune: removes the unlinked old entry only" "$(jq -c '[.removed[].path]' <<<"$out")" "[\"$gone\"]"
 check "deps-link --prune: a linked entry stays, however old" test -d "$old/node_modules"
+# no dependencies (package.json {} and an empty lockfile) is skipped; npm making no node_modules still links,
+# and a half-built entry (a dir with no node_modules) is rebuilt instead of crashing the rename
+git init -q -b main "$D/bare" && (cd "$D/bare" && mkdir lib && echo '{}' >package.json && echo '{"lockfileVersion":3,"packages":{}}' >package-lock.json \
+  && echo '{"name":"lib","dependencies":{"y":"1"}}' >lib/package.json && echo '{"lockfileVersion":3,"packages":{"":{},"node_modules/y":{}}}' >lib/package-lock.json \
+  && git add -A && git -c user.email=s@x -c user.name=s commit -qm init)
+printf '%s\n' '#!/usr/bin/env bash' 'echo "$PWD" >>"$SMOKE_NPM_CALLS"' >"$T/fakenpm-none"; chmod +x "$T/fakenpm-none"
+printf 'ORG="zeta"\ndeclare -A REPO_ROOT=([bare]="%s")\nDEPS_CACHE_DIR="%s"\ndeclare -A DEPS_NPM_CMD=([bare]="%s")\n' \
+  "$D/bare" "$T/depcache" "$T/fakenpm-none" >"$T/cfg-d/projects/eta.env"
+DLE=(env PDO_CONFIG_DIRS="$T/cfg-d" "$BIN/deps-link" --project eta)
+k="$("${DLE[@]}" --check --json "$D/bare" | jq -r '.dirs[] | select(.dir == "lib") | .target')"
+mkdir -p "${k%/node_modules}"; echo '{}' >"${k%/node_modules}/package.json"
+out="$("${DLE[@]}" --json "$D/bare")"; rc=$?
+eq "deps-link: no dependencies is skipped; a half-built entry is rebuilt" "$rc $(jq -c '[.dirs[] | "\(.dir):\(.action)"]' <<<"$out")" '0 [".:skip","lib:built-and-linked"]'
+has "deps-link: the skip says why" "$(jq -r '.dirs[0].why' <<<"$out")" "no dependencies"
+check "deps-link: npm making no node_modules still gets an (empty) linked node_modules" test -d "$D/bare/lib/node_modules"
+eq "deps-link: the rebuilt entry is ok on a re-run" "$("${DLE[@]}" --json "$D/bare" | jq -r '.dirs[1].action')" ok
 check "spawn links deps for the new worktree" grep -q "pdo_deps_link_bg" "$BIN/spawn"
 check "resume-agent links deps (migrates old links)" grep -q "pdo_deps_link_bg" "$BIN/resume-agent"
 

@@ -28,7 +28,8 @@ Which dirs (project env):
   DEPS_CACHE_DIR           the cache root (default ~/.cache/pdo/node_modules)
   DEPS_CACHE_DAYS          --prune's age limit (default 14)
 Skipped, with the reason: npm workspace roots (their node_modules link back into the worktree, so
-it can't be shared) and lockfiles with file: or link: dependencies.
+it can't be shared), lockfiles with file: or link: dependencies, and package dirs with no
+dependencies (none in package.json and none in the lockfile).
 
 An existing node_modules symlink (e.g. to the main worktree's) is replaced. A real node_modules
 directory is the worktree's own install and is kept, unless --replace-dir (QC hooks use it).
@@ -55,6 +56,7 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import pdo_config  # noqa: E402
 
 DEFAULT_CMD = "npm ci --no-audit --no-fund"
+DEP_KEYS = ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies")
 
 
 def slug(s):
@@ -97,9 +99,20 @@ def unshareable(pkg_dir):
     if pkg.get("workspaces"):
         return "an npm workspace root (its node_modules links back into the worktree)"
     lock = open(os.path.join(pkg_dir, "package-lock.json"), encoding="utf-8").read()
+    if not any(pkg.get(k) for k in DEP_KEYS) and not locked_packages(lock):
+        return "no dependencies"
     if re.search(r'"(resolved|version)":\s*"(file|link):', lock) or '"link": true' in lock:
         return "has file:/link: dependencies"
     return None
+
+
+def locked_packages(lock):
+    """The lockfile's installed packages (v2/v3 "packages" minus the root entry, or v1 "dependencies")."""
+    try:
+        j = json.loads(lock)
+    except ValueError:
+        return True  # unreadable: let npm ci report it
+    return bool([k for k in (j.get("packages") or {}) if k] or j.get("dependencies"))
 
 
 def key_for(pkg_dir, cmd):
@@ -131,6 +144,9 @@ def build(entry, pkg_dir, cmd, log):
                                    env=dict(os.environ, HUSKY="0", CI="true"))
             if r.returncode != 0:
                 return f"`{' '.join(cmd)}` failed (exit {r.returncode}); see {log}"
+            os.makedirs(os.path.join(tmp, "node_modules"), exist_ok=True)  # npm makes none for no packages
+            if os.path.isdir(entry):
+                shutil.rmtree(entry)  # a half-built entry with no node_modules (we hold its lock)
             os.rename(tmp, entry)
             tmp = None
         finally:
@@ -146,7 +162,7 @@ def link_dir(cfg, repo, wt, d, a):
         return dict(row, action="skip", why="no package-lock.json")
     why = unshareable(pkg_dir)
     if why:
-        return dict(row, action="skip", why=why + ": run npm ci in the worktree")
+        return dict(row, action="skip", why=why if why == "no dependencies" else why + ": run npm ci in the worktree")
     cmd = command_for(cfg, repo, d)
     key = key_for(pkg_dir, cmd)
     entry = os.path.join(cfg["deps_cache_dir"], cfg["project"], f"{slug(repo)}-{slug(d if d != '.' else 'root')}", key)
