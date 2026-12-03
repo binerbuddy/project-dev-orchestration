@@ -371,7 +371,7 @@ footer{border-top:1px solid var(--line);padding-top:24px;font-size:13px;color:va
 <section id="design-lead">
   <span class="eyebrow">Role &middot; agent, in your place</span>
   <h2>The Design Lead</h2>
-  <p>A project can have a <b>Design Lead</b>: one standing agent that answers its agents' <b>product and design</b> questions for you, so fewer of them wait on you. It is a per-project switch (<code>DESIGN_LEAD=1</code>), optionally limited to some of the project's repos. Its authority comes from one document you approve, the <b>intent doc</b>: goals, non-goals, principles and an escalation list. Until you merge that doc, it decides nothing.</p>
+  <p>A project can have a <b>Design Lead</b>: one standing agent that answers its agents' <b>product and design</b> questions for you, so fewer of them wait on you. It is a per-project switch (<code>DESIGN_LEAD=1</code>), optionally limited to some of the project's repos, and optionally extended to one lane branch of another repo (<code>DESIGN_LEAD_LANES</code>: the issues labeled <code>base:&lt;branch&gt;</code> there ask it first). Its authority comes from one document you approve, the <b>intent doc</b>: goals, non-goals, principles and an escalation list. Until you merge that doc, it decides nothing.</p>
   <div class="tree" aria-label="Where the Design Lead sits">
     <div class="ws"><span class="wl">The chain</span>
       <ol>

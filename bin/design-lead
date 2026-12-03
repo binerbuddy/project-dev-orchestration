@@ -9,7 +9,8 @@ Usage: design-lead status [--project P] [--fetch] [--json]
 
 DESIGN_LEAD=1 gives a project one standing tab, DESIGN_LEAD_NAME (default "Design Lead (<project>)",
 bin/start-design-lead), that answers the product and design questions of the agents in its scope
-(DESIGN_LEAD_REPOS, default every repo the project runs) in the human's place. It is *active* only
+(DESIGN_LEAD_REPOS, default every repo the project runs, plus the issues labeled base:<branch> on its
+DESIGN_LEAD_LANES, "<repo>:<branch>") in the human's place. It is *active* only
 once its intent doc (DESIGN_LEAD_INTENT) is on its home repo's origin/main: the human approves the doc
 by merging it. Before that every question stays the human's, and `ask` refuses.
 
@@ -65,6 +66,25 @@ def address(dl):
     return None
 
 
+def issue_lane(cfg, dl, repo, num):
+    """The lane of <repo>#<num> when <repo> has one of the Design Lead's lanes: its agent's `lane`
+    metadata, else the issue's base:<branch> label (gh). None otherwise."""
+    if repo in dl["repos"] or not any(l.startswith(f"{repo}:") for l in dl.get("lanes") or []):
+        return None
+    try:
+        lane = json.load(open(os.path.join(cfg["state_dir"], "agents", f"{repo}-{num}.json"), encoding="utf-8")).get("lane")
+    except (OSError, ValueError):
+        lane = None
+    if lane:
+        return lane
+    r = subprocess.run(["gh", "issue", "view", str(num), "-R", f"{cfg['org']}/{repo}", "--json", "labels", "--jq", "[.labels[].name]"],
+                       capture_output=True, text=True, timeout=30)
+    try:
+        return pdo_config.lane_label(json.loads(r.stdout)) or ""
+    except ValueError:
+        return ""
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("action", choices=("status", "address", "ask", "reply", "escalate"))
@@ -90,7 +110,7 @@ def main():
             open(hb, "w").close()
         except OSError:
             pass
-        out = {"name": dl["name"], "active": pdo_config.design_lead_active(cfg), "repos": dl["repos"],
+        out = {"name": dl["name"], "active": pdo_config.design_lead_active(cfg), "repos": dl["repos"], "lanes": dl.get("lanes") or [],
                "home_repo": dl["home_repo"], "worktree": os.path.join((cfg.get("worktree_parent") or {}).get(dl["home_repo"], ""), dl["worktree"]),
                "branch": dl["branch"], "intent": dl["intent"], "log": dl["log"], "notes": dl.get("notes") or None,
                "live_answer": dl.get("live_answer"), "address": address(dl),
@@ -98,7 +118,7 @@ def main():
         if a.json:
             print(json.dumps(out))
         else:
-            print(f"{out['name']} ({' '.join(out['repos'])}): " + ("active" if out["active"] else "not active (intent doc not on main yet)")
+            print(f"{out['name']} ({' '.join(out['repos'] + out['lanes'])}): " + ("active" if out["active"] else "not active (intent doc not on main yet)")
                   + f", live answering {'on' if out['live_answer'] else 'off'}, " + (out["address"] or "not running"))
             for k in ("held", "escalated"):
                 for q, v in out[k].items():
@@ -114,8 +134,8 @@ def main():
         sys.exit(f"usage: design-lead {a.action} <repo> <issue#> ...")
     repo, num = a.args[0], int(a.args[1].lstrip("#"))
     key, rest = f"{repo}#{num}", a.args[2:]
-    if not pdo_config.design_lead_in_scope(cfg, repo):
-        sys.exit(f"design-lead: {repo} isn't in {dl['name']}'s scope ({' '.join(dl['repos'])}): ask the human")
+    if not pdo_config.design_lead_in_scope(cfg, repo, num, issue_lane(cfg, dl, repo, num)):
+        sys.exit(f"design-lead: {repo}#{num} isn't in {dl['name']}'s scope ({' '.join(dl['repos'] + dl.get('lanes', []))}): ask the human")
     now = int(time.time())
     if a.action == "ask":
         if not rest:

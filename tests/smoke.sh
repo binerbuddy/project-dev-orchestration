@@ -1492,6 +1492,21 @@ rm -f "$T/state/agents/widget-77.json"
 out="$(DESIGN_LEAD=1 "$BIN/design-lead" ask widget 12 "which layout?" --project acme 2>&1)"; rc=$?
 eq "design-lead ask: refused (exit 3) before approval, so the worker asks the human" "$rc $(grep -c "ask the human" <<<"$out")" "3 1"
 check "design-lead ask: refused for a repo out of scope" bash -c '! DESIGN_LEAD=1 DESIGN_LEAD_REPOS=docs "$0/design-lead" ask widget 12 "q?" --project acme' "$BIN"
+# DESIGN_LEAD_LANES: an issue on a lane branch of a repo otherwise out of scope is the Design Lead's too
+eq "design-lead: DESIGN_LEAD_LANES in the config" "$(DESIGN_LEAD=1 DESIGN_LEAD_REPOS=docs DESIGN_LEAD_LANES="widget:feat/api" "$BIN/pdo-config" --project acme | jq -c .design_lead.lanes)" '["widget:feat/api"]'
+check "design-lead: a malformed lane is refused" bash -c '! DESIGN_LEAD=1 DESIGN_LEAD_LANES=widget "$0/pdo-config" --project acme' "$BIN"
+mkdir -p "$T/dlstate/agents"; echo '{"repo":"widget","number":31,"lane":"feat/api"}' >"$T/dlstate/agents/widget-31.json"
+echo '{"repo":"widget","number":32,"lane":"feat/other"}' >"$T/dlstate/agents/widget-32.json"
+DLCL='{"project": "acme", "state_dir": "'"$T"'/dlstate", "repo_root": {"widget": "'"$DLR"'"}, "design_lead": {"name": "Design Lead (acme)", "repos": ["docs"], "lanes": ["widget:feat/api"], "home_repo": "widget", "intent": "docs/intent.md", "escalate_hours": 2}}'
+eq "design-lead: in scope by repo, or by its agent's lane; other lanes and no lane stay the human's" "$(python3 -c "$DLPY"'
+print([c.design_lead_in_scope(cfg, r, n) for r, n in (("docs", 1), ("widget", 31), ("widget", 32), ("widget", 33))],
+      c.design_lead_in_scope(cfg, "widget", lane="feat/api"), c.design_lead_in_scope(cfg, "widget", 31, lane=""))' "$BIN" "$DLCL")" "[True, True, False, False] True False"
+cp "$T/dlstate/agents/widget-31.json" "$T/dlstate/agents/widget-32.json" "$T/state/agents/"
+out="$(DESIGN_LEAD=1 DESIGN_LEAD_REPOS=docs DESIGN_LEAD_LANES="widget:feat/api" "$BIN/design-lead" ask widget 31 "q?" --project acme 2>&1)"; rc=$?
+eq "design-lead ask: a lane issue passes the scope check (then waits for approval)" "$rc $(grep -c "isn't approved yet" <<<"$out")" "3 1"
+out="$(DESIGN_LEAD=1 DESIGN_LEAD_REPOS=docs DESIGN_LEAD_LANES="widget:feat/api" "$BIN/design-lead" ask widget 32 "q?" --project acme 2>&1)"; rc=$?
+eq "design-lead ask: another lane is out of scope" "$rc $(grep -c "isn't in Design Lead (acme)'s scope" <<<"$out")" "1 1"
+rm -f "$T/state/agents/widget-31.json" "$T/state/agents/widget-32.json" "$T/dlstate/agents/widget-3"[12].json
 eq "design-lead: escalate, then reply clears the hold and the escalation" "$(DESIGN_LEAD=1 "$BIN/design-lead" escalate widget 12 "outward-facing" --project acme >/dev/null
 DESIGN_LEAD=1 "$BIN/design-lead" status --project acme --json | jq -c '[.active, (.escalated | keys), .address]'
 DESIGN_LEAD=1 "$BIN/design-lead" reply widget 12 answered "B" --project acme >/dev/null

@@ -279,9 +279,23 @@ def design_lead_write_state(cfg, st):
     os.replace(p + ".tmp", p)
 
 
-def design_lead_in_scope(cfg, repo):
+def design_lead_in_scope(cfg, repo, number=None, lane=None):
+    """True when <repo> is in the Design Lead's scope (DESIGN_LEAD_REPOS), or issue <number> is on one of
+    its lanes (DESIGN_LEAD_LANES, "<repo>:<branch>"): <lane>, else its agent's `lane` metadata (spawn
+    writes it from the issue's base:<branch> label)."""
     dl = cfg.get("design_lead") or {}
-    return bool(dl) and repo in (dl.get("repos") or [])
+    if not dl:
+        return False
+    if repo in (dl.get("repos") or []):
+        return True
+    lanes = dl.get("lanes") or []
+    if lane is None and number is not None and any(l.startswith(f"{repo}:") for l in lanes):
+        try:
+            meta = json.load(open(os.path.join(cfg["state_dir"], "agents", f"{repo}-{number}.json"), encoding="utf-8"))
+        except (OSError, ValueError, KeyError):
+            meta = {}
+        lane = meta.get("lane")
+    return bool(lane) and f"{repo}:{lane}" in lanes
 
 
 def design_lead_active(cfg):
@@ -297,8 +311,8 @@ def design_lead_active(cfg):
 
 def design_lead_route(cfg, repo, number, hours):
     """Who answers a question from <repo>#<number> that has waited <hours>: ("design-lead", None), or
-    ("human", why), where why is None when no active Design Lead covers <repo>."""
-    if not design_lead_in_scope(cfg, repo) or not design_lead_active(cfg):
+    ("human", why), where why is None when no active Design Lead covers <repo> (or its lane)."""
+    if not design_lead_in_scope(cfg, repo, number) or not design_lead_active(cfg):
         return "human", None
     esc = (design_lead_state(cfg).get("escalated") or {}).get(f"{repo}#{number}")
     if esc:

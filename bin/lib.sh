@@ -199,6 +199,7 @@ pdo_finalize() {
   DESIGN_LEAD="${DESIGN_LEAD:-0}"
   DESIGN_LEAD_NAME="${DESIGN_LEAD_NAME:-Design Lead ($PROJECT)}"
   DESIGN_LEAD_REPOS="${DESIGN_LEAD_REPOS:-}"          # its scope (default: every repo the project runs)
+  DESIGN_LEAD_LANES="${DESIGN_LEAD_LANES:-}"          # also in scope: issues labeled base:<branch> on these "<repo>:<branch>" lanes
   DESIGN_LEAD_HOME_REPO="${DESIGN_LEAD_HOME_REPO:-}"  # holds its worktree, intent doc and log (default: PRIMARY_REPO if in scope, else the first)
   DESIGN_LEAD_MODEL="${DESIGN_LEAD_MODEL:-$DEFAULT_MODEL}"
   DESIGN_LEAD_WORKTREE="${DESIGN_LEAD_WORKTREE:-design-lead}"   # its worktree under the home repo's WORKTREE_PARENT
@@ -208,6 +209,9 @@ pdo_finalize() {
   DESIGN_LEAD_NOTES="${DESIGN_LEAD_NOTES:-}"                   # optional: its start brief (a markdown file)
   DESIGN_LEAD_ESCALATE_HOURS="${DESIGN_LEAD_ESCALATE_HOURS:-2}" # held unanswered this long: the human's
   DESIGN_LEAD_LIVE_ANSWER="${DESIGN_LEAD_LIVE_ANSWER:-0}"       # 1 = it may also answer a question menu on screen (`answer --design-lead`)
+  local dl_lane; for dl_lane in $DESIGN_LEAD_LANES; do
+    [[ "$dl_lane" == ?*:?* ]] || pdo_die "DESIGN_LEAD_LANES: '$dl_lane' isn't <repo>:<branch>"
+  done
   # board Status and label vocabulary (today's names are the defaults)
   CWT_STATUS="${CWT_STATUS:-Claude Work This}"
   QUEUE_LABEL="${QUEUE_LABEL-queue:work}"   # board-less projects (no PROJECT_NUMBER): the issue label that is the queue
@@ -464,7 +468,7 @@ pdo_config_json() {
     --arg aqc_rounds "$AGENT_QC_MAX_ROUNDS" --arg aqc_notes "$AGENT_QC_NOTES" --argjson aqc_notes_by_repo "$aqc_notes_by_repo" --arg aqc_skill "$AGENT_QC_SKILL" \
     --arg aqc_review_hook "$AGENT_QC_REVIEW_HOOK" \
     --argjson lanes "$lanes" --arg lane_hook "${LANE_HOOK:-}" --arg orch_notes "${ORCHESTRATOR_NOTES:-}" \
-    --arg dl "$DESIGN_LEAD" --arg dl_name "$DESIGN_LEAD_NAME" --arg dl_repos "$DESIGN_LEAD_REPOS" --arg dl_home "$DESIGN_LEAD_HOME_REPO" \
+    --arg dl "$DESIGN_LEAD" --arg dl_name "$DESIGN_LEAD_NAME" --arg dl_repos "$DESIGN_LEAD_REPOS" --arg dl_lanes "$DESIGN_LEAD_LANES" --arg dl_home "$DESIGN_LEAD_HOME_REPO" \
     --arg dl_model "$DESIGN_LEAD_MODEL" --arg dl_skill "$DESIGN_LEAD_SKILL" --arg dl_wt "$DESIGN_LEAD_WORKTREE" \
     --arg dl_branch "$DESIGN_LEAD_BRANCH" --arg dl_intent "$DESIGN_LEAD_INTENT" --arg dl_log "$DESIGN_LEAD_LOG" \
     --arg dl_notes "$DESIGN_LEAD_NOTES" --arg dl_hours "$DESIGN_LEAD_ESCALATE_HOURS" --arg dl_live "$DESIGN_LEAD_LIVE_ANSWER" \
@@ -494,7 +498,7 @@ pdo_config_json() {
       design_lead: (if $dl != "1" then null else
         ($dl_repos | split(" ") | map(select(length > 0))) as $listed
         | (if ($listed | length) > 0 then $listed else ($roots | keys) - $managed end) as $scope
-        | {name: $dl_name, repos: $scope,
+        | {name: $dl_name, repos: $scope, lanes: ($dl_lanes | split(" ") | map(select(length > 0))),
            home_repo: (if $dl_home != "" then $dl_home elif ($scope | index($primary)) != null then $primary else $scope[0] end),
            model: $dl_model, skill: $dl_skill, worktree: $dl_wt, branch: $dl_branch, intent: $dl_intent, log: $dl_log,
            notes: $dl_notes, escalate_hours: ($dl_hours | tonumber? // 2), live_answer: ($dl_live == "1")} end),
@@ -508,6 +512,7 @@ pdo_config_json() {
       max_active: ($max_active | if . == "" then null else tonumber end),
       max_active_per_repo: ($max_per_repo | if . == "" then null else tonumber end), max_active_by_repo: $max_by_repo,
       spawn_mem_floor_mb: ($mem_floor | tonumber? // 3072), spawn_mem_reserve_min: ($mem_hold | tonumber? // 10),
+      question_grace_min: ($q_grace | tonumber? // 60),
       weekly_ceiling: ($weekly | if . == "" then null else tonumber end),
       five_hour_ceiling: ($five | if . == "" then null else tonumber end),
       manager: $manager, manager_slug: $manager_slug, claim_assigns: ($claim_assigns == "1"),

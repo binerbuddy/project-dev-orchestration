@@ -75,8 +75,8 @@ def main():
     who = "The human"
     if a.design_lead:
         dl = cfg.get("design_lead")
-        if not pdo_config.design_lead_in_scope(cfg, a.repo):
-            refuse(f"{a.repo} has no Design Lead (DESIGN_LEAD=1, DESIGN_LEAD_REPOS)")
+        if not pdo_config.design_lead_in_scope(cfg, a.repo, lane=meta.get("lane") or ""):
+            refuse(f"{a.repo}#{a.number} has no Design Lead (DESIGN_LEAD=1, DESIGN_LEAD_REPOS, DESIGN_LEAD_LANES)")
         if not pdo_config.design_lead_active(cfg):
             refuse(f"{dl['name']}'s intent doc isn't approved yet: the human answers")
         who = f"{dl['name']}, answering for the human,"

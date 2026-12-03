@@ -289,7 +289,8 @@ watcher).
 - **Design Lead (2026-11-11).** `DESIGN_LEAD=1` gives a project one standing tab (`DESIGN_LEAD_NAME`, default
   "Design Lead (<project>)"; `bin/start-design-lead`, skill project-design-lead, `DESIGN_LEAD_MODEL`) that answers
   the product and design questions and gates of the agents in its scope (`DESIGN_LEAD_REPOS`, default every repo)
-  in the human's place. It sits beside the project's manager: the manager runs workers and slots, and on product
+  in the human's place, plus the issues of other repos labeled `base:<branch>` for its `DESIGN_LEAD_LANES`
+  (`<repo>:<branch>`: the lane's agents ask it first; its "always the human's" list still holds). It sits beside the project's manager: the manager runs workers and slots, and on product
   and design the Design Lead's word wins. Its authority comes from an intent doc the human approves by merging it
   (`DESIGN_LEAD_INTENT` on the home repo's origin/main: `bin/design-lead` reports `active`); before that it only
   drafts and interviews, and the engine refuses its answers.
