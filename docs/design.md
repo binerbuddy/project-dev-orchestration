@@ -276,6 +276,16 @@ watcher).
     `/var/lib/pdo-gate` when it exists (owner the engine's user, a group for the job's user, setgid 2770). Writes
     replace files by rename and the lock is taken on a read-only descriptor, so neither side needs write access
     to the other's files. A job's floor defaults to the one the engine last used.
+  - **Heavy jobs (2026-12-03).** `mem-gate run --mb N [--slot NAME] [--wait S] -- <cmd>` wraps a heavy command an
+    agent runs (a memory-hungry verify harness): it waits up to S seconds (default 3600) for room under the same
+    formula, runs the command, and releases when it ends; refused, it exits 4 without running it. While the job
+    runs, its reservation shrinks to N minus its process tree's RSS, so its memory is never counted twice, and a
+    runner that died holds nothing. `--slot` lets one job of that name run at a time, machine-wide. It prints the
+    job's peak RSS at the end, so one run measures what N should be. A repo's profile names the command to use.
+  - **Orphaned browsers (2026-12-03).** `bin/browser-sweep` (every 15 minutes, from each watcher) stops
+    automation browsers (Playwright's, or `--enable-automation` with a debugging pipe or port) whose driver is
+    gone: no node, claude, codex, python or other driver among their ancestors, and older than 10 minutes. A
+    live session's MCP browser and a person's own browser are never touched.
 - **Design Lead (2026-11-11).** `DESIGN_LEAD=1` gives a project one standing tab (`DESIGN_LEAD_NAME`, default
   "Design Lead (<project>)"; `bin/start-design-lead`, skill project-design-lead, `DESIGN_LEAD_MODEL`) that answers
   the product and design questions and gates of the agents in its scope (`DESIGN_LEAD_REPOS`, default every repo)

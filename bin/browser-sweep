@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""browser-sweep — stop automation browsers whose driver is gone (they hold hundreds of MB each).
+
+Usage: browser-sweep [--min-age MIN] [--dry-run] [--json]
+
+A Playwright (or other automation) browser lives as long as the process that drives it: an agent's
+Playwright MCP server, a test run, a QC script. When that driver dies without closing it (an agent
+killed or hibernated, a QC run ended), the browser is reparented and keeps its memory until reboot.
+
+A browser root is swept when all of these hold:
+  - it is a Chromium-family browser process (chromium, chrome, chrome-headless-shell, headless_shell)
+    whose parent isn't one, owned by this user;
+  - it was launched for automation: an `ms-playwright` path, a `playwright` user-data-dir, or
+    --remote-debugging-pipe / --remote-debugging-port together with --enable-automation;
+  - no ancestor is a driver (node, npm, npx, claude, codex, python, pytest, dotnet, java, bun, deno,
+    tsx): its driver is gone, so nothing will ever close it. A live session's MCP browser (an
+    ancestor is that session's node or claude) is never touched, nor is a person's own browser (no
+    automation flags);
+  - it is older than --min-age minutes (BROWSER_SWEEP_MIN, default 10).
+The root and all its descendants get SIGTERM, then SIGKILL after 5 s. Every engine project's watcher
+runs it at most every 15 minutes.
+
+--dry-run   list what would be stopped, stop nothing
+--json      one JSON line: {"freed_mb", "stopped": [{"pid", "mb", "age_min", "profile"}]}
+"""
+import argparse
+import json
+import os
+import re
+import signal
+import sys
+import time
+
+sys.dont_write_bytecode = True  # keep the engine checkout free of __pycache__
+
+BROWSER = re.compile(r"^(chromium|chromium-browser|chrome|google-chrome|chrome-headless-shell|headless_shell)$")
+DRIVERS = {"node", "nodejs", "npm", "npx", "claude", "codex", "python", "python3", "pytest", "dotnet", "java",
+           "bun", "deno", "tsx", "MainThread"}
+UID = os.getuid()
+
+
+def snapshot():
+    """pid -> {comm, ppid, argv, uid, start} from one pass over /proc."""
+    hz, boot = os.sysconf("SC_CLK_TCK"), None
+    for line in open("/proc/stat", encoding="utf-8"):
+        if line.startswith("btime "):
+            boot = int(line.split()[1])
+    procs = {}
+    for d in os.listdir("/proc"):
+        if not d.isdigit():
+            continue
+        try:
+            st = open(f"/proc/{d}/stat", encoding="utf-8", errors="replace").read()
+            rest = st[st.rindex(")") + 2:].split()
+            argv = open(f"/proc/{d}/cmdline", "rb").read().split(b"\0")
+            procs[int(d)] = {
+                "comm": st[st.index("(") + 1:st.rindex(")")],
+                "ppid": int(rest[1]),
+                "start": boot + int(rest[19]) / hz,
+                "argv": [a.decode(errors="replace") for a in argv if a],
+                "uid": os.stat(f"/proc/{d}").st_uid,
+                "rss_mb": int(open(f"/proc/{d}/statm").read().split()[1]) * os.sysconf("SC_PAGE_SIZE") / 1048576,
+            }
+        except (OSError, ValueError, IndexError):
+            continue
+    return procs
+
+
+def is_browser(p):
+    exe = os.path.basename(p["argv"][0]) if p["argv"] else ""
+    return bool(BROWSER.match(p["comm"]) or BROWSER.match(exe))
+
+
+def automated(p):
+    cmd = " ".join(p["argv"])
+    udd = re.search(r"--user-data-dir=(\S+)", cmd)
+    return ("ms-playwright" in cmd or (udd and "playwright" in udd.group(1))
+            or ("--enable-automation" in cmd and re.search(r"--remote-debugging-(pipe|port)", cmd)))
+
+
+def has_driver(procs, pid):
+    seen = set()
+    p = procs.get(pid, {}).get("ppid")
+    while p and p not in seen and p in procs:
+        seen.add(p)
+        q = procs[p]
+        names = {q["comm"]} | ({os.path.basename(q["argv"][0])} if q["argv"] else set())
+        if names & DRIVERS:
+            return True
+        p = q["ppid"]
+    return False
+
+
+def descendants(procs, root):
+    kids = {}
+    for pid, p in procs.items():
+        kids.setdefault(p["ppid"], []).append(pid)
+    out, todo = [], [root]
+    while todo:
+        p = todo.pop()
+        out.append(p)
+        todo.extend(kids.get(p, []))
+    return out
+
+
+def orphans(procs, min_age):
+    now = time.time()
+    for pid, p in procs.items():
+        par = procs.get(p["ppid"])
+        if p["uid"] != UID or not is_browser(p) or (par and is_browser(par)) or not automated(p):
+            continue
+        if now - p["start"] < min_age * 60 or has_driver(procs, pid):
+            continue
+        udd = re.search(r"--user-data-dir=(\S+)", " ".join(p["argv"]))
+        yield pid, {"profile": udd.group(1) if udd else "", "age_min": round((now - p["start"]) / 60)}
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--min-age", type=float, default=float(os.environ.get("BROWSER_SWEEP_MIN", "10")))
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--json", action="store_true")
+    a = ap.parse_args()
+    procs = snapshot()
+    stopped, victims = [], []
+    for pid, info in orphans(procs, a.min_age):
+        tree = descendants(procs, pid)
+        stopped.append(dict(pid=pid, mb=round(sum(procs[t]["rss_mb"] for t in tree if t in procs)), **info))
+        victims.extend(tree)
+    if not a.dry_run and victims:
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            for t in victims:
+                try:
+                    os.kill(t, sig)
+                except OSError:
+                    pass
+            if sig == signal.SIGTERM:
+                deadline = time.time() + 5
+                while time.time() < deadline and any(os.path.exists(f"/proc/{t}") for t in victims):
+                    time.sleep(0.2)
+    freed = sum(s["mb"] for s in stopped)
+    if a.json:
+        print(json.dumps({"freed_mb": freed, "stopped": stopped, "dry_run": a.dry_run}))
+    else:
+        verb = "would stop" if a.dry_run else "stopped"
+        for s in stopped:
+            print(f"{verb} pid {s['pid']} ({s['mb']} MB, {s['age_min']} min old) {s['profile']}")
+        print(f"browser-sweep: {verb} {len(stopped)} orphaned browser(s), {freed} MB")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

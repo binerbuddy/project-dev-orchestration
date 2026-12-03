@@ -581,6 +581,32 @@ def tmp_sweep(project):
     return events
 
 
+BROWSER_SWEEP_EVERY = 900
+
+
+def browser_sweep():
+    """At most every 15 minutes, bin/browser-sweep stops automation browsers whose driver is gone (an
+    agent's MCP server or a QC run that died without closing them). A quiet event when it stopped any."""
+    if os.environ.get("PDO_BROWSER_SWEEP") == "0":  # tests: never sweep the real machine's browsers
+        return []
+    stamp = os.path.join(STATE_DIR, "browser-sweep.at")
+    try:
+        if time.time() - os.path.getmtime(stamp) < BROWSER_SWEEP_EVERY:
+            return []
+    except OSError:
+        pass
+    open(stamp, "w").close()
+    try:
+        r = subprocess.run([os.path.join(HERE, "bin", "browser-sweep"), "--json"],
+                           capture_output=True, text=True, timeout=60)
+        out = json.loads(r.stdout)
+    except (subprocess.TimeoutExpired, ValueError):
+        return []
+    n = len(out.get("stopped") or [])
+    return [{"type": "browsers_swept", "quiet": True,
+             "detail": f"stopped {n} orphaned browser(s), freed {out.get('freed_mb', 0):.0f} MB"}] if n else []
+
+
 def release_finished_claims(project, repos):
     """Finished agents (closed out, or hibernated and then merged or closed: done_tracking) whose
     managed-by claim label is still recorded as on: bin/claim --release. Metadata-only scan, so a
@@ -975,6 +1001,7 @@ def closeout_only(project, state_file):
     sm_ag, fresh = self_managed(CFG["org"], prev, gql_left is not None and gql_left < GRAPHQL_RESERVE)
     ev = auto_hibernate(project, sm_ag, closeout_only=True) if fresh else []
     ev += tmp_sweep(project)
+    ev += browser_sweep()
     ps = prev.get("self_managed_agents", {})
     for k, a in sm_ag.items():
         if a.get("stalled_long") and not ps.get(k, {}).get("stalled_long"):
@@ -1257,6 +1284,7 @@ def main():
             quiet += fresh
             quiet += release_finished_claims(a.project, load_repos(a.project)[1])
             quiet += tmp_sweep(a.project)
+            quiet += browser_sweep()
             quiet += lanes_moved(a.project, prev, cur)
         ev = (events(prev, cur) if prev else [{"type": "first_run"}]) + hook_wake  # the hook dedupes itself
         if not a.peek:

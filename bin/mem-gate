@@ -5,6 +5,8 @@ Usage: mem-gate reserve --project P [--repo R] [--agent NAME]   check; on yes re
        mem-gate reserve --mb N --agent LABEL [--hold-min M] [--floor-mb F] [--wait S]
                                                                  an external job (a CI runner's): no project
        mem-gate release --agent LABEL                            drop LABEL's reservations (the job ended)
+       mem-gate run --mb N [--agent LABEL] [--slot NAME] [--wait S] [--floor-mb F] -- <cmd...>
+                                                                 a heavy job: wait for room, run, release
        mem-gate status [--json]                                  what is free and reserved now
 
 A new agent needs its repo's AGENT_MB_BY_REPO, else its project's AGENT_MB or RESOURCE_PROFILE MB
@@ -26,6 +28,15 @@ job-completed hook) ends the hold early. This mode needs only python3's stdlib, 
 engine checkout runs as another user
 (`sudo install -m 755 bin/mem-gate /usr/local/bin/pdo-mem-gate`; reinstall after an engine update).
 
+Heavy jobs (run): `mem-gate run --mb N -- npm run verify:x` reserves N MB under the same lock and
+formula as an external job (waiting up to --wait S, default 3600, then exit 4 without running), runs the
+command, and releases when it ends, whatever its exit. While it runs, the reservation shrinks to what
+the job has yet to grow into (N minus its process tree's RSS, checked every 5 s), so its memory is never
+counted twice; a reservation whose runner died is dropped. --slot NAME also lets only one job of that
+name run at a time, machine-wide (two agents' runs of one heavy harness queue). On exit it prints
+"mem-gate run: <label> peak <P> MB (reserved N MB)" on stderr, so one run measures a job's peak. The
+exit code is the command's (128+signal when a signal ended it); SIGTERM and SIGHUP are passed on to it.
+
 The lock and the reservations live in $PDO_GATE_DIR, else /var/lib/pdo-gate when it exists (a gate
 shared with other Unix users: a group-writable setgid dir; files are replaced by rename and the lock is
 taken on a read-only descriptor, so it works across users without a shared umask), else
@@ -35,6 +46,8 @@ import argparse
 import fcntl
 import json
 import os
+import signal
+import subprocess
 import sys
 import time
 
@@ -81,22 +94,69 @@ def mem_available_mb():
     raise RuntimeError("no MemAvailable in /proc/meminfo")
 
 
+def pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True  # another user's runner (a shared gate dir)
+    return True
+
+
 def live(reservations, now):
-    return [r for r in reservations if r.get("until", 0) > now]
+    """Unexpired reservations; a run's reservation lasts as long as its runner (pid) does."""
+    return [r for r in reservations if r.get("until", 0) > now and (not r.get("pid") or pid_alive(r["pid"]))]
+
+
+def tree_rss_mb(root):
+    """RSS of <root> and all its descendants, from one /proc snapshot."""
+    kids, rss = {}, {}
+    for d in os.listdir("/proc"):
+        if not d.isdigit():
+            continue
+        try:
+            st = open(f"/proc/{d}/stat", encoding="utf-8", errors="replace").read()
+            ppid = int(st[st.rindex(")") + 2:].split()[1])
+            rss[int(d)] = int(open(f"/proc/{d}/statm").read().split()[1]) * os.sysconf("SC_PAGE_SIZE")
+        except (OSError, ValueError, IndexError):
+            continue
+        kids.setdefault(ppid, []).append(int(d))
+    total, todo, seen = 0, [root], set()
+    while todo:
+        p = todo.pop()
+        if p in seen:
+            continue
+        seen.add(p)
+        total += rss.get(p, 0)
+        todo.extend(kids.get(p, []))
+    return total // 1048576
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("action", choices=("reserve", "release", "status"))
+    ap.add_argument("action", choices=("reserve", "release", "status", "run"))
     ap.add_argument("--project")
     ap.add_argument("--repo")
     ap.add_argument("--agent", default="")
     ap.add_argument("--mb", type=int, help="an external job's MB (no project config)")
     ap.add_argument("--hold-min", type=int)
     ap.add_argument("--floor-mb", type=int)
-    ap.add_argument("--wait", type=int, default=0, help="seconds to retry a refusal before exit 4")
+    ap.add_argument("--wait", type=int, help="seconds to retry a refusal before exit 4 (run: 3600, else 0)")
+    ap.add_argument("--slot", help="run: one job of this name at a time, machine-wide")
     ap.add_argument("--json", action="store_true")
-    a = ap.parse_args()
+    argv = sys.argv[1:]
+    cut = argv.index("--") if "--" in argv else len(argv)  # run: everything after -- is the job
+    a = ap.parse_args(argv[:cut])
+    a.cmd = argv[cut + 1:]
+    if a.action == "run":
+        if a.mb is None or not a.cmd:
+            ap.error("run needs --mb N and -- <command...>")
+        a.agent = a.agent or f"run:{os.path.basename(a.cmd[0])}:{os.getpid()}"
+    elif a.cmd:
+        ap.error(f"unexpected arguments: {' '.join(a.cmd)}")
+    if a.wait is None:
+        a.wait = 3600 if a.action == "run" else 0
     if a.action == "reserve" and a.mb is None and not a.project:
         ap.error("reserve needs --project, or --mb for an external job")
     if a.mb is not None and not a.agent:
@@ -115,23 +175,83 @@ def main():
         need = a.mb
         floor = a.floor_mb or int(read_json(os.path.join(d, "floor.json"), {}).get("floor_mb") or 3072)
         hold = (a.hold_min or 10) * 60
+    gated = a.action in ("reserve", "run")
     deadline = time.time() + max(a.wait, 0)
     while True:
-        rc = decide(a, cfg, d, path, need if a.action == "reserve" else 0, floor if a.action == "reserve" else 0,
-                    hold if a.action == "reserve" else 0, quiet=time.time() + 2 <= deadline)
+        rc = decide(a, cfg, d, path, need if gated else 0, floor if gated else 0,
+                    hold if gated else 0, quiet=time.time() + 2 <= deadline)
         if rc != REFUSED or time.time() + 2 > deadline:
-            return rc
+            break
         time.sleep(2)
+    if a.action != "run" or rc != 0:
+        return rc
+    return run(a, d, path, need)
+
+
+def update(d, path, label, mb):
+    """Set <label>'s reservation to <mb> under the gate lock."""
+    with gate_lock(d):
+        res = live(read_json(path, []), int(time.time()))
+        for r in res:
+            if r.get("agent") == label:
+                r["mb"] = mb
+        write_json(path, res)
+
+
+def run(a, d, path, need):
+    """Run the job under its reservation, shrink the reservation as the job grows, release at the end."""
+    peak = 0
+    try:
+        child = subprocess.Popen(a.cmd)
+    except OSError as e:
+        print(f"mem-gate run: can't start {a.cmd[0]}: {e}", file=sys.stderr)
+        release(d, path, a.agent)
+        return 127
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, lambda n, _f: child.send_signal(n))
+    try:
+        while True:
+            try:
+                rc = child.wait(timeout=5)
+                break
+            except subprocess.TimeoutExpired:
+                pass
+            except KeyboardInterrupt:  # the job got the same SIGINT from the terminal: let it finish
+                continue
+            used = tree_rss_mb(child.pid)
+            peak = max(peak, used)
+            update(d, path, a.agent, max(0, need - used))
+    finally:
+        release(d, path, a.agent)
+    print(f"mem-gate run: {a.agent} peak {peak} MB (reserved {need} MB)", file=sys.stderr)
+    return rc if rc >= 0 else 128 - rc
+
+
+def release(d, path, label):
+    with gate_lock(d):
+        write_json(path, [r for r in live(read_json(path, []), int(time.time())) if r.get("agent") != label])
+
+
+class gate_lock:
+    """The machine-wide gate lock (works on a read-only fd, so across users)."""
+    def __init__(self, d):
+        self.path = os.path.join(d, "lock")
+
+    def __enter__(self):
+        try:
+            fd = os.open(self.path, os.O_RDONLY | os.O_CREAT, 0o664)
+        except PermissionError:
+            fd = os.open(self.path, os.O_RDONLY)
+        self.f = os.fdopen(fd)
+        fcntl.flock(self.f, fcntl.LOCK_EX)
+        return self.f
+
+    def __exit__(self, *_):
+        self.f.close()
 
 
 def decide(a, cfg, d, path, need, floor, hold, quiet):
-    lp = os.path.join(d, "lock")
-    try:
-        fd = os.open(lp, os.O_RDONLY | os.O_CREAT, 0o664)
-    except PermissionError:
-        fd = os.open(lp, os.O_RDONLY)
-    with os.fdopen(fd) as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)  # one decision at a time, machine-wide (works on a read-only fd)
+    with gate_lock(d):  # one decision at a time, machine-wide
         now = int(time.time())
         res = live(read_json(path, []), now)
         avail = mem_available_mb()
@@ -139,7 +259,8 @@ def decide(a, cfg, d, path, need, floor, hold, quiet):
         if a.action == "status":
             out = {"gate_dir": d, "avail_mb": avail, "reserved_mb": reserved, "reservations": res}
             print(json.dumps(out) if a.json else f"MemAvailable {avail} MB, reserved {reserved} MB by "
-                  + (", ".join(f"{r['agent'] or r['project']} {r['mb']} MB" for r in res) or "nothing"))
+                  + (", ".join(f"{r['agent'] or r['project']} {r['mb']} MB" + (" (running)" if r.get("pid") else "")
+                               for r in res) or "nothing"))
             return 0
         if a.action == "release":
             kept = [r for r in res if r.get("agent") != a.agent]
@@ -147,6 +268,13 @@ def decide(a, cfg, d, path, need, floor, hold, quiet):
             print(json.dumps({"released": a.agent, "mb": reserved - sum(r.get("mb", 0) for r in kept)}))
             return 0
         who = a.agent or (cfg or {}).get("project")
+        busy = [r for r in res if a.slot and r.get("slot") == a.slot]
+        if busy:
+            if not quiet:
+                print(f"mem-gate: refused {who}: slot {a.slot} is in use by {busy[0].get('agent')}", file=sys.stderr)
+                if a.action != "run":  # run's stdout is the job's
+                    print(json.dumps({"ok": False, "slot": a.slot, "busy": busy[0].get("agent")}))
+            return REFUSED
         left = avail - reserved - need
         verdict = {"ok": left >= floor, "avail_mb": avail, "reserved_mb": reserved, "need_mb": need,
                    "floor_mb": floor, "left_mb": left}
@@ -155,16 +283,21 @@ def decide(a, cfg, d, path, need, floor, hold, quiet):
                 print(f"mem-gate: refused {who}: MemAvailable {avail} MB - reserved {reserved} MB"
                       f" - this {'job' if a.mb is not None else 'agent'} {need} MB = {left} MB, below the {floor} MB floor",
                       file=sys.stderr)
-                print(json.dumps(verdict))
+                if a.action != "run":
+                    print(json.dumps(verdict))
             return REFUSED
-        res.append({"project": (cfg or {}).get("project") or "external", "agent": a.agent, "mb": need, "at": now, "until": now + hold})
+        r = {"project": (cfg or {}).get("project") or "external", "agent": a.agent, "mb": need, "at": now, "until": now + hold}
+        if a.action == "run":  # held while the runner lives (live() drops it if the runner dies)
+            r.update(pid=os.getpid(), until=now + 7 * 86400, **({"slot": a.slot} if a.slot else {}))
+        res.append(r)
         write_json(path, res)
         if cfg is not None:  # external jobs default to the engine's floor
             try:
                 write_json(os.path.join(d, "floor.json"), {"floor_mb": floor, "at": now})
             except OSError:
                 pass
-        print(json.dumps(verdict))
+        if a.action != "run":
+            print(json.dumps(verdict))
         return 0
 
 

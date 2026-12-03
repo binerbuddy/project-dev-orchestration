@@ -22,6 +22,7 @@ export HOME="$T/home" XDG_CONFIG_HOME="$T/home/.config" XDG_STATE_HOME="$T/home/
 mkdir -p "$HOME"
 export PDO_CONFIG_DIRS="$T/cfg-a:$T/cfg-b" PDO_STATE_DIR="$T/state" PYTHONDONTWRITEBYTECODE=1
 export PDO_GATE_DIR="$T/gate"   # never the machine's shared gate (/var/lib/pdo-gate)
+export PDO_BROWSER_SWEEP=0  # the watcher's browser-sweep: never the real machine's browsers
 export TMP_SWEEP_ROOT="$T/tmproot"  # the watcher and hibernate run tmp-sweep: never the real /tmp
 export PDO_GATE_DIR="$T/gate" PDO_MEM_AVAIL_MB=64000  # the memory gate: never the machine's real lock or RAM
 unset PDO_INBOX INTAKE_INBOX PDO_PROJECT PDO_SKILL_PREFIX GH_USER GH_TOKEN
@@ -216,7 +217,7 @@ for f in "$BIN"/* "$ENGINE"/tests/*.sh; do
 done
 check "bash -n lib.sh" bash -n "$BIN/lib.sh"
 check "python compile pdo_config.py" python3 -c "import ast,sys; ast.parse(open(sys.argv[1]).read())" "$BIN/pdo_config.py"
-for p in queue watch hibernate tmp-sweep pr-priority pr-agent fleet; do check "$p --help" "$BIN/$p" --help; done
+for p in queue watch hibernate tmp-sweep browser-sweep pr-priority pr-agent fleet; do check "$p --help" "$BIN/$p" --help; done
 
 # --- project resolution ---
 cd "$T/repos/widget.git/7-feature" || exit 1
@@ -1369,6 +1370,41 @@ eq "mem-gate release: drops the label's reservations only" "$(xg 6000 release --
 check "mem-gate --mb: needs a label" bash -c '! PDO_GATE_DIR="$0" "$1" reserve --mb 5 2>/dev/null' "$XG" "$BIN/mem-gate"
 eq "mem-gate: AGENT_MB_BY_REPO before the profile" "$(PDO_CONFIG_DIRS="$ME" python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import pdo_config as c
 print(c.agent_mb({"resource_profile": "heavy", "agent_mb_by_repo": {"docs": 500}}, "docs"), c.agent_mb({"resource_profile": "heavy"}, "docs"), c.agent_mb({"resource_profile": "x", "agent_mb": 700}))' "$BIN")" "500 1800 700"
+# mem-gate run: a heavy job waits for room, runs, passes its exit code on, and releases
+RG="$T/gate-run"
+rg() { PDO_GATE_DIR="$RG" PDO_MEM_AVAIL_MB="${MA:-99999}" "$BIN/mem-gate" "$@"; }
+eq "mem-gate run: the job's stdout and exit code" "$(rg run --mb 100 -- sh -c 'echo out; exit 3' 2>/dev/null; echo "rc=$?")" "out
+rc=3"
+has "mem-gate run: reports the job's peak" "$(rg run --mb 100 --agent job:x -- true 2>&1)" "mem-gate run: job:x peak "
+eq "mem-gate run: released when the job ends" "$(rg status --json | jq -c .reservations)" "[]"
+eq "mem-gate run: refused below the floor, and the job never runs" "$(MA=100 rg run --mb 100 --wait 0 -- echo ran 2>/dev/null; echo "rc=$?")" "rc=4"
+rg run --mb 100 --slot heavy --agent job:a -- sleep 3 2>/dev/null & sleep 1
+eq "mem-gate run: held while it runs, with its slot" "$(rg status --json | jq -c '[.reservations[] | [.agent, .slot]]')" '[["job:a","heavy"]]'
+eq "mem-gate run --slot: a second job of the slot is refused while the first runs" "$(rg run --mb 1 --slot heavy --wait 0 -- echo ran 2>/dev/null; echo "rc=$?")" "rc=4"
+eq "mem-gate run --slot: --wait queues it behind the first" "$(rg run --mb 1 --slot heavy --wait 20 -- echo ran 2>/dev/null)" ran
+wait
+echo '[{"project":"external","agent":"job:dead","mb":5000,"at":1,"until":9999999999,"pid":999999999}]' >"$RG/reservations.json"
+eq "mem-gate: a run whose runner died holds nothing" "$(rg status --json | jq -c '[.reserved_mb, .reservations]')" "[0,[]]"
+check "mem-gate run: needs --mb and a command" bash -c '! PDO_GATE_DIR="$0" "$1" run --mb 5 2>/dev/null' "$RG" "$BIN/mem-gate"
+# browser-sweep: an automation browser whose driver is gone is stopped; a driven one and a plain one stay
+FB="$T/fakebrowser"; mkdir -p "$FB/a" "$FB/b"
+printf '%s\n' '#!/bin/bash' 'sleep 300 & wait' >"$FB/a/chromium"; cp "$FB/a/chromium" "$FB/b/chromium"
+printf '%s\n' '#!/bin/bash' '"$@" & wait' >"$FB/node"; chmod +x "$FB/a/chromium" "$FB/b/chromium" "$FB/node"
+setsid -f "$FB/a/chromium" --remote-debugging-pipe --enable-automation --user-data-dir="$FB/playwright-orphan" </dev/null >/dev/null 2>&1
+setsid -f "$FB/node" "$FB/b/chromium" --remote-debugging-pipe --enable-automation --user-data-dir="$FB/playwright-driven" </dev/null >/dev/null 2>&1
+setsid -f "$FB/b/chromium" --user-data-dir="$FB/own-profile" </dev/null >/dev/null 2>&1
+sleep 1
+bs() { "$BIN/browser-sweep" --min-age 0 --json "$@" | jq -c "[.stopped[].profile | select(startswith(\"$FB\"))]"; }
+eq "browser-sweep --dry-run: only the driverless automation browser" "$(bs --dry-run)" "[\"$FB/playwright-orphan\"]"
+eq "browser-sweep --min-age: a fresh one waits" "$("$BIN/browser-sweep" --dry-run --json | jq -c "[.stopped[].profile | select(startswith(\"$FB\"))]")" "[]"
+opid="$("$BIN/browser-sweep" --min-age 0 --dry-run --json | jq -r ".stopped[] | select(.profile == \"$FB/playwright-orphan\") | .pid")"
+okid="$(pgrep -P "$opid")"; keep="$(pgrep -f "^/bin/bash $FB/b/chromium" | tr '\n' ' ')"
+bs >/dev/null; sleep 0.5
+check "browser-sweep: the orphan and its children are gone" bash -c '! kill -0 "$0" 2>/dev/null && ! kill -0 "$1" 2>/dev/null' "$opid" "$okid"
+check "browser-sweep: a driven browser and a person's own browser stay" bash -c 'for p in $0; do kill -0 "$p" || exit 1; done' "$keep"
+eq "browser-sweep: two browsers kept" "$(wc -w <<<"$keep")" 2
+pkill -f "$FB/" 2>/dev/null
+check "the watcher runs browser-sweep" grep -q '"browser-sweep"' "$BIN/watch"
 # a plain question stays live; pdo questions reads it (and a paused one) from the transcript
 CC="$T/claude-cfg"; mkdir -p "$CC/projects/-w"
 printf '%s\n' '{"type":"assistant","timestamp":"2026-11-08T10:00:00.000Z","message":{"content":[{"type":"tool_use","id":"t1","name":"AskUserQuestion","input":{"questions":[{"question":"Old?","header":"o","options":[{"label":"A"}]}]}}]}}' \
