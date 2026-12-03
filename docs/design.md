@@ -485,6 +485,7 @@ token itself isn't stopped. `/project-pr-review` falls back to a PR comment when
 | `DEPS_LINK_DIRS[<repo>]` | every tracked `package-lock.json` | the repo's npm package dirs (`.` = root), or `none`; npm workspace roots are always skipped |
 | `DEPS_NPM_CMD[<repo>/<dir>]`, `DEPS_NPM_CMD[<repo>]` | `npm ci --no-audit --no-fund` | the install command for a cache entry; words before `npm` (e.g. `mise exec node@22 --`) also pick the `node` the key records |
 | `ORCHESTRATOR_NO_REAP` | `1` | launch the orchestrator with `CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP=1`, so Claude Code's low-memory reaper never stops its watcher (`0`: allow it) |
+| `AGENT_ENV` | | space-separated `NAME=VALUE` words added to the env of every agent the engine launches (spawn, resume and the standing agents), e.g. a plugin's kill switch; the human's own sessions don't get them, and agents already running get them only at their next launch |
 | `AGENT_LAYOUT` | `tabs` | `tabs`: one herdr workspace per manager, one tab per agent; `workspaces`: one workspace per agent (pre-0.12) |
 | `REPO_MANAGER_SKILL` | `${PDO_SKILL_PREFIX}project-repo-manager` | the skill `start-manager` runs |
 | `TEAM_HOME` | | the standing agents' home workspace (default: the project's name, or the primary repo's when every repo is self-managed) |

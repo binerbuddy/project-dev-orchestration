@@ -228,6 +228,7 @@ pdo_finalize() {
   # repo's), one tab per agent labelled with its name; workspaces = one workspace per agent (pre-0.12)
   AGENT_LAYOUT="${AGENT_LAYOUT:-tabs}"
   ORCHESTRATOR_NO_REAP="${ORCHESTRATOR_NO_REAP:-1}"
+  AGENT_ENV="${AGENT_ENV:-}"                      # NAME=VALUE words added to every launched agent's env
   # shared node_modules (bin/deps-link): one npm ci per lockfile, linked into every worktree
   DEPS_CACHE_DIR="${DEPS_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/pdo/node_modules}"
   DEPS_CACHE_DAYS="${DEPS_CACHE_DAYS:-14}"         # an unlinked entry older than this is pruned
@@ -580,8 +581,14 @@ agent_command() {
   # PDO_NO_REAP=1: Claude Code's low-memory reaper leaves this session's background shells alone
   # (it can only be set at launch); start-orchestrator sets it so the watcher survives memory pressure
   [[ "${PDO_NO_REAP:-0}" != 1 ]] || noreap=(CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP=1)
+  # AGENT_ENV: space-separated NAME=VALUE words for every agent the engine launches (e.g. a plugin's
+  # kill switch); the human's own sessions don't get them. A word that isn't NAME=VALUE is skipped.
+  local w extra=()
+  for w in ${AGENT_ENV:-}; do
+    if [[ "$w" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then extra+=("$w"); else echo "AGENT_ENV: skipped '$w' (not NAME=VALUE)" >&2; fi
+  done
   # shellcheck disable=SC2046
-  printf -v cmd '%q ' env PDO_DISPATCHED=1 "${noreap[@]}" $(identity_wrapper "$dir") claude "$@" "${rc[@]}" --model "$model" "$prompt"
+  printf -v cmd '%q ' env PDO_DISPATCHED=1 "${extra[@]}" "${noreap[@]}" $(identity_wrapper "$dir") claude "$@" "${rc[@]}" --model "$model" "$prompt"
   printf '%s' "$cmd"
 }
 
