@@ -69,6 +69,10 @@ case "$*" in
   "api repos/acme/widget/issues/13") cat "$SMOKE_DIR/issue13.json" ;;
   "api repos/acme/widget/issues/14") cat "$SMOKE_DIR/issue14.json" ;;
   "api graphql"*"projectItems"*)
+    # SMOKE_BOARD_FAILS: a file holding how many of the next board reads fail
+    if [[ -s "${SMOKE_BOARD_FAILS:-}" ]] && n="$(cat "$SMOKE_BOARD_FAILS")" && [[ $n -gt 0 ]]; then
+      echo $((n - 1)) >"$SMOKE_BOARD_FAILS"; echo "unexpected end of JSON input" >&2; exit 1
+    fi
     echo '{"data":{"repository":{"issue":{"projectItems":{"nodes":[]}}},"organization":{"projectV2":{"id":"PVT_b7","field":{"id":"F1","options":[{"id":"o3","name":"In Progress"},{"id":"o4","name":"Done"}]}}}}}' ;;
   "api graphql"*"addProjectV2ItemById"*) echo ITEM_1 ;;
   "api graphql"*"updateProjectV2ItemFieldValue"*) echo '{}' ;;
@@ -471,7 +475,7 @@ check "CLAIM_ASSIGNS=1 self-assigns" grep -q 'issue edit 12 -R acme/widget --add
 eq "label exists now: not created twice" "$(grep -c 'label create' "$SMOKE_LOG")" 0
 jq -n '{number: 13, state: "open", title: "Held elsewhere", node_id: "I_13", assignees: [], labels: [{name: "managed-by:lib-lead"}]}' >"$T/issue13.json"
 out="$("$BIN/claim" widget 13 2>&1)"; rc=$?
-eq "claim refuses another manager's label" "$rc" 1
+eq "claim refuses another manager's label (exit 3)" "$rc" 3
 has "claim names the other manager's label" "$out" "held by another manager (managed-by:lib-lead)"
 out="$("$BIN/spawn" widget 13 --dry-run 2>&1)"; has "spawn refuses another manager's label" "$out" "held by another manager"
 jq -n '{number: 80, state: "open", title: "Blocked epic", node_id: "I_80", assignees: [], labels: []}' >"$T/issue80.json"
@@ -482,7 +486,7 @@ out="$("$BIN/spawn" widget 80 --ignore-blockers --dry-run 2>&1)"; rc=$?
 eq "spawn --ignore-blockers passes the blocker check" "$rc" 0
 jq -n '{number: 14, state: "open", title: "Mine already", node_id: "I_14", assignees: [{login: "me"}], labels: [{name: "managed-by:orchestrator-acme"}]}' >"$T/issue14.json"
 out="$("$BIN/claim" widget 14 2>&1)"; rc=$?
-eq "CLAIM_ASSIGNS=0: any assignee is a human lock" "$rc" 1
+eq "CLAIM_ASSIGNS=0: any assignee is a human lock (exit 3)" "$rc" 3
 has "claim says the assignee is a human lock" "$out" "assigned to me (an assignee is a human lock)"
 : >"$SMOKE_LOG"
 out="$(CLAIM_ASSIGNS=1 "$BIN/claim" widget 14 --keep-status 2>&1)"; rc=$?
@@ -497,6 +501,35 @@ check "release recorded claim_released_at" jq -e '.claim_released_at > 0' "$T/st
 eq "release keeps the assignee unless --unassign" "$(grep -c 'remove-assignee' "$SMOKE_LOG")" 0
 "$BIN/claim" --release widget 12 --unassign >/dev/null 2>&1
 check "release --unassign removes the login" grep -q 'remove-assignee me' "$SMOKE_LOG"
+
+# --- spawn for real (fake herdr): metadata before the claim, claim retries, exit 6 ---
+echo '{"result":{"workspaces":[{"label":"acme","workspace_id":"wH"}]}}' >"$T/sp-ws.json"
+echo '{"result":{"agents":[{"agent":"claude","workspace_id":"wH","tab_id":"wH:t9","pane_id":"wH:p9","agent_status":"working","agent_session":{"value":"sess-12"}}]}}' >"$T/sp-agents.json"
+SP=(env SMOKE_HERDR_WS="$T/sp-ws.json" SMOKE_HERDR_AGENTS="$T/sp-agents.json" SMOKE_BOARD_FAILS="$T/board-fails" CLAIM_RETRY_SECS="0 0")
+SPM="$T/state/agents/widget-12.json"
+sp_reset() {
+  git -C "$T/repos/widget.git" worktree remove --force "$T/repos/widget.git/12-crash-fix" 2>/dev/null
+  git -C "$T/repos/widget.git" branch -D fix/12-crash-fix feat/12-crash-fix >/dev/null 2>&1
+  rm -f "$SPM" "$T/state/spawn-failures.jsonl"; : >"$SMOKE_LOG"; echo "$1" >"$T/board-fails"
+}
+sp_reset 2
+out="$("${SP[@]}" "$BIN/spawn" widget 12 --brief "crash fix" 2>"$T/sp.err")"; rc=$?
+eq "spawn: a claim that fails twice is retried" "$rc $(jq -c '[.spawned, .claimed, .claim_error]' <<<"$out")" '0 [true,true,null]'
+eq "spawn: ... metadata and claim both recorded" "$(jq -c '[.session_id, .claim_label]' "$SPM")" '["sess-12","managed-by:orchestrator-acme"]'
+sp_reset 9
+out="$("${SP[@]}" "$BIN/spawn" widget 12 --brief "crash fix" 2>"$T/sp.err")"; rc=$?
+eq "spawn: a claim that keeps failing exits 6" "$rc $(jq -c '[.spawned, .claimed]' <<<"$out")" '6 [true,false]'
+eq "spawn: ... after three tries" "$(cat "$T/board-fails")" 6
+has "spawn: ... names the error" "$(cat "$T/sp.err")" "NOT claimed: unexpected end of JSON input"
+has "spawn: ... and the command to claim it" "$(cat "$T/sp.err")" 'pdo claim widget 12 --project acme --agent "widget-12 crash fix"'
+eq "spawn: ... the running agent is tracked" "$(jq -c '[.pane_id, .claim_label]' "$SPM")" '["wH:p9",null]'
+check "spawn: ... its worktree and tab stay" bash -c "test -d '$T/repos/widget.git/12-crash-fix' && ! grep -q 'herdr tab close' '$SMOKE_LOG'"
+check "spawn: ... and it isn't logged as a spawn failure" test ! -e "$T/state/spawn-failures.jsonl"
+sp_reset 0
+: >"$SMOKE_LOG"
+"$BIN/claim" widget 12 >/dev/null 2>&1
+eq "claim: the claim is on record before the board is touched" "$(grep -nE 'comments -f body=|updateProjectV2ItemFieldValue' "$SMOKE_LOG" | sed -E 's/.*(comments|updateProject).*/\1/' | paste -sd,)" comments,updateProject
+sp_reset 0
 
 # --- python scripts against the fakes ---
 out="$("$BIN/queue" --json 2>&1)"; eq "queue (empty board)" "$(jq -c .ranked <<<"$out" 2>/dev/null)" "[]"

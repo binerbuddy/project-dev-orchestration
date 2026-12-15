@@ -81,9 +81,12 @@ One herdr workspace per manager, one tab per agent (`AGENT_LAYOUT=tabs`, the def
 - `bin/spawn <repo> <n>` re-reads the issue live, picks the route, creates a worktree and branch (the worktree in
   `WORKTREE_PARENT[<repo>]`: the bare root, or `<clone>-worktrees/` next to a plain clone), writes
   the dispatch brief, opens a herdr workspace and launches the agent there with Remote Control on and the
-  route's lifecycle skill as its first prompt. Then it claims the issue (`bin/claim`: the `managed-by:`
-  label, a claim comment and the board status; see [Coordination between managers](#coordination-between-managers))
-  and records metadata in `$PDO_STATE_DIR/agents/<Repo>-<n>.json`.
+  route's lifecycle skill as its first prompt. Then it records metadata in
+  `$PDO_STATE_DIR/agents/<Repo>-<n>.json` and claims the issue (`bin/claim`: the `managed-by:`
+  label, a claim comment and the board status; see [Coordination between managers](#coordination-between-managers)).
+  A failed claim is retried twice (`CLAIM_RETRY_SECS`, default `3 10`), except a refusal (claim's exit 3). If it
+  still fails, spawn exits 6 with the agent running and tracked (2026-12-15: one bad GitHub response at
+  the claim left a running agent with no label and no metadata).
   An issue with open native "blocked by" issues exits 5 before anything is created (2026-11-11: a
   design → build handoff spawned a build on a blocked epic; `bin/queue` filters blockers, but the
   handoff bypasses the queue). It isn't a logged failure, so the queue offers the issue again once the

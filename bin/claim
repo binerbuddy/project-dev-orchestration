@@ -4,7 +4,8 @@
 # Usage: claim <repo> <issue#> [--status "In Progress"] [--keep-status] [--agent NAME] [--project P]
 #        claim --release <repo> <issue#> [--unassign] [--quiet] [--project P]
 #
-# Claim re-reads the issue live and refuses:
+# Claim re-reads the issue live and refuses (exit 3: the answer won't change on a retry, unlike exit 1,
+# which covers a failed or empty GitHub response):
 #   - a closed issue (and self-heals its board card to Done);
 #   - an issue with a human lock, i.e. an assignee. With CLAIM_ASSIGNS=1 (legacy) the gh login's own
 #     assignment doesn't count, since claim made it; with the default CLAIM_ASSIGNS=0 any assignee does;
@@ -24,6 +25,7 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 die() { echo "claim: $*" >&2; exit 1; }
+refuse() { echo "claim: $*" >&2; exit 3; }
 
 PROJECT="" STATUS="In Progress" KEEP_STATUS=0 AGENT="" RELEASE=0 UNASSIGN=0 QUIET=0
 ARGS=()
@@ -36,7 +38,7 @@ while [[ $# -gt 0 ]]; do
     --release) RELEASE=1; shift ;;
     --unassign) UNASSIGN=1; shift ;;
     --quiet) QUIET=1; shift ;;
-    -h|--help) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*) die "unknown option: $1" ;;
     *) ARGS+=("$1"); shift ;;
   esac
@@ -74,8 +76,9 @@ if [[ $RELEASE -eq 1 ]]; then
 fi
 
 # ---- claim ----
-ISSUE="$(gh api "repos/$R/issues/$NUM")"
-[[ "$(jq -r 'has("pull_request")' <<<"$ISSUE")" == false ]] || die "$R#$NUM is a pull request"
+ISSUE="$(gh api "repos/$R/issues/$NUM")" || die "cannot read $R#$NUM"
+jq -e '.state' >/dev/null 2>&1 <<<"$ISSUE" || die "GitHub sent no usable answer for $R#$NUM"
+[[ "$(jq -r 'has("pull_request")' <<<"$ISSUE")" == false ]] || refuse "$R#$NUM is a pull request"
 STATE="$(jq -r .state <<<"$ISSUE")"
 ISSUE_NODE="$(jq -r .node_id <<<"$ISSUE")"
 
@@ -85,7 +88,8 @@ if [[ -n "${PROJECT_NUMBER:-}" ]]; then
   Q='query($o:String!,$r:String!,$n:Int!,$p:Int!){repository(owner:$o,name:$r){issue(number:$n){
     projectItems(first:20){nodes{id project{number owner{... on Organization{login}}}}}}}
     organization(login:$o){projectV2(number:$p){id field(name:"Status"){... on ProjectV2SingleSelectField{id options{id name}}}}}}'
-  J="$(gh api graphql -f query="$Q" -F o="$ORG" -F r="$REPO" -F n="$NUM" -F p="$PROJECT_NUMBER")"
+  J="$(gh api graphql -f query="$Q" -F o="$ORG" -F r="$REPO" -F n="$NUM" -F p="$PROJECT_NUMBER")" \
+    || die "cannot read the board (project $PROJECT_NUMBER)"
   PROJ_ID="$(jq -r .data.organization.projectV2.id <<<"$J")"
   FIELD_ID="$(jq -r .data.organization.projectV2.field.id <<<"$J")"
   ITEM_ID="$(jq -r --argjson p "$PROJECT_NUMBER" --arg o "$ORG" \
@@ -101,16 +105,16 @@ set_status() {
 
 if [[ "$STATE" != open ]]; then
   [[ -n "$ITEM_ID" ]] && set_status Done
-  die "$R#$NUM is closed${ITEM_ID:+ (board card set to Done)}"
+  refuse "$R#$NUM is closed${ITEM_ID:+ (board card set to Done)}"
 fi
 if [[ "$CLAIM_ASSIGNS" == 1 ]]; then
   LOCKS="$(jq -r --arg me "$ME" '[.assignees[].login | select(. != $me)] | join(",")' <<<"$ISSUE")"
 else
   LOCKS="$(jq -r '[.assignees[].login] | join(",")' <<<"$ISSUE")"
 fi
-[[ -z "$LOCKS" ]] || die "$R#$NUM is assigned to $LOCKS (an assignee is a human lock)"
+[[ -z "$LOCKS" ]] || refuse "$R#$NUM is assigned to $LOCKS (an assignee is a human lock)"
 OTHER="$(jq -r --arg mine "$LABEL" '[.labels[].name | select(startswith("managed-by:") and . != $mine)] | join(",")' <<<"$ISSUE")"
-[[ -z "$OTHER" ]] || die "$R#$NUM is held by another manager ($OTHER): coordinate through that manager"
+[[ -z "$OTHER" ]] || refuse "$R#$NUM is held by another manager ($OTHER): coordinate through that manager"
 HAD_LABEL="$(jq -r --arg mine "$LABEL" '[.labels[].name | select(. == $mine)] | length' <<<"$ISSUE")"
 
 # the label: create it if the repo lacks it (the one label claim may create), then add it
@@ -120,19 +124,12 @@ if [[ "$HAD_LABEL" == 0 ]]; then
       || gh api "repos/$R/labels/$(enc "$LABEL")" >/dev/null 2>&1 \
       || die "cannot create label $LABEL in $R"
   fi
-  gh api "repos/$R/issues/$NUM/labels" -f "labels[]=$LABEL" >/dev/null
+  gh api "repos/$R/issues/$NUM/labels" -f "labels[]=$LABEL" >/dev/null || die "cannot add $LABEL to $R#$NUM"
 fi
 if [[ "$CLAIM_ASSIGNS" == 1 ]]; then gh issue edit "$NUM" -R "$R" --add-assignee "$ME" >/dev/null; fi
 
-if [[ -n "${PROJECT_NUMBER:-}" && $KEEP_STATUS -eq 0 ]]; then
-  if [[ -z "$ITEM_ID" ]]; then
-    ITEM_ID="$(gh api graphql -f query='mutation($p:ID!,$c:ID!){addProjectV2ItemById(input:{projectId:$p,contentId:$c}){item{id}}}' \
-      -F p="$PROJ_ID" -F c="$ISSUE_NODE" --jq .data.addProjectV2ItemById.item.id)"
-  fi
-  set_status "$STATUS"
-fi
-
-# one claim comment per claim (a re-claim that finds the label already there posts none)
+# one claim comment per claim (a re-claim that finds the label already there posts none). It and the
+# metadata come before the board: if a board call fails, the claim is on record and a retry only redoes the board
 META_FILE="$(pdo_state_dir)/agents/$REPO-$NUM.json"
 [[ -n "$AGENT" ]] || AGENT="$(jq -r '.name // empty' "$META_FILE" 2>/dev/null || true)"
 [[ -n "$AGENT" ]] || AGENT="$REPO-$NUM"
@@ -148,6 +145,15 @@ write_meta "$REPO" "$NUM" "$(jq -nc --arg l "$LABEL" --arg c "$CID" --arg m "${M
   '{claim_label: $l, claim_manager: $m, claimed_at: $t, claim_released_at: null}
    + (if $c != "" then {claim_comment_id: ($c | tonumber)} else {} end)
    + (if $a != "" then {claim_assigned: $a} else {} end)')"
+
+if [[ -n "${PROJECT_NUMBER:-}" && $KEEP_STATUS -eq 0 ]]; then
+  if [[ -z "$ITEM_ID" ]]; then
+    ITEM_ID="$(gh api graphql -f query='mutation($p:ID!,$c:ID!){addProjectV2ItemById(input:{projectId:$p,contentId:$c}){item{id}}}' \
+      -F p="$PROJ_ID" -F c="$ISSUE_NODE" --jq .data.addProjectV2ItemById.item.id)"
+  fi
+  set_status "$STATUS" || die "claimed $R#$NUM, but could not set its board Status to $STATUS"
+fi
+
 board="board Status: $STATUS"
 [[ -z "${PROJECT_NUMBER:-}" ]] && board="no board"
 [[ $KEEP_STATUS -eq 1 ]] && board="board unchanged"

@@ -10,6 +10,7 @@
 # writes a dispatch brief, opens a herdr tab named "<Repo>-<n> <brief>" in its home (the project's workspace, or a self-managed repo's), and
 # starts the agent (AGENT_CLI, default claude) there with Remote Control on and the route's lifecycle skill as the
 # first prompt. On success, claims the issue (bin/claim: managed-by label, claim comment, board In Progress).
+# A claim that keeps failing exits 6: the agent runs and is tracked, but the issue still has to be claimed.
 # An issue with open native "blocked by" issues exits 5 (not a spawn failure: no 24h skip), so the
 # design → build handoff parks a blocked epic; bin/queue offers it again once its blockers close.
 set -euo pipefail
@@ -239,8 +240,7 @@ if [[ $rc -eq 2 ]]; then trap - EXIT; die "agent is blocked on an unexpected pro
 [[ $rc -eq 0 ]] || die "agent did not become ready"
 herdr agent rename "$PANE_ID" "$AGENT" >/dev/null 2>&1 || true
 trap - EXIT
-[[ $CLAIM -eq 0 ]] || "$HERE/bin/claim" "$REPO" "$NUM" --project "$PROJECT" --agent "$NAME" >&2
-# metadata the watcher, human-review and resume-agent use
+# metadata the watcher, human-review and resume-agent use; before the claim, so a running agent is always tracked
 write_meta "$REPO" "$NUM" "$(jq -n --arg repo "$REPO" --argjson num "$NUM" --arg route "$ROUTE" \
   --arg branch "$BRANCH" --arg worktree "$WORKTREE" --arg ws "$WS_ID" --arg pane "$PANE_ID" \
   --arg tab "$TAB_ID" --arg home "$HOME_WS" --arg name "$NAME" --arg session "$(session_of "$PANE_ID")" \
@@ -250,7 +250,34 @@ write_meta "$REPO" "$NUM" "$(jq -n --arg repo "$REPO" --argjson num "$NUM" --arg
     name: $name, workspace_id: $ws, tab_id: $tab, home: $home, pane_id: $pane, session_id: $session,
     spawned_at: (now | floor), hibernated_at: null}')"
 
+# --- claim: a failed GitHub call is retried; a refusal (exit 3: someone else took the issue meanwhile) isn't.
+# The agent already runs, so a claim that still fails is reported (exit 6), never rolled back. ---
+CLAIMED=false CLAIM_ERR=""
+if [[ $CLAIM -eq 1 ]]; then
+  for wait in ${CLAIM_RETRY_SECS-3 10} end; do
+    set +e; CLAIM_OUT="$("$HERE/bin/claim" "$REPO" "$NUM" --project "$PROJECT" --agent "$NAME" 2>&1)"; rc=$?; set -e
+    echo "$CLAIM_OUT" >&2
+    if [[ $rc -eq 0 ]]; then CLAIMED=true; break; fi
+    CLAIM_ERR="$(tr '\n' ' ' <<<"$CLAIM_OUT" | sed 's/ *$//')"
+    [[ $rc -ne 3 && "$wait" != end ]] || break
+    echo "spawn: claim failed (exit $rc); trying again in ${wait}s" >&2
+    sleep "$wait"
+  done
+  [[ $CLAIMED == false ]] || CLAIM_ERR=""
+fi
+# herdr may not have reported the session id yet when the metadata was written
+if [[ -z "$(jq -r '.session_id // empty' "$(pdo_state_dir)/agents/$REPO-$NUM.json")" ]]; then
+  write_meta "$REPO" "$NUM" "$(jq -nc --arg s "$(session_of "$PANE_ID")" '{session_id: $s}')"
+fi
+
 jq -n --arg name "$NAME" --arg agent "$AGENT" --arg ws "$WS_ID" --arg tab "$TAB_ID" --arg home "$HOME_WS" \
   --arg pane "$PANE_ID" --arg route "$ROUTE" --arg branch "$BRANCH" --arg worktree "$WORKTREE" --arg brief "$BRIEF_FILE" \
-  '{spawned: true, name: $name, agent: $agent, workspace_id: $ws, tab_id: $tab, home: $home, pane_id: $pane, route: $route,
-    branch: $branch, worktree: $worktree, brief: $brief}'
+  --argjson claimed "$CLAIMED" --arg claim_error "$CLAIM_ERR" \
+  '{spawned: true, claimed: $claimed, name: $name, agent: $agent, workspace_id: $ws, tab_id: $tab, home: $home, pane_id: $pane, route: $route,
+    branch: $branch, worktree: $worktree, brief: $brief}
+   + (if $claim_error != "" then {claim_error: $claim_error} else {} end)'
+if [[ $CLAIM -eq 1 && $CLAIMED == false ]]; then
+  echo "spawn: \"$NAME\" is running and tracked, but $REPO#$NUM is NOT claimed: $CLAIM_ERR" >&2
+  [[ $rc -eq 3 ]] || echo "spawn: claim it with: pdo claim $REPO $NUM --project $PROJECT --agent \"$NAME\"" >&2
+  exit 6
+fi

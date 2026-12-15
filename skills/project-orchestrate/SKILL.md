@@ -130,7 +130,10 @@ Otherwise only when `free_slots > 0` (0 at the usage ceiling, or when every repo
      issue isn't skipped. `pdo resume-agent` exits 4 the same way.
   6. **Exit 5 is an open native blocker** (GitHub "blocked by"), checked live: skip the issue this tick
      without counting it as a failure; it comes back once its blockers close.
-  7. If spawn fails otherwise, **move on** to the next candidate in the same tick. Spawn logs the failure and the
+  7. **Exit 6 means the agent is running and tracked, but the claim failed** (after retries): it uses a slot,
+     so never spawn the issue again. Run the `pdo claim` command spawn printed. If the claim was refused (the issue was
+     closed, assigned, or taken by another manager meanwhile), don't force it: report it to the manager.
+  8. If spawn fails otherwise, **move on** to the next candidate in the same tick. Spawn logs the failure and the
      queue skips that issue for 24h. Try at most 5 candidates per tick; report each failure in one line.
 - Spawn at most `free_slots` agents per tick.
 - **Fleet advice.** When the project honours the fleet advice (`FLEET_ADVICE=honour`), `queue`
