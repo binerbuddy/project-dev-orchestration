@@ -339,15 +339,24 @@ def exit_agent(pane, wait=30):
     """/exit a Claude agent in <pane> and wait until herdr no longer lists it. True when it's gone."""
     import time
     call("agent", "prompt", pane, "/exit")
-    time.sleep(3)
-    r = subprocess.run(["herdr", "pane", "read", pane], capture_output=True, text=True, timeout=15)
-    if "Exit and stop tasks" in "\n".join(r.stdout.splitlines()[-15:]):  # a /loop wakeup is pending
-        call("pane", "send-keys", pane, "enter")
     for _ in range(wait):
+        time.sleep(1)
         if not any(a.get("pane_id") == pane for a in (call("agent", "list") or {}).get("agents", [])):
             return True
-        time.sleep(1)
+        if exit_dialog(pane):  # a /loop wakeup is pending; it can take a while to draw, so look each pass
+            call("pane", "send-keys", pane, "enter")
+    if exit_dialog(pane):  # never leave it stuck at the dialog: Esc is "Stay"
+        call("pane", "send-keys", pane, "esc")
     return False
+
+
+def exit_dialog(pane):
+    """True when <pane> shows Claude Code's /exit dialog ("Exit and stop tasks" is option 1)."""
+    try:
+        r = subprocess.run(["herdr", "pane", "read", pane], capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return "Exit and stop tasks" in "\n".join(r.stdout.splitlines()[-15:])
 
 
 def close(slot):

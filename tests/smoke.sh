@@ -137,13 +137,17 @@ case "$1 ${2:-}" in
   "workspace list") if [[ -n "${SMOKE_HERDR_WS:-}" ]]; then cat "$SMOKE_HERDR_WS"; else echo '{"result":{"workspaces":[]}}'; fi ;;
   "agent list") if [[ -n "${SMOKE_HERDR_AGENTS:-}" ]]; then cat "$SMOKE_HERDR_AGENTS"; else echo '{"result":{"agents":[]}}'; fi ;;
   # SMOKE_HERDR_EXIT: /exit makes the agent disappear and `pane run` (a relaunch) brings it back
-  "agent prompt") if [[ -n "${SMOKE_HERDR_EXIT:-}" && "${4:-}" == /exit ]]; then
+  "agent prompt") [[ -z "${SMOKE_HERDR_PROMPT_FAIL:-}" ]] || { echo '{"error":{"code":"agent_blocked"}}'; exit 1; }
+                  if [[ -n "${SMOKE_HERDR_EXIT:-}" && "${4:-}" == /exit ]]; then
                     mv "$SMOKE_HERDR_AGENTS" "$SMOKE_HERDR_AGENTS.saved"; echo '{"result":{"agents":[]}}' >"$SMOKE_HERDR_AGENTS"; fi
                   echo '{"result":{}}' ;;
   "pane run") if [[ -n "${SMOKE_HERDR_EXIT:-}" && -f "$SMOKE_HERDR_AGENTS.saved" ]]; then mv "$SMOKE_HERDR_AGENTS.saved" "$SMOKE_HERDR_AGENTS"; fi
               echo '{"result":{}}' ;;
   "pane list") echo "{\"result\":{\"panes\":[{\"pane_id\":\"${SMOKE_HERDR_PANE:-}\"}]}}" ;;
   "pane read") [[ -n "${SMOKE_HERDR_SCREEN:-}" ]] && cat "$SMOKE_HERDR_SCREEN"; true ;;  # an ANSI screen
+  # SMOKE_HERDR_DIALOG_EXIT: Enter in the /exit dialog makes the agent disappear
+  "pane send-keys") if [[ -n "${SMOKE_HERDR_DIALOG_EXIT:-}" && "${4:-}" == enter ]]; then echo '{"result":{"agents":[]}}' >"$SMOKE_HERDR_AGENTS"; fi
+                    echo '{"result":{}}' ;;
   "tab list") if [[ -n "${SMOKE_HERDR_TABS:-}" ]]; then cat "$SMOKE_HERDR_TABS"; else echo '{"result":{"tabs":[]}}'; fi ;;
   # a new place: SMOKE_HERDR_NEW names the new workspace (or, for a tab, the home's) id
   "tab create") w="${SMOKE_HERDR_NEW:-wH}"; echo "{\"result\":{\"tab\":{\"tab_id\":\"$w:t9\"},\"root_pane\":{\"pane_id\":\"$w:p9\"}}}" ;;
@@ -261,7 +265,7 @@ check "agent-qc notes: unknown repo fails" bash -c '! AGENT_QC_PORTS=3998 "$0/ag
 RQ="$T/recycle"; mkdir -p "$RQ/state/agent-qc"
 echo '{"result":{"workspaces":[{"label":"QC Agent (acme)","workspace_id":"wQ"}]}}' >"$RQ/ws.json"
 echo '{"result":{"agents":[{"workspace_id":"wQ","agent":"claude","pane_id":"wQ:p1","agent_status":"idle"}]}}' >"$RQ/agents.json"
-R=(env PDO_STATE_DIR="$RQ/state" SMOKE_HERDR_WS="$RQ/ws.json" SMOKE_HERDR_AGENTS="$RQ/agents.json" RECYCLE_SETTLE_SEC=0 AGENT_QC_PORTS=3998)
+R=(env PDO_STATE_DIR="$RQ/state" SMOKE_HERDR_WS="$RQ/ws.json" SMOKE_HERDR_AGENTS="$RQ/agents.json" RECYCLE_SETTLE_SEC=0 RECYCLE_EXIT_WAIT=3 AGENT_QC_PORTS=3998)
 eq "recycle-agent-qc: AGENT_QC_RECYCLE=0 turns it off" "$("${R[@]}" AGENT_QC_RECYCLE=0 "$BIN/recycle-agent-qc" --project acme)" "recycle is off (AGENT_QC_RECYCLE=0)"
 : >"$SMOKE_LOG"; out="$("${R[@]}" "$BIN/recycle-agent-qc" --project acme --foreground)"
 check "recycle-agent-qc: idle, nothing in progress -> /exit" grep -qx "herdr agent prompt wQ:p1 /exit" "$SMOKE_LOG"
@@ -271,6 +275,21 @@ check "recycle-agent-qc: ... and says so" grep -q "failed: the QC Agent didn't e
 check "recycle-agent-qc: exits, then relaunches the loop in the same pane" grep -q "herdr pane run wQ:p1 .*claude.*--model.*/loop.*project-agent-qc.*project=acme" "$SMOKE_LOG"
 check "start-agent-qc: no remote control for the QC Agent" bash -c "! grep 'herdr pane run wQ:p1' '$SMOKE_LOG' | grep -q -- --remote-control"
 check "recycle-agent-qc: ... and logs it" grep -q "QC Agent running in workspace" <<<"$out"
+printf '  The following will stop when you exit:\n  \xe2\x9d\xaf 1. Exit and stop tasks\n    3. Stay\n' >"$RQ/dialog.txt"
+: >"$SMOKE_LOG"; out="$("${R[@]}" SMOKE_HERDR_SCREEN="$RQ/dialog.txt" "$BIN/recycle-agent-qc" --project acme --foreground)"
+check "recycle-agent-qc: an exit dialog that won't confirm -> Esc (Stay), not left stuck" grep -qx "herdr pane send-keys wQ:p1 esc" "$SMOKE_LOG"
+check "recycle-agent-qc: ... and says so" grep -q "chose Stay, so its loop keeps running" <<<"$out"
+cp "$RQ/agents.json" "$RQ/agents.keep"
+: >"$SMOKE_LOG"; out="$("${R[@]}" SMOKE_HERDR_SCREEN="$RQ/dialog.txt" SMOKE_HERDR_DIALOG_EXIT=1 SMOKE_HERDR_PANE=wQ:p1 "$BIN/recycle-agent-qc" --project acme --foreground)"
+check "recycle-agent-qc: the exit dialog is confirmed with Enter, then the loop relaunches" bash -c 'grep -qx "herdr pane send-keys wQ:p1 enter" "$0" && grep -q "herdr pane run wQ:p1 " "$0"' "$SMOKE_LOG"
+cp "$RQ/agents.keep" "$RQ/agents.json"
+: >"$SMOKE_LOG"; out="$("${R[@]}" SMOKE_HERDR_PROMPT_FAIL=1 "$BIN/recycle-agent-qc" --project acme --foreground)"; rc=$?
+eq "recycle-agent-qc: herdr refuses /exit -> a logged skip, exit 0" "$rc $(grep -c 'skip: herdr refused the /exit prompt' <<<"$out")" "0 1"
+exec 8>"$RQ/state/agent-qc/recycle.lock"; python3 -c 'import fcntl; fcntl.flock(8, fcntl.LOCK_EX)'
+: >"$SMOKE_LOG"; out="$("${R[@]}" "$BIN/recycle-agent-qc" --project acme --foreground)"
+exec 8>&-
+check "recycle-agent-qc: a second run while one waits -> skip, no /exit" bash -c '! grep -q "agent prompt" "$0"' "$SMOKE_LOG"
+check "recycle-agent-qc: ... and says why" grep -q "skip: another recycle is already waiting" <<<"$out"
 echo '{"repo":"widget","pr":7}' >"$RQ/state/agent-qc/in-progress.json"
 : >"$SMOKE_LOG"; out="$("${R[@]}" "$BIN/recycle-agent-qc" --project acme --foreground)"
 check "recycle-agent-qc: a PR in progress -> no restart" bash -c '! grep -q "agent prompt" "$0"' "$SMOKE_LOG"

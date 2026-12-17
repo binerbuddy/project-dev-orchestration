@@ -25,7 +25,6 @@ import os
 import re
 import subprocess
 import sys
-import time
 
 sys.dont_write_bytecode = True  # keep the engine checkout free of __pycache__
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
@@ -141,20 +140,6 @@ def plan_project(cfg, snapshot, workspaces):
     return steps
 
 
-def exit_agent(pane):
-    run("herdr", "agent", "prompt", pane, "/exit", timeout=15)
-    time.sleep(3)
-    _, screen = run("herdr", "pane", "read", pane, timeout=15)
-    if "Exit and stop tasks" in "\n".join(screen.splitlines()[-15:]):  # a /loop wakeup is pending
-        run("herdr", "pane", "send-keys", pane, "enter", timeout=15)
-    for _ in range(30):
-        agents = (pdo_herdr.call("agent", "list") or {}).get("agents", [])
-        if not any(a.get("pane_id") == pane for a in agents):
-            return True
-        time.sleep(1)
-    return False
-
-
 def apply(project, step):
     slot = step["slot"]
     if step["action"] == "rename":
@@ -167,7 +152,7 @@ def apply(project, step):
             pdo_herdr.call("agent", "rename", slot["pane_id"], step["agent_name"])
         return "relabelled" if ok else "failed: herdr tab rename"
     if step["action"] == "restart":
-        if (slot.get("agent") or {}).get("agent") == "claude" and not exit_agent(slot["pane_id"]):
+        if (slot.get("agent") or {}).get("agent") == "claude" and not pdo_herdr.exit_agent(slot["pane_id"]):
             return "failed: it did not exit"
         pdo_herdr.close(slot)
         code, out = run(os.path.join(HERE, "bin", step["starter"]), "--project", project, timeout=300)

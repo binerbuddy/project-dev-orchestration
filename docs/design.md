@@ -382,7 +382,12 @@ watcher).
     restart, not `/clear`: a running session keeps the plugin version it started with, and `/clear`
     doesn't restart the process (the /exit + relaunch was tested 2026-10-22; a /loop wakeup survives
     `/clear`, so `/clear` alone would also have worked for the context). A long-lived QC Agent had filled its context in ~2 days.
-    `AGENT_QC_RECYCLE=0` turns it off.
+    `AGENT_QC_RECYCLE=0` turns it off. One run per project at a time (a lock under
+    `$PDO_STATE_DIR/agent-qc`): two verdicts in one turn used to start two runs, and the second `/exit`
+    stranded the agent at the dialog. The dialog is looked for on every pass of the
+    `RECYCLE_EXIT_WAIT`-second wait (default 30), and an agent that still hasn't exited is backed out with
+    Esc ("Stay"), so its loop keeps running. `shutdown` and `relayout` share the same exit
+    (`pdo_herdr.exit_agent`).
   - `bin/qc --agent` is a second QC instance: worktree `<worktree parent>/$AGENT_QC_WORKTREE` (default
     `qc-agent`), state `$PDO_STATE_DIR/agent-qc`, ports `AGENT_QC_PORTS`; the hook sees
     `PDO_QC_INSTANCE=agent` and must use its own data store, never the human's.
