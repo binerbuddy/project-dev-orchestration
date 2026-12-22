@@ -10,7 +10,8 @@ Usage: fleet [--json] [--project P] [--write-advice] [--no-queue]
 Enumerates every project env along PDO_CONFIG_DIRS and reports, per project: its manager (MANAGER,
 and REPO_MANAGER for SELF_MANAGED_REPOS) and how to reach it; active, hibernated, stalled and
 standing agents (agent metadata in the state dir, herdr's workspace/agent lists, the watcher's last
-saved snapshot); what waits on the human (ready-for-QC and QC-complete PRs, awaiting-ux-gate issues,
+saved snapshot); what waits on the human (ready-for-QC and QC-complete PRs, awaiting-ux-gate issues (ux_gates,
+each with its decision brief and brief_missing, from `gate enter` or `gate brief`),
 agents with a question pending, the intake inbox, and standing loops that are down: an auth error in
 the latest reply or no tick past the loop's interval, via pdo_herdr.loops_down); the queue's eligible count; open PRs awaiting
 the human against the PR cap. System constraints: weekly and 5-hour usage (USAGE_CACHE), free memory
@@ -389,8 +390,13 @@ def project_view(cfg, workspaces, agents_by_ws, herdr_ok, gh_facts, run_queue, s
                 awaiting_by_repo[repo] += 1
         for g in f["gates"]:  # the agent's `pdo gate enter` record names the gate and what to look at
             gm = (read_json(os.path.join(state, "agents", f"{repo}-{g['number']}.json"), {}) or {})
-            gates.append(dict(g, repo=repo, name=(gm.get("gate") or {}).get("name"), link=(gm.get("gate") or {}).get("link"),
-                              paused=bool(gm.get("paused") and gm.get("hibernated_at"))))
+            gg = gm.get("gate") or {}
+            # its decision brief: the `gate enter` record's, else one `gate brief` attached to a label-only gate
+            brief = (gg.get("brief") if gg.get("since") and not gg.get("cleared_at") else None) or \
+                ((read_json(os.path.join(state, "gate-briefs", f"{repo}-{g['number']}.json"), {}) or {}).get("brief"))
+            gates.append(dict(g, repo=repo, name=gg.get("name"), link=gg.get("link"),
+                              paused=bool(gm.get("paused") and gm.get("hibernated_at")), brief=brief or None,
+                              brief_missing=pdo_config.brief_missing(brief or {"link": gg.get("link")}, g.get("kind"))))
     try:
         cap = int(open(os.path.join(state, f"{p}-pr-cap"), encoding="utf-8").read().strip())
     except (OSError, ValueError):

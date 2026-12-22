@@ -94,7 +94,10 @@ Questions reach you two ways:
        --project <p>`. Then reply by SendMessage: "Escalated to the human: ask them with your question
        menu, and quote my recommendation: …".
      - A menu on screen: `pdo design-lead escalate <r> <n> "<why; your recommended answer>" --project <p>`.
-     Either way, the human then sees it in `pdo questions` with your recommendation.
+     Either way, the human then sees it in `pdo questions` with your recommendation. If its row shows
+     `brief_missing` (an older gate, or a plain question), write the brief as you escalate: `pdo gate brief <r> <n>
+     --context "<2-3 plain sentences>" --option "<label>::<consequence>" (two or more) --recommend "<your
+     pick>::<why, one line>" --link <the exact comment or doc section> --project <p>`. It re-enters nothing.
    - **Otherwise answer it.** Lead with the option you chose, then one line on why, citing the intent
      doc section, then any constraint the agent must keep:
      - a held question: reply by SendMessage, signed "<your name>, answering for the human", then

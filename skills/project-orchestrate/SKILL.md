@@ -169,7 +169,8 @@ Otherwise only when `free_slots > 0` (0 at the usage ceiling, or when every repo
      notification). Use `waiting_on_you`, already sorted: questions, agents idle at a gate, QC, the
      intake inbox (`count` reports queued; the human runs `/project-intake inbox` in the `intake`
      workspace), likely-fixed confirmations. One line per group:
-     `<why>: <workspace name>[ (hibernated)][, <PR #>]`, no pane or workspace ids, a group's agents
+     `<why>: <workspace name>[ (hibernated)][, <PR #>]` (in `pdo questions --json`, a row with `brief_missing`
+     gets "(no brief)" and one with `transcript_missing` "(session gone: restart, don't clear)"), no pane or workspace ids, a group's agents
      joined with `;`. Omit empty groups. Nothing: `Waiting on you: nothing`.
      Then the PR stages from `human_queue`, one line each when non-empty: `UX review: #a, #b`
      (`ux_review`), `QC escalated: …`, `Ready for Merge: … (UX skipped: #x)`. `agent_qc` is the QC

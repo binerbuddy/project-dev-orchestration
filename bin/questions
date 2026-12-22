@@ -25,7 +25,11 @@ option labelled "(Recommended)", else null); gate ({kind, name} when the agent w
 absent); desk (true for a desk gate, which never pauses: answer it at the tab); answer_format, with
 several questions "Q1=<option #>; Q2=..." (the answer command comes prefilled with the recommended
 options, "?" where there is none); route and route_why (below); answer (how to answer, in words) and
-command (the raw command).
+command (the raw command); brief (the decision brief, {context, options [{label, consequence}], recommendation
+{label, why}, link}, from `gate enter`/`gate brief`; null when none was written) and brief_missing (the
+fields it still lacks: context, options, recommendation and link for a decision or a plain question,
+context and link for a UX gate; [] when complete); transcript_missing (true when a paused agent's saved
+Claude Code session is gone, so clearing or answering can't resume it: restart the work instead).
 Standing agents (orchestrator, QC, manager) with a question on screen are listed too. Nothing is
 written; a missing herdr only drops the live half.
 
@@ -102,6 +106,12 @@ def collect(only=None, slots=None, now=None, only_repo=None):
     except Exception:  # noqa: BLE001 - no herdr: paused questions only
         slots = []
     out, seen = [], set()
+
+    def qbrief(meta, since):
+        """A brief `gate brief` attached to an agent's question (no gate), while no newer question replaced it."""
+        b = (meta or {}).get("question_brief") or None
+        return b if b and (b.get("at") or 0) >= (since or 0) else None
+
     for p in [only] if only else pdo_config.projects():
         cfg, _ = pdo_config.try_load(p)
         if not cfg:
@@ -129,13 +139,15 @@ def collect(only=None, slots=None, now=None, only_repo=None):
                         "hours": round((now - since) / 3600, 1) if since else None,
                         "url": f"https://github.com/{org}/{m.group(1)}/issues/{m.group(2)}" if key else None,
                         "questions": (q or {}).get("questions") or [], "screen": "" if q else screen_tail(s.get("pane_id")),
-                        "desk": desk(meta), "answer": ("at the desk: " if desk(meta) else "") + f'in its tab "{label}"'})
+                        "desk": desk(meta), "answer": ("at the desk: " if desk(meta) else "") + f'in its tab "{label}"',
+                        "brief": qbrief(meta, since)})
             g = (meta or {}).get("gate") or {}
             out[-1]["live_state"] = "menu on screen" if s.get("status") == "blocked" else "idle at its prompt"
             if g.get("since") and not g.get("cleared_at"):
                 out[-1]["gate"] = {"kind": g.get("kind"), "name": g.get("name")}
                 out[-1]["url"] = g.get("link") or out[-1]["url"]
                 out[-1]["questions"] = g.get("questions") or out[-1]["questions"]
+                out[-1]["brief"] = g.get("brief")
         d = os.path.join(state, "agents")
         for f in sorted(os.listdir(d)) if os.path.isdir(d) else []:
             meta = read_json(os.path.join(d, f), {}) or {}
@@ -151,7 +163,8 @@ def collect(only=None, slots=None, now=None, only_repo=None):
                             "url": gate.get("link") or f"https://github.com/{org}/{repo}/issues/{num}",
                             "questions": gate.get("questions") or (q or {}).get("questions") or [],
                             "gate": {"kind": gate.get("kind"), "name": gate.get("name")},
-                            "screen": "", "desk": desk(meta),
+                            "screen": "", "desk": desk(meta), "brief": gate.get("brief"),
+                            "transcript_missing": pdo_config.transcript_missing(meta),
                             "answer": (f'at the desk: pdo resume-agent {repo} {num} --prompt "The human is at the desk." --project {p}, '
                                        f'then answer in its tab "{meta.get("name")}"') if desk(meta) else
                                       f'pdo gate clear {repo} {num} --note "<text>" --project {p}'})
@@ -167,7 +180,7 @@ def collect(only=None, slots=None, now=None, only_repo=None):
                         "url": f"https://github.com/{org}/{repo}/issues/{num}",
                         "questions": (q or {}).get("questions") or [],
                         "screen": "" if q else "\n".join((pz.get("detail") or "").strip().splitlines()[-8:]),
-                        "answer": f'pdo answer {repo} {num} "<text>" --project {p}'})
+                        "brief": pz.get("brief"), "transcript_missing": pdo_config.transcript_missing(meta), "answer": f'pdo answer {repo} {num} "<text>" --project {p}'})
         dl = cfg.get("design_lead")
         held = (pdo_config.design_lead_state(cfg).get("held") or {}) if dl else {}
         for key, h in held.items():
@@ -180,8 +193,13 @@ def collect(only=None, slots=None, now=None, only_repo=None):
                         "hours": round((now - h.get("asked_at", now)) / 3600, 1),
                         "url": f"https://github.com/{org}/{repo}/issues/{num}",
                         "questions": [{"question": h.get("question") or "", "multiSelect": False, "options": []}],
-                        "screen": "", "answer": f'pdo answer {repo} {num} "<text>" --project {p}'})
+                        "screen": "", "brief": qbrief(meta, h.get("asked_at")),
+                        "answer": f'pdo answer {repo} {num} "<text>" --project {p}'})
     for r in out:
+        kind = (r.get("gate") or {}).get("kind") or "decision"
+        b = r.get("brief") or None
+        r["brief"] = {k: b.get(k) for k in ("context", "options", "recommendation", "link")} if b else None
+        r["brief_missing"] = pdo_config.brief_missing(r["brief"] or {"link": r.get("url") if r.get("gate") else None}, kind)
         r["questions"] = [q for q in r["questions"] if not filler(q)]
         first = (r["questions"] or [{}])[0]
         r["question"] = " ".join((first.get("question") or (r.get("gate") or {}).get("name") or "").split())
@@ -189,6 +207,7 @@ def collect(only=None, slots=None, now=None, only_repo=None):
         r["recommended"] = [recommended(q) for q in r["questions"]]
         r["url_kind"] = url_kind(r.get("url"))
         r.setdefault("desk", False)
+        r.setdefault("transcript_missing", False)
         r.setdefault("live_state", None)
         if len(r["questions"]) > 1:
             r["answer_format"] = "Q<n>=<option number or your own words>, one per question, separated by '; '"
@@ -221,12 +240,21 @@ def text(rows):
         state = r["state"] + (f": {r['live_state']}" if r.get("live_state") else "")
         lines.append(f"{r['workspace']} ({where}, {state}, waiting {waited})" + (f"  {r['issue_url']}" if r.get("issue_url") else "")
                      + (" → Design Lead" if r.get("route") == "design-lead" else ""))
+        if r.get("transcript_missing"):
+            lines.append("  saved session gone: clearing or answering can't resume it; restart the work through the Repo Manager")
         if r.get("gate"):
             lines.append(f"  gate ({r['gate']['kind']}): {r['gate']['name']}" + ("  [answer at the desk]" if r.get("desk") else ""))
         if r.get("url") and r["url"] != r.get("issue_url"):
             lines.append(f"  look at ({r['url_kind']}): {r['url']}")
         if r.get("route_why"):
             lines.append(f"  for the human: {r['route_why']}")
+        b = r.get("brief") or {}
+        if b.get("context"):
+            lines.append(f"  context: {b['context']}")
+        for o in b.get("options") or []:
+            lines.append(f"   - {o['label']}: {o['consequence']}")
+        if (b.get("recommendation") or {}).get("label"):
+            lines.append(f"  brief recommends: {b['recommendation']['label']}: {b['recommendation']['why']}")
         many = len(r["questions"]) > 1
         for n, (q, rec) in enumerate(zip(r["questions"], r["recommended"]), 1):
             head = (f"Q{n}" if many else "Q") + (f" [{q['header']}]" if many and q.get("header") else "")
@@ -241,6 +269,8 @@ def text(rows):
             lines += ["  screen: " + ln for ln in r["screen"].splitlines()]
         if many:
             lines.append(f"  answer format: {r['answer_format']}")
+        if r.get("brief_missing") and r.get("agent"):
+            lines.append(f"  brief missing: {', '.join(r['brief_missing'])} (pdo gate brief {r['repo']} {r['issue']} --project {r['project']} ...)")
         lines.append(f"  answer: {r['answer']}")
     return "\n".join(lines)
 

@@ -278,6 +278,16 @@ watcher).
   (`gate clear --note "Q1=2; Q2=1"`, prefilled with the recommended options; `gate ask` adds questions to an open
   gate, `--replace` swaps them); a bare "reviewed it? / Not yet" is
   dropped from the digest. Each row names its repo, issue and issue_url, and what its url points at (url_kind).
+  Gates carry a decision brief (2026-12-22): of 23 pending questions, most linked only the bare issue and many had
+  no options or recommendation, so the human couldn't tell what was asked. `gate enter` (and `gate ask` on a gate
+  without one) requires `--context`, two or more `--option "<label>::<consequence>"`, `--recommend
+  "<label>::<why>"` naming one of them, and a deep `--link` (a bare issue or PR URL is refused); a UX gate needs
+  only context and link; `--brief-file` takes the same as JSON. It is metadata gate.brief, shown in the gate
+  comment. `gate brief` backfills it without re-entering (no label, comment or notification), on a gate, or with
+  none on the pending question (paused.brief, else question_brief) or a label-only gate (gate-briefs/<repo>-<n>.json,
+  carried on fleet's ux_gates rows with brief_missing). `questions --json` gives each row `brief`
+  (or null), `brief_missing` and `transcript_missing` (a paused agent whose saved session is gone can't be resumed
+  by clearing its gate).
 - **Loops that are down (2026-11-12).** A standing loop can look healthy (`[done]`) while every tick fails: an
   expired login makes each /loop wakeup print "Login expired" in 0 s (a QC Agent sat that way for 2 days with 13
   PRs waiting). `pdo_herdr.loops_down` flags a standing tab (orchestrator, QC Agent, Design Lead, intake, manager,

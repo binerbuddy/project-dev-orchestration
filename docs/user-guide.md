@@ -123,7 +123,13 @@ such as `--note "Q1=1; Q2=?"`: replace each `?` with an option number or your ow
 - **A gate** (`awaiting-ux-gate` or `awaiting-decision`, on the issue and its PR): its comment names what
   is being decided, links what to look at and lists its questions. Clear it with
   `pdo gate clear <repo> <n> --note "Q1=2; Q2=1"`, by removing the label, or in the tab. Agents can't open a
-  gate without its questions (`gate enter --question`); `gate ask` adds more, and `--replace` swaps them.
+  gate without its questions (`gate enter --question`) and a decision brief: a few sentences of context, two or
+  more options with what each leads to, a recommendation, and a link to the exact comment or doc section (a UX
+  gate needs only the context and link). `gate ask` adds questions, and `--replace` swaps them; `pdo gate brief`
+  adds or fixes a brief without re-entering the gate, also on a paused question with no gate or a gate that has
+  only its label (fleet's `ux_gates` rows carry it). `pdo questions`
+  shows the brief and names what a brief lacks, and flags a paused agent whose saved session is gone
+  ("saved session gone"): clearing it can't resume it, so restart that work instead.
 - **A desk gate** (`gate enter --desk`, or `pdo gate desk <repo> <n>` on an open one) needs you at the tab,
   approving each step there. It is never paused; `pdo questions` shows "answer at the desk".
 

@@ -25,6 +25,14 @@ or work already planned on top of it, stop rather than build on a guess. Commit 
 so rework stays contained, and say in the question what you are continuing with meanwhile. Under an engine
 install an unanswered question or gate is paused after an hour and comes back as a prompt.
 
+**A decision you stop for goes through a gate, with its brief.** Under an engine install, when a question blocks you
+(a business-rule choice the issue reserves for the human, or anything you'd stop for), push, then run `pdo gate enter
+<repo> <issue#> --kind decision --name "<what is decided>" --question "<question> | <option> | <option (Recommended)>"`
+with its brief: `--context "<2-3 plain sentences: what this is and why it matters now>" --option "<label>::<what happens if chosen>"` (two or more) `--recommend "<one option's label>::<why, in one line>" --link <the exact comment or doc section, not the bare issue>`. Write the context for someone who hasn't read the issue; the option you marked
+"(Recommended)" is the one `--recommend` names. Then ask the same question with your question UI. A gate entered
+without a complete brief is refused and says what to add. A question already paused without a brief: `pdo gate brief
+<repo> <issue#>` with the same flags attaches one.
+
 `§Name` below means a `##` section of the project profile.
 
 ## Before you start

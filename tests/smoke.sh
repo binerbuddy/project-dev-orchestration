@@ -772,6 +772,7 @@ echo '{"repo":"tool","number":3,"name":"tool-3 agent three","branch":"feat/3","h
 echo '{"result":{"workspaces":[{"label":"Orchestrator (alpha)","workspace_id":"wA","agent_status":"idle"},{"label":"tool-4 other work","workspace_id":"wB","agent_status":"blocked"},{"label":"lib-5 owned work","workspace_id":"wC","agent_status":"working"}]}}' >"$T/herdr-ws.json"
 echo '{"result":{"agents":[{"agent":"claude","name":null,"workspace_id":"wA","pane_id":"wA:p1","agent_status":"idle"},{"agent":"claude","name":"tool-4","workspace_id":"wB","pane_id":"wB:p1","agent_status":"blocked"},{"agent":"claude","name":"lib-5","workspace_id":"wC","pane_id":"wC:p1","agent_status":"working"}]}}' >"$T/herdr-agents.json"
 echo r >"$FS/inbox/one.md"
+mkdir -p "$FS/gate-briefs"; echo '{"repo":"tool","number":6,"kind":"ux","brief":{"context":"The prototype is up.","options":[],"recommendation":null,"link":"https://example.com/p#c"}}' >"$FS/gate-briefs/tool-6.json"
 F=(env PDO_CONFIG_DIRS="$FC" PDO_STATE_DIR="$FS" PDO_INBOX="$FS/inbox" SMOKE_HERDR_WS="$T/herdr-ws.json" SMOKE_HERDR_AGENTS="$T/herdr-agents.json"
    PDO_FLEET_WEEKLY=10 PDO_FLEET_FIVE_HOUR=5 PDO_FLEET_DISK_FREE_MB=100000 PDO_FLEET_SWAP_TOTAL_MB=0 PDO_FLEET_SWAP_USED_MB=0)
 
@@ -791,6 +792,7 @@ eq "fleet: active / hibernated agents" "$(jq -c '.projects[0].agents | [(.active
 eq "fleet: queue depth" "$(jq -c '.projects[0].queue | [.eligible, .urgent]' <<<"$out" 2>/dev/null)" '[2,1]'
 has "fleet: a project with no queue is reported, not fatal" "$(jq -r '.projects[1].queue.error' <<<"$out" 2>/dev/null)" "every repo is self-managed"
 eq "fleet: PRs vs cap" "$(jq -c '.projects[0].prs | [.open, .awaiting_human, .cap]' <<<"$out" 2>/dev/null)" '[2,2,10]'
+eq "fleet: a label-only gate carries its brief and what it lacks" "$(jq -c '.projects[0].ux_gates[] | select(.number == 6) | [.brief.context, .brief_missing]' <<<"$out" 2>/dev/null)" '["The prototype is up.",[]]'
 eq "fleet: waiting on you ranked by impact" "$(jq -c '[.waiting_on_you[].why]' <<<"$out" 2>/dev/null)" '["merge (QC passed)","UX gate","question","QC","intake inbox"]'
 eq "fleet: rate limits per GH_USER identity" "$(jq -c '[.system.gh[] | "\(.user)=\(.graphql.remaining)"]' <<<"$out" 2>/dev/null)" '["(active gh account)=4000","gbot=4000"]'
 eq "fleet: agent count" "$(jq -c '.system.agents | [.herdr_total, .claude, .project_active, .self_managed_active]' <<<"$out" 2>/dev/null)" '[3,3,1,1]'
@@ -1583,8 +1585,22 @@ eq "answer: ... in its metadata" "$(jq -r .paused.answer "$T/state/agents/widget
 : >"$SMOKE_LOG"
 check "gate enter: a generic name is refused" bash -c '! "$0" enter widget 81 --kind decision --name "design decisions" --question "a? | x | y" --project acme 2>/dev/null' "$BIN/gate"
 check "gate enter: refused without a question" bash -c '! "$0" enter widget 81 --kind decision --name "storage layout" --project acme 2>/dev/null' "$BIN/gate"
-out="$(NOTIFY_CMD="$T/notify" "$BIN/gate" enter widget 81 --kind decision --name "storage layout" --link https://example.com/doc \
+BR=(--context "Rows need a home before the import lands." --option "One table::simple joins" --option "A table per tenant::harder migrations" --recommend "one table::fewer moving parts")
+out="$("$BIN/gate" enter widget 81 --kind decision --name "storage layout" --link https://example.com/doc --question "a? | x | y" --project acme 2>&1)"
+eq "gate enter: refused without a brief (exit 2), naming what is missing" "$? $(grep -c 'add-label' "$SMOKE_LOG")" "2 0"
+has "gate enter: ... with the flag to add" "$out" "missing: context, options, recommendation"
+has "gate enter: a bare issue link is refused" "$("$BIN/gate" enter widget 81 --kind decision --name "storage layout" "${BR[@]}" --link https://github.com/acme/widget/issues/81 --question "a? | x | y" --project acme 2>&1)" "the link is the whole issue or PR"
+has "gate enter: the recommendation must name an option" "$("$BIN/gate" enter widget 81 --kind decision --name "storage layout" "${BR[@]}" --recommend "sharded::why" --link https://example.com/doc --question "a? | x | y" --project acme 2>&1)" "missing: recommendation"
+check "gate enter: an option needs its consequence" bash -c '! "$0" enter widget 81 --kind decision --name "storage layout" --option "One table" --project acme 2>/dev/null' "$BIN/gate"
+out="$(NOTIFY_CMD="$T/notify" "$BIN/gate" enter widget 81 --kind decision --name "storage layout" --link https://example.com/doc "${BR[@]}" \
   --question "Where do rows live? | One table (Recommended) | A table per tenant" --question "Sync? | Push | Pull" --project acme 2>&1)"
+eq "gate enter: records the brief, the recommendation as the option's own label" "$(jq -c '.gate.brief | [.context, [.options[].label], .recommendation.label, .link]' "$T/state/agents/widget-81.json")" '["Rows need a home before the import lands.",["One table","A table per tenant"],"One table","https://example.com/doc"]'
+check "gate enter: the comment carries the brief" bash -c 'grep -q "Rows need a home" "$0" && grep -q "A table per tenant\*\*: harder migrations" "$0" && grep -q "Recommended: \*\*One table\*\*. fewer moving parts" "$0"' "$SMOKE_LOG"
+n0=$(wc -l <"$SMOKE_LOG")
+eq "gate brief: updates a field of the open gate's brief, nothing re-entered" "$("$BIN/gate" brief widget 81 --link "https://example.com/doc#rows" --project acme | jq -r .on) $(jq -c '[.gate.brief.link, .gate.link, .gate.brief.context]' "$T/state/agents/widget-81.json") $(( $(wc -l <"$SMOKE_LOG") - n0 ))" 'gate ["https://example.com/doc#rows","https://example.com/doc#rows","Rows need a home before the import lands."] 0'
+printf '{"context":"From a file.","options":[{"label":"A","consequence":"a"},"B::b"],"recommendation":{"label":"B","why":"w"}}' >"$T/brief.json"
+eq "gate brief --brief-file: reads the fields; flags win" "$("$BIN/gate" brief widget 81 --brief-file "$T/brief.json" --context "Flag wins." --project acme >/dev/null; jq -c '.gate.brief | [.context, [.options[].label], .recommendation.label, .link]' "$T/state/agents/widget-81.json")" '["Flag wins.",["A","B"],"B","https://example.com/doc#rows"]'
+"$BIN/gate" brief widget 81 "${BR[@]}" --project acme >/dev/null
 eq "gate enter: records each question with its options" "$(jq -c '[.gate.questions[] | [.question, [.options[].label]]]' "$T/state/agents/widget-81.json")" '[["Where do rows live?",["One table (Recommended)","A table per tenant"]],["Sync?",["Push","Pull"]]]'
 check "gate enter: the comment lists the questions and the answer format" bash -c 'grep -q "Q2.\*\* Sync?" "$0" && grep -q "Q1=2; Q2=1" "$0"' "$SMOKE_LOG"
 eq "gate ask: appends to the open gate's questions" "$("$BIN/gate" ask widget 81 --question "Third? | A | B (Recommended)" --project acme | jq -r .questions) $(jq -c '[.gate.questions[].question]' "$T/state/agents/widget-81.json")" '3 ["Where do rows live?","Sync?","Third?"]'
@@ -1598,6 +1614,32 @@ eq "gate desk: marks the open gate" "$("$BIN/gate" desk widget 81 --project acme
 "$BIN/gate" clear widget 81 --project acme >/dev/null 2>&1
 check "gate desk: refused once the gate is cleared" bash -c '! "$0" desk widget 81 --project acme 2>/dev/null' "$BIN/gate"
 check "gate clear: removes the label" grep -qx "gh issue edit 81 -R acme/widget --remove-label awaiting-decision" "$SMOKE_LOG"
+eq "gate enter --kind ux: needs only context and a link" "$("$BIN/gate" enter widget 81 --kind ux --name "phase 2 map" --question "Approve? | Approve (Recommended) | Changes needed" --context "The map prototype is up." --link "https://example.com/pr#c1" --project acme 2>/dev/null | jq -r .gate) $("$BIN/gate" ask widget 81 --question "Colors? | Warm | Cool" --project acme 2>/dev/null | jq -r .gate)" "entered asked"
+"$BIN/gate" clear widget 81 --project acme >/dev/null 2>&1
+echo '{"repo":"widget","number":82,"name":"widget-82 old gate","hibernated_at":1,"gate":{"kind":"decision","name":"layout","link":"https://example.com/x","since":1,"questions":[]}}' >"$T/state/agents/widget-82.json"
+eq "gate ask: on a gate with no brief, refused until one is given" "$("$BIN/gate" ask widget 82 --question "q? | a | b" --project acme >/dev/null 2>&1; echo $?) $("$BIN/gate" ask widget 82 --question "q? | a | b" "${BR[@]}" --project acme 2>/dev/null | jq -r .gate)" "2 asked"
+echo '{"repo":"widget","number":83,"name":"widget-83 asked","hibernated_at":5,"session_id":"s83","paused":{"reason":"question","since":5}}' >"$T/state/agents/widget-83.json"; : >"$CC/projects/-w/s83.jsonl"
+eq "gate brief: with no gate, attaches to the paused question (checked as a decision)" "$("$BIN/gate" brief widget 83 --context "c" --link "https://example.com/d#s" --project acme >/dev/null 2>&1; echo $?) $("$BIN/gate" brief widget 83 "${BR[@]}" --link "https://example.com/d#s" --project acme | jq -r .on) $(jq -c '[.paused.brief.recommendation.label, .gate]' "$T/state/agents/widget-83.json")" '2 paused question ["One table",null]'
+echo '{"repo":"widget","number":84,"name":"widget-84 parked","hibernated_at":5,"paused":{"reason":"parked","since":5}}' >"$T/state/agents/widget-84.json"
+eq "gate brief: a label-only gate's brief goes to gate-briefs, checked by the label's kind" "$("$BIN/gate" brief widget 79 --context "The map is up." --link "https://example.com/m#1" --project acme 2>/dev/null | jq -r .on) $(jq -c '[.kind, .brief.context]' "$T/state/gate-briefs/widget-79.json")" 'label gate ["ux","The map is up."]'
+check "gate brief: refused with no gate or pending question (exit 3)" bash -c '"$0" brief widget 84 --context c --project acme >/dev/null 2>&1; [ $? = 3 ]' "$BIN/gate"
+eq "questions: brief, brief_missing and a gone session per row" "$(CLAUDE_CONFIG_DIR="$CC" python3 - "$BIN" "$T/state" <<'PY'
+import importlib.machinery, importlib.util, sys
+spec = importlib.util.spec_from_loader("questions", importlib.machinery.SourceFileLoader("questions", sys.argv[1] + "/questions"))
+q = importlib.util.module_from_spec(spec); spec.loader.exec_module(q)
+q.pdo_config.projects = lambda: ["acme"]
+q.pdo_config.try_load = lambda p: ({"project": p, "org": "o", "repo_root": {"widget": "/nonexistent"}, "state_dir": sys.argv[2]}, None)
+q.pdo_config.managed_elsewhere = lambda cfg: set()
+q.pdo_config.pending_question = lambda sid, config_dir=None: None
+rows = {r["issue"]: r for r in q.collect(slots=[], now=10, only_repo="widget")}
+print([(n, (rows[n]["brief"] or {}).get("context"), rows[n]["brief_missing"], rows[n]["transcript_missing"]) for n in (82, 83)])
+print([l.strip() for l in q.text([rows[83]]).splitlines() if "recommends" in l], [l.strip()[:18] for l in q.text([rows[82]]).splitlines() if "session" in l])
+PY
+)" "[(82, 'Rows need a home before the import lands.', [], True), (83, 'Rows need a home before the import lands.', [], False)]
+['brief recommends: One table: fewer moving parts'] ['saved session gone']"
+eq "gate brief: warns when the saved session is gone" "$(CLAUDE_CONFIG_DIR="$CC" "$BIN/gate" brief widget 82 --context "Again." --project acme 2>/dev/null | jq -c .transcript_missing) $(CLAUDE_CONFIG_DIR="$CC" "$BIN/gate" brief widget 83 --context "Again." --project acme 2>/dev/null | jq -c .transcript_missing)" "true false"
+eq "gate clear: refused (exit 3) when the saved session is gone; --force clears anyway" "$(CLAUDE_CONFIG_DIR="$CC" "$BIN/gate" clear widget 82 --project acme 2>&1 >/dev/null | grep -c 'Repo Manager') $(CLAUDE_CONFIG_DIR="$CC" "$BIN/gate" clear widget 82 --project acme >/dev/null 2>&1; echo $?) $(CLAUDE_CONFIG_DIR="$CC" "$BIN/gate" clear widget 82 --force --project acme 2>/dev/null | jq -r .gate)" "1 3 cleared"
+rm -f "$T/state/agents/widget-82.json" "$T/state/agents/widget-83.json" "$T/state/agents/widget-84.json"
 rm -f "$T/state/agents/widget-79.json" "$T/state/agents/widget-80.json" "$T/state/agents/widget-81.json"
 bash -c 'exec -a fake/bin/watch sleep 300' & SLP=$!
 ASD="$("$BIN/project-env" --project acme PDO_STATE_DIR)"; echo '{"pid":'$SLP'}' >"$ASD/acme-watch.lock"

@@ -2,10 +2,13 @@
 """gate — enter or clear a human gate (a UX sign-off or a design decision) for an issue's agent.
 
 Usage: gate enter <repo> <issue#> --kind ux|decision --name "<what is decided>" --question "<q> | <opt> | <opt (Recommended)>"...
-                  [--link URL] [--desk] [--project P]
-       gate ask <repo> <issue#> --question "<q> | <opt> | ..."... [--replace] [--project P]
+                  BRIEF [--desk] [--project P]
+       gate ask <repo> <issue#> --question "<q> | <opt> | ..."... [--replace] [BRIEF] [--project P]
+       gate brief <repo> <issue#> BRIEF [--project P]
        gate desk <repo> <issue#> [--project P]
-       gate clear <repo> <issue#> [--note TEXT] [--project P]
+       gate clear <repo> <issue#> [--note TEXT] [--force] [--project P]
+  BRIEF: --context "<2-3 plain sentences>" --option "<label>::<consequence>" (2 or more)
+         --recommend "<an option's label>::<why, one line>" --link <deep link>, or --brief-file F (JSON)
 
 enter: the one way an agent stops at a gate, so the state is always set the same way. It adds the
 gate label to the issue and its open PR ('awaiting-ux-gate' for ux, 'awaiting-decision' for
@@ -26,11 +29,30 @@ not a question; a UX sign-off asks "Approve <what> as shown? | Approve (Recommen
 "design decisions" is refused. `gate ask` adds questions to a gate already open (after the ones it
 has; --replace drops those first).
 
+The decision brief (required by enter, and by ask on a gate that has none yet) tells the human what is being
+asked without opening the issue. It is recorded as metadata gate.brief {context, options [{label, consequence}],
+recommendation {label, why}, link}, shown in the gate comment, and read by `pdo questions --json` (brief,
+brief_missing). A decision gate needs all four: --context (2-3 plain sentences: what this is and why it
+matters now), two or more --option "<label>::<what happens if chosen>", --recommend "<one option's
+label>::<why, one line>" (the label matched without case or a trailing "(Recommended)"), and --link to the
+exact comment or doc section (a bare issue or PR URL is refused). A UX gate needs --context and --link.
+--brief-file F reads the same fields from a JSON object ({"context", "options", "recommendation", "link"});
+flags given with it win. An incomplete brief is refused (exit 2) before anything is labelled.
+`gate brief` writes or completes the brief without re-entering: no label, comment or notification. With
+no open gate it attaches the brief to the agent's pending question instead (a paused question: metadata
+paused.brief), checked as a decision; else, when the issue carries a gate label with no `gate enter`
+record (a label-only gate, which fleet lists in ux_gates), to $PDO_STATE_DIR/gate-briefs/<repo>-<n>.json,
+checked by the label's kind; else to a live agent's question (question_brief, kept until a newer
+question); with none of these, it is refused (exit 3). Fields already recorded stay unless given again (--option replaces the
+list).
+
 --desk (or `gate desk` on a gate already entered): the gate needs the human live at the agent's tab
 (they say go there and approve each step). It is never paused, and pdo questions shows it as
 "answer at the desk". `gate desk` only records the mark: no label or comment changes.
 
-clear: removes the label from the issue and the PR and records cleared_at. A paused agent is
+clear: removes the label from the issue and the PR and records cleared_at. A paused agent whose saved
+session is gone can't be resumed, so clear refuses it (exit 3): restart the work through the project's
+Repo Manager; --force removes the label anyway. A paused agent is
 resumed by the orchestrator (the watcher sees the label go: reply_arrived); --note is passed to
 it as the human's answer. The human can also clear a gate by removing the label or replying in
 the agent's tab before it pauses.
@@ -63,6 +85,76 @@ def parse_question(spec):
             "options": [{"label": o, "description": ""} for o in parts[1:]]}
 
 
+BRIEF_KEYS = ("context", "options", "recommendation", "link")
+HINT = {"context": '--context "<2-3 plain sentences: what this is and why it matters now>"',
+        "options": '--option "<label>::<what happens if chosen>" (two or more)',
+        "recommendation": '--recommend "<one option\'s label>::<why, one line>"',
+        "link": "--link <the exact comment (#issuecomment-...) or doc section; not the bare issue or PR>"}
+
+
+def split2(spec, flag):
+    if "::" not in (spec or ""):
+        die(f'{flag} takes "<label>::<text>": {spec!r}')
+    left, right = (x.strip() for x in spec.split("::", 1))
+    if not left or not right:
+        die(f'{flag} needs text on both sides of "::": {spec!r}')
+    return left, right
+
+
+def build_brief(a, base=None):
+    """The brief from base (already recorded), then --brief-file, then the flags; None when nothing is given."""
+    b = {k: v for k, v in (base or {}).items() if k in BRIEF_KEYS}
+    if a.brief_file:
+        try:
+            f = json.load(open(a.brief_file, encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            die(f"--brief-file {a.brief_file}: {e}")
+        if not isinstance(f, dict):
+            die("--brief-file must hold a JSON object with context, options, recommendation and link")
+        b.update({k: f[k] for k in BRIEF_KEYS if k in f})
+    if a.context:
+        b["context"] = " ".join(a.context.split())
+    if a.option:
+        b["options"] = [dict(zip(("label", "consequence"), split2(o, "--option"))) for o in a.option]
+    if a.recommend:
+        b["recommendation"] = dict(zip(("label", "why"), split2(a.recommend, "--recommend")))
+    if a.link:
+        b["link"] = a.link.strip()
+    if not b:
+        return None
+    opts = [o if isinstance(o, dict) else dict(zip(("label", "consequence"), split2(str(o), "an option")))
+            for o in b.get("options") or []]
+    b["options"] = [{"label": str(o.get("label") or "").strip(), "consequence": str(o.get("consequence") or "").strip()}
+                    for o in opts]
+    rec = b.get("recommendation") if isinstance(b.get("recommendation"), dict) else None
+    if rec:
+        match = next((o["label"] for o in b["options"]
+                      if pdo_config.brief_label(o["label"]) == pdo_config.brief_label(rec.get("label"))), None)
+        rec = {"label": match or str(rec.get("label") or "").strip(), "why": str(rec.get("why") or "").strip()}
+    b["recommendation"] = rec
+    return {k: b.get(k) for k in BRIEF_KEYS}
+
+
+def require_brief(brief, kind):
+    missing = pdo_config.brief_missing(brief, kind)
+    if missing:
+        link = (brief or {}).get("link")
+        why = {"recommendation": "it must name one of the options and say why",
+               "link": "the link is the whole issue or PR" if pdo_config.bare_link(link) else ""}
+        die(f"the {'UX' if kind == 'ux' else 'decision'} brief is incomplete (missing: {', '.join(missing)}). Add:\n"
+            + "\n".join(f"  {HINT[m]}" + (f"  ({why[m]})" if why.get(m) else "") for m in missing)
+            + "\n  or --brief-file F with the same fields as JSON", 2)
+
+
+def brief_md(b):
+    if not b:
+        return ""
+    rec = b.get("recommendation") or {}
+    return ((f"\n\n{b['context']}" if b.get("context") else "")
+            + ("\n\n" + "\n".join(f"- **{o['label']}**: {o['consequence']}" for o in b.get("options") or []) if b.get("options") else "")
+            + (f"\n\nRecommended: **{rec['label']}**. {rec['why']}" if rec.get("label") else ""))
+
+
 def gh(*a):
     r = subprocess.run(["gh", *a], capture_output=True, text=True)
     return r.stdout if r.returncode == 0 else None
@@ -73,6 +165,13 @@ def die(msg, code=1):
     sys.exit(code)
 
 
+def read_json(path):
+    try:
+        return json.load(open(path, encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
 def write_meta(path, meta):
     with open(path + ".tmp", "w", encoding="utf-8") as f:
         json.dump(meta, f, indent=1)
@@ -81,7 +180,7 @@ def write_meta(path, meta):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("action", choices=("enter", "ask", "desk", "clear"))
+    ap.add_argument("action", choices=("enter", "ask", "brief", "desk", "clear"))
     ap.add_argument("repo")
     ap.add_argument("number", type=lambda s: int(s.lstrip("#")))
     ap.add_argument("--kind", choices=tuple(LABELS))
@@ -91,6 +190,11 @@ def main():
     ap.add_argument("--desk", action="store_true")
     ap.add_argument("--question", action="append", default=[])
     ap.add_argument("--replace", action="store_true")
+    ap.add_argument("--force", action="store_true")
+    ap.add_argument("--context")
+    ap.add_argument("--option", action="append", default=[])
+    ap.add_argument("--recommend")
+    ap.add_argument("--brief-file")
     ap.add_argument("--project")
     a = ap.parse_args()
     cfg = pdo_config.load(a.project, "gate")
@@ -98,7 +202,7 @@ def main():
     meta_file = os.path.join(cfg["state_dir"], "agents", f"{a.repo}-{a.number}.json")
     meta = json.load(open(meta_file, encoding="utf-8")) if os.path.exists(meta_file) else {"repo": a.repo, "number": a.number}
     pr = json.loads(gh("pr", "list", "-R", slug, "--head", meta.get("branch") or "-", "--state", "open",
-                       "--json", "number,url", "--limit", "1") or "[]") if meta.get("branch") else []
+                       "--json", "number,url", "--limit", "1") or "[]") if meta.get("branch") and a.action in ("enter", "clear") else []
     targets = [("issue", a.number)] + [("pr", p["number"]) for p in pr]
 
     grace = cfg.get("question_grace_min", 60)
@@ -109,9 +213,60 @@ def main():
             die(f"{a.repo}#{a.number} has no open gate (gate enter starts one)")
         if not questions:
             die("ask needs --question")
+        brief = build_brief(a, gate.get("brief") or {"link": gate.get("link")})
+        require_brief(brief, gate.get("kind"))
         gate["questions"] = ([] if a.replace else gate.get("questions") or []) + questions
+        gate["brief"] = brief
+        gate["link"] = brief.get("link") or gate.get("link")
         write_meta(meta_file, meta)
         print(json.dumps({"gate": "asked", "name": gate.get("name"), "added": len(questions), "questions": len(gate["questions"])}))
+        return
+    if a.action == "brief":
+        gate, pz = meta.get("gate") or {}, meta.get("paused") or {}
+        label_file = os.path.join(cfg["state_dir"], "gate-briefs", f"{a.repo}-{a.number}.json")
+        on = holder = None
+        if os.path.exists(meta_file) and gate.get("since") and not gate.get("cleared_at"):
+            on, kind, holder = "gate", gate.get("kind"), gate
+        elif os.path.exists(meta_file) and pz.get("reason") == "question" and meta.get("hibernated_at") \
+                and not (pz.get("answer") or pz.get("reply")):
+            on, kind, holder = "paused question", "decision", pz
+        else:
+            issue = json.loads(gh("api", f"repos/{slug}/issues/{a.number}", "--jq",
+                                  "{state: .state, labels: [.labels[].name]}") or "{}")
+            names = set(issue.get("labels") or []) if issue.get("state") == "open" else set()
+            gl = [k for k, (lab, _) in LABELS.items() if lab in names]
+            if gl:
+                on, kind = "label gate", gl[0]
+            elif os.path.exists(meta_file) and not meta.get("hibernated_at"):
+                on, kind = "question", "decision"
+            else:
+                die(f"{a.repo}#{a.number} has no open gate, gate label or pending question to brief", 3)
+        if on == "label gate":
+            old = (read_json(label_file) or {}).get("brief")
+            brief = build_brief(a, old)
+        elif holder is None:
+            brief = build_brief(a, meta.get("question_brief") or {})
+        else:
+            brief = build_brief(a, holder.get("brief") or ({"link": gate.get("link")} if on == "gate" else None))
+        require_brief(brief, kind)
+        if on == "label gate":
+            os.makedirs(os.path.dirname(label_file), exist_ok=True)
+            write_meta(label_file, {"repo": a.repo, "number": a.number, "kind": kind, "brief": brief, "at": int(time.time())})
+        elif holder is None:
+            meta["question_brief"] = dict(brief, at=int(time.time()))
+            write_meta(meta_file, meta)
+        else:
+            holder["brief"] = brief
+            if on == "gate":
+                gate["link"] = brief.get("link") or gate.get("link")
+            write_meta(meta_file, meta)
+        gone = pdo_config.transcript_missing(meta)
+        if gone:
+            print(f"gate: warning: {a.repo}#{a.number}'s saved session is gone; clearing or answering can't resume it", file=sys.stderr)
+        print(json.dumps({"brief": "recorded", "on": on, "kind": kind, "name": gate.get("name") if on == "gate" else None,
+                          "transcript_missing": gone,
+                          "next": "nothing re-entered: no label, comment or notification; pdo questions --json shows it"
+                                  + ("; the saved session is gone, so restart the work rather than clear the gate" if gone else "")}))
         return
     if a.action == "desk":
         gate = meta.get("gate") or {}
@@ -130,6 +285,8 @@ def main():
             die(f"--name '{a.name}' doesn't say what is being decided (e.g. \"storage layout and sync model\")")
         if not questions:
             die('enter needs --question "<question> | <option> | <option (Recommended)>" (one per question)')
+        brief = build_brief(a)
+        require_brief(brief, a.kind)
         label, desc = LABELS[a.kind]
         gh("label", "create", label, "-R", slug, "--color", "fbca04", "--description", desc)  # exists already: fine
         for kind, n in targets:
@@ -138,7 +295,8 @@ def main():
         what = "UX gate" if a.kind == "ux" else "Design decision gate"
         body = (f"**{what}: {a.name}**. The agent has stopped and waits for you"
                 + (" at its tab (answer at the desk)." if a.desk else ".")
-                + (f"\n\nLook at: {a.link}" if a.link else "")
+                + brief_md(brief)
+                + f"\n\nLook at: {brief['link']}"
                 + "\n\n" + "\n".join(f"**Q{i}.** {q['question']}\n" + "\n".join(f"{j}. {o['label']}" for j, o in enumerate(q["options"], 1))
                                     for i, q in enumerate(questions, 1))
                 + ("\n\nAnswer with one line, e.g. `Q1=2; Q2=1`." if len(questions) > 1 else "")
@@ -146,9 +304,10 @@ def main():
                 + " A paused agent resumes on its own, ahead of new work.")
         kind, n = targets[-1]
         gh(kind, "comment", str(n), "-R", slug, "--body", body)
-        meta["gate"] = {"kind": a.kind, "name": a.name, "link": a.link, "since": int(time.time()),
-                        "notified_at": None, "cleared_at": None, "desk": a.desk, "questions": questions}
-        if pdo_config.notify(cfg, f"{meta.get('name') or f'{a.repo}#{a.number}'}: {what}", a.name, a.link or (pr[0]["url"] if pr else None)):
+        meta["gate"] = {"kind": a.kind, "name": a.name, "link": brief["link"], "since": int(time.time()),
+                        "notified_at": None, "cleared_at": None, "desk": a.desk, "questions": questions, "brief": brief}
+        meta.pop("question_brief", None)
+        if pdo_config.notify(cfg, f"{meta.get('name') or f'{a.repo}#{a.number}'}: {what}", a.name, brief["link"]):
             meta["gate"]["notified_at"] = int(time.time())
         if os.path.exists(meta_file):
             write_meta(meta_file, meta)
@@ -162,6 +321,9 @@ def main():
                                      "resumed when the human clears it.")}))
         return
 
+    if pdo_config.transcript_missing(meta) and not a.force:
+        die(f"{a.repo}#{a.number}'s saved session is gone, so clearing can't resume it (it would only hold a memory "
+            "slot): restart the work through the project's Repo Manager (--force removes the label anyway)", 3)
     gate = meta.get("gate") or {}
     kinds = [gate["kind"]] if gate.get("kind") in LABELS else list(LABELS)
     for k in kinds:

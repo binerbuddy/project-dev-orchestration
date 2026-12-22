@@ -5,6 +5,7 @@ bash and python always agree (config dirs, project detection, state dir, inbox, 
 """
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -318,3 +319,43 @@ def lane_bucket(cfg, repo, base):
 def lane_label(labels):
     """The lane branch an issue targets (its `base:<branch>` label), or None."""
     return next((l.split(":", 1)[1] for l in labels or [] if l.lower().startswith("base:")), None)
+
+
+BRIEF_FIELDS = {"decision": ("context", "options", "recommendation", "link"), "ux": ("context", "link")}
+
+
+def brief_label(label):
+    """An option label as a recommendation names it: case and a trailing "(Recommended)" ignored."""
+    return re.sub(r"\s*\(recommended\)\s*$", "", (label or "").strip(), flags=re.I).lower()
+
+
+def bare_link(url):
+    """A link to a whole GitHub issue or PR, with no comment or section: it doesn't say where to look."""
+    return bool(re.match(r"^https?://github\.com/[^/]+/[^/]+/(issues|pull)/\d+/?$", (url or "").strip()))
+
+
+def brief_missing(brief, kind="decision"):
+    """The fields a decision brief (bin/gate) still lacks: a decision needs context, 2+ options each with its
+    consequence, a recommendation naming one of them with a why, and a deep link; a UX gate needs context and a link."""
+    b = brief if isinstance(brief, dict) else {}
+    opts = [o for o in b.get("options") or [] if isinstance(o, dict)
+            and str(o.get("label") or "").strip() and str(o.get("consequence") or "").strip()]
+    rec = b.get("recommendation") if isinstance(b.get("recommendation"), dict) else {}
+    link = str(b.get("link") or "").strip()
+    have = {"context": bool(str(b.get("context") or "").strip()),
+            "options": len(opts) >= 2,
+            "recommendation": bool(str(rec.get("why") or "").strip())
+            and brief_label(rec.get("label")) in {brief_label(o["label"]) for o in opts},
+            "link": bool(re.match(r"^https?://\S+$", link)) and not bare_link(link)}
+    return [f for f in BRIEF_FIELDS.get(kind, BRIEF_FIELDS["decision"]) if not have[f]]
+
+
+def transcript_missing(meta, config_dir=None):
+    """A paused (hibernated) agent whose saved Claude Code session is gone: no session id, or no
+    <config dir>/projects/*/<session>.jsonl. Resuming it (gate clear, answer, resume-agent) can't work."""
+    import glob
+    if not (meta or {}).get("hibernated_at"):
+        return False
+    sid = meta.get("session_id")
+    root = config_dir or os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+    return not (sid and glob.glob(os.path.join(root, "projects", "*", f"{sid}.jsonl")))
