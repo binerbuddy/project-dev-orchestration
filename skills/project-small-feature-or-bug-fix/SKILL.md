@@ -25,6 +25,12 @@ or work already planned on top of it, stop rather than build on a guess. Commit 
 so rework stays contained, and say in the question what you are continuing with meanwhile. Under an engine
 install an unanswered question or gate is paused after an hour and comes back as a prompt.
 
+**UX is build-then-review.** Make UX calls yourself (layout, wording, controls, flow details) and list each in the
+UX QC checklist for the human's review; don't stop for them. Ask first only about direction the issue didn't settle
+(e.g. a wizard or a form), or anything that would change what the issue asks for. Under an engine install with a
+routing map, a question goes to its lead first: `pdo design-lead ask <repo> <issue#> "<question>" --type <t>`
+(`pdo route` shows who owns it), never straight to the human.
+
 **A decision you stop for goes through a gate, with its brief.** Under an engine install, when a question blocks you
 (a business-rule choice the issue reserves for the human, or anything you'd stop for), push, then run `pdo gate enter
 <repo> <issue#> --kind decision --name "<what is decided>" --question "<question> | <option> | <option (Recommended)>"`

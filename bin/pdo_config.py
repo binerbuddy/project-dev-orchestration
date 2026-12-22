@@ -281,8 +281,9 @@ def design_lead_write_state(cfg, st):
 
 
 def design_lead_in_scope(cfg, repo):
+    """A category lead (TEAM_KIND=category) covers every repo; a Design Lead covers its DESIGN_LEAD_REPOS."""
     dl = cfg.get("design_lead") or {}
-    return bool(dl) and repo in (dl.get("repos") or [])
+    return bool(dl) and (cfg.get("team_kind") == "category" or repo in (dl.get("repos") or []))
 
 
 def design_lead_active(cfg):
@@ -359,3 +360,128 @@ def transcript_missing(meta, config_dir=None):
     sid = meta.get("session_id")
     root = config_dir or os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
     return not (sid and glob.glob(os.path.join(root, "projects", "*", f"{sid}.jsonl")))
+
+
+_CFG_CACHE = {}
+
+
+def cached_load(project):
+    """try_load, once per process per project (routing reads the same leads' configs for every row)."""
+    if project not in _CFG_CACHE:
+        _CFG_CACHE[project] = try_load(project)[0]
+    return _CFG_CACHE[project]
+
+
+def config_dirs():
+    r = subprocess.run([os.path.join(BIN, "pdo-config"), "--dirs"], capture_output=True, text=True)
+    return [d for d in r.stdout.splitlines() if d.strip()]
+
+
+def routing_map():
+    """The routing map: routing.json in the first config dir that has one, as {"types": {<question type>:
+    <lead project>}, "projects": {<project>: <project whose Design Lead answers>}, "fallback": {"name":
+    <tab name>}}; {} when there is none. A bad file is an error on stderr and counts as none."""
+    for d in config_dirs():
+        f = os.path.join(d, "routing.json")
+        if os.path.exists(f):
+            try:
+                m = json.load(open(f, encoding="utf-8"))
+                return m if isinstance(m, dict) else {}
+            except (OSError, ValueError) as e:
+                print(f"routing: {f}: {e}", file=sys.stderr)
+                return {}
+    return {}
+
+
+def lead_address(name):
+    """A lead's peer-message address: its Claude Code process's socket, found from its herdr pane (a tab
+    named <name>, else the first Claude pane of a workspace named <name>), as uds:<runtime dir>/cc-socks/<pid>.sock,
+    or None when it isn't running."""
+    import pdo_herdr
+    try:
+        snap = pdo_herdr.slots()
+        slot = pdo_herdr.find(name, snap)
+        if not slot:  # a workspace of that name (e.g. "CEO") whose tab has another label: its first Claude pane
+            ws = pdo_herdr.workspace_named(name)
+            slot = next((x for x in snap if ws and x.get("workspace_id") == ws.get("workspace_id")
+                         and (x.get("agent") or {}).get("agent") == "claude"), None)
+    except Exception:  # noqa: BLE001 - no herdr: not running, as far as we can tell
+        return None
+    if not slot or (slot.get("agent") or {}).get("agent") != "claude":
+        return None
+    r = subprocess.run(["herdr", "pane", "process-info", "--pane", slot["pane_id"]], capture_output=True, text=True, timeout=15)
+    try:
+        procs = json.loads(r.stdout)["result"]["process_info"]["foreground_processes"]
+    except (ValueError, KeyError, TypeError):
+        return None
+    run = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    for p in procs:
+        sock = os.path.join(run, "cc-socks", f"{p.get('pid')}.sock")
+        if p.get("name") == "claude" and os.path.exists(sock):
+            return f"uds:{sock}"
+    return None
+
+
+def route_chain(project, repo, qtype=None, rmap=None, addresses=True):
+    """Who owns a question from <project>'s <repo> (of type <qtype>), in order: the project's Design Lead
+    (routing.json "projects", else the project's own when it covers <repo>), then the category lead for
+    the type ("types"), then the fallback (default the "CEO" tab; never the human directly). Each hop:
+    {kind: design-lead|category|fallback, project, name, active, address}."""
+    rmap = routing_map() if rmap is None else rmap
+    hops, seen = [], set()
+
+    def add(kind, lp, need_scope):
+        lc = cached_load(lp) if lp else None
+        dl = (lc or {}).get("design_lead")
+        if not dl or lp in seen or (need_scope and not design_lead_in_scope(lc, repo)):
+            return
+        seen.add(lp)
+        hops.append({"kind": "category" if lc.get("team_kind") == "category" else kind, "project": lp, "name": dl["name"],
+                     "active": design_lead_active(lc), "address": lead_address(dl["name"]) if addresses else None})
+
+    mapped = (rmap.get("projects") or {}).get(project)
+    add("design-lead", mapped or project, not mapped)
+    if qtype:
+        add("category", (rmap.get("types") or {}).get(qtype), False)
+    fb = rmap.get("fallback") if isinstance(rmap.get("fallback"), dict) else {}
+    name = fb.get("name") or "CEO"
+    hops.append({"kind": "fallback", "project": None, "name": name, "active": True,
+                 "address": lead_address(name) if addresses else None})
+    return hops
+
+
+def held_entry(repo, number, project=None):
+    """(lead project, entry) of a question held or escalated by any lead for <repo>#<number>, else (None, None)."""
+    key = f"{repo}#{number}"
+    for lp in projects():
+        lc = cached_load(lp)
+        if not (lc or {}).get("design_lead"):
+            continue
+        st = design_lead_state(lc)
+        for bucket in ("held", "escalated"):
+            e = (st.get(bucket) or {}).get(key)
+            if e and (not project or e.get("project") in (None, project)):
+                return lp, e
+    return None, None
+
+
+def question_route(cfg, repo, number, hours, qtype=None, chain=None):
+    """(route, why, lead name) for a question from <repo>#<number> that has waited <hours>: route
+    "design-lead" when an active lead in the chain still owns it (not escalated by it, not past its
+    DESIGN_LEAD_ESCALATE_HOURS), else "human" (via the fallback) with why (None when no lead covers it)."""
+    chain = chain or route_chain(cfg["project"], repo, qtype, addresses=False)
+    why, key = None, f"{repo}#{number}"
+    for hop in chain:
+        if hop["kind"] == "fallback" or not hop["active"]:
+            continue
+        lc = cached_load(hop["project"])
+        esc = (design_lead_state(lc).get("escalated") or {}).get(key)
+        if esc:
+            why = f"{hop['name']} escalated it: {esc.get('reason')}"
+            continue
+        limit = lc["design_lead"].get("escalate_hours") or 2
+        if hours is not None and hours >= limit * (1 + sum(1 for h in chain[:chain.index(hop)] if h["kind"] != "fallback" and h["active"])):
+            why = f"{hop['name']} hasn't answered it in {limit:g}h"
+            continue
+        return "design-lead", None, hop["name"]
+    return "human", why, None

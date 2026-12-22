@@ -28,6 +28,7 @@ done
 pdo_resolve_project "$PROJECT"
 # shellcheck source=/dev/null
 HERE="$PDO_ENV_DIR" source "$PDO_ENV_FILE"; pdo_finalize
+[[ "$TEAM_KIND" != category ]] || pdo_require_full_team   # a category lead: pdo start-design-lead
 MODEL="${MODEL:-$DEFAULT_MODEL}"
 if [[ -n "$REPO" ]]; then
   [[ -n "${REPO_ROOT[$REPO]:-}" ]] || die "unknown repo '$REPO' (REPO_ROOT has: ${!REPO_ROOT[*]})"

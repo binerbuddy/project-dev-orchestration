@@ -6,7 +6,8 @@
 # (DESIGN_LEAD_REPOS) for the human, once the human approves its intent doc (bin/design-lead). It works in
 # its own worktree, <WORKTREE_PARENT of DESIGN_LEAD_HOME_REPO>/<DESIGN_LEAD_WORKTREE> on DESIGN_LEAD_BRANCH
 # (created from origin/main the first time), where it keeps the intent doc and its decision log. It
-# doesn't use a command-agent slot.
+# doesn't use a command-agent slot. A category lead (TEAM_KIND=category: one cross-project lead such as
+# Security or Product/UX, routed to by routing.json) is started the same way, in its home repo.
 #
 # Usage: start-design-lead [--project P] [--model M]
 # Already running: says so.
@@ -28,7 +29,7 @@ done
 pdo_resolve_project "$PROJECT"
 # shellcheck source=/dev/null
 HERE="$PDO_ENV_DIR" source "$PDO_ENV_FILE"; pdo_finalize
-pdo_require_full_team
+[[ "$TEAM_KIND" != special ]] || pdo_require_full_team   # a category lead (TEAM_KIND=category) is started here
 DL="$(pdo_config_json | jq -c .design_lead)"
 [[ "$DL" != null ]] || die "project $PROJECT has no Design Lead (set DESIGN_LEAD=1)"
 REPO="$(jq -r .home_repo <<<"$DL")" NAME="$(jq -r .name <<<"$DL")"

@@ -536,7 +536,7 @@ token itself isn't stopped. `/project-pr-review` falls back to a PR comment when
 | `AGENT_ENV` | | space-separated `NAME=VALUE` words added to the env of every agent the engine launches (spawn, resume and the standing agents), e.g. a plugin's kill switch; the human's own sessions don't get them, and agents already running get them only at their next launch |
 | `AGENT_LAYOUT` | `tabs` | `tabs`: one herdr workspace per manager, one tab per agent; `workspaces`: one workspace per agent (pre-0.12) |
 | `REPO_MANAGER_SKILL` | `${PDO_SKILL_PREFIX}project-repo-manager` | the skill `start-manager` runs |
-| `TEAM_KIND` | `full` | `special`: a [special team](#special-teams) (one lead, its issues and `STATUS_FILE` in its one repo); queue, watch, spawn, team-up, the standing-agent starters and fleet advice skip it |
+| `TEAM_KIND` | `full` | `special`: a [special team](#special-teams) (one lead, its issues and `STATUS_FILE` in its one repo); `category`: a [category lead](#intent-routing) (one cross-project lead running the Design Lead loop from its one home repo); queue, watch, spawn, team-up, the standing-agent starters and fleet advice skip both |
 | `STATUS_FILE` / `LABEL_NEEDS_HUMAN` | `STATUS.md` / `needs-human` | special teams: the lead's memory file at the repo root; the issue label for what waits on the human (`fleet` lists those issues) |
 | `SPECIAL_TEAM_SKILL` / `TEAM_REFRESH_WAIT_MIN` | `${PDO_SKILL_PREFIX}project-special-team` / `30` | special teams: the lead's skill (`start-manager`, `team-refresh`); how long `team-refresh` waits for the handoff before giving up without a /clear |
 | `TEAM_HOME` | | the standing agents' home workspace (default: the project's name, or the primary repo's when every repo is self-managed) |
@@ -789,6 +789,37 @@ its memory:
   open `LABEL_NEEDS_HUMAN` issues (count and list; also in "waiting on you") and `status_file` (`updated_at`,
   `age_hours` from its last commit, else its mtime, and `uncommitted_changes`).
 - **Workers.** The lead's own subagents; `ext-worker` only where its allowlist names the repo.
+
+## Intent routing
+
+Questions go to the lead that owns their intent, never straight to the human (2026-12-22, replacing a list of
+question categories). Two layers of intent owners:
+- **Category leads** (`TEAM_KIND=category`): one management-level lead per category (Security, Product/UX, ...),
+  across every project. A category lead is a project env with one repo, its home, where its intent doc and
+  decision log live (`DESIGN_LEAD_INTENT`, `DESIGN_LEAD_LOG`); `DESIGN_LEAD` is forced on, its name defaults to
+  `MANAGER`, and its scope is every repo. `pdo start-design-lead` starts it; queue, watch, spawn and the other
+  standing-agent starters refuse it.
+- **Project Design Leads** (`DESIGN_LEAD=1`), whose intent docs sit under the category docs: where they
+  conflict, the category doc wins.
+
+**The routing map** is `routing.json` in the first config dir that has one (the overlay): `types` maps a
+question type (security, ux, product, branding, ...) to a lead project, `projects` maps a project to the
+project whose Design Lead answers it (default: its own), and `fallback` names the tab that takes the rest
+(default `CEO`). `pdo route <project> <repo> [--type T]` prints the chain: the project's Design Lead, then the
+category lead for the type, then the fallback. `pdo design-lead ask … --type T` holds the question with the first
+lead in the chain that is active (intent doc on `origin/main`) and running, or exits 3 naming the fallback;
+`--after LEAD` skips past a lead (one passing an escalation on). `reply escalated` and `escalate` print the
+next hop. `pdo questions` routes each row along the chain (route, route_to, route_why; each lead gets its own
+`DESIGN_LEAD_ESCALATE_HOURS`) and lists questions held by category leads; `gate enter --type T` names the gate's
+owner. A lead's address is its tab's Claude socket, or the first Claude pane of a workspace of that name.
+
+**Escalation** (the design-lead skill, §3): a lead escalates only when (a) its intent doc doesn't cover the
+question or the docs conflict, (b) it can't be undone from git or a backup (file edits, refactors, and schema
+changes on test data never count), (c) someone outside the team would see it before the human, or (d) it costs
+money. Permission prompts, credentials, and default-branch merges are never a lead's. Every escalation the human
+answers goes back into the lead's intent doc (Principles or Overrules) in a PR, linked from its log. UX is
+build-then-review: agents make UX calls and the human reacts in UX review; only direction the issue didn't
+settle, or a change to what the issue asks for, is asked first.
 
 ## Overlays
 

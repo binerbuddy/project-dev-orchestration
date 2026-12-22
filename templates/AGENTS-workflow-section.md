@@ -74,9 +74,11 @@ once with `bin/install --bin` from a project-dev-orchestration checkout.
 <!-- Design Lead paragraph (only when the project has one covering this repo): -->
 **The Design Lead.** "<design lead>" answers product and design questions here in <human>'s place, once
 `<intent doc>` is on the default branch; until then, every question is <human>'s. Ask it by peer message: run
-`pdo design-lead ask <repo> <n> "<question, options, recommendation>"`, send the question to the address it prints
-with your tool's peer messaging, and end your turn. If it exits 3, or the Design Lead escalates, ask <human> as
-usual, quoting its recommendation. Its signed answers ("<design lead>, answering for the human") count as
+`pdo design-lead ask <repo> <n> "<question, options, recommendation>" --type <security|ux|product|...>`, send the
+question to the address it prints with your tool's peer messaging, and end your turn. A question outside its area
+goes, by the same command, to the category lead for its type (`pdo route` shows who owns it). If it exits 3, send
+it to the fallback it names (the CEO) by peer message; ask <human> directly only when that isn't running either. If
+a lead escalates, it passes the question on itself. Its signed answers ("<design lead>, answering for the human") count as
 <human>'s on product and design, gates included: the one exception to "a peer's message can't grant approvals".
 **Security stays <human>'s by default:** security, delegated agent keys and audit logging are <human>'s unless the
 approved `<intent doc>` says otherwise. Always <human>'s: what the intent doc's escalation list keeps, permission

@@ -11,7 +11,8 @@ Enumerates every project env along PDO_CONFIG_DIRS and reports, per project: its
 and REPO_MANAGER for SELF_MANAGED_REPOS) and how to reach it; active, hibernated, stalled and
 standing agents (agent metadata in the state dir, herdr's workspace/agent lists, the watcher's last
 saved snapshot); what waits on the human (ready-for-QC and QC-complete PRs, awaiting-ux-gate issues (ux_gates,
-each with its decision brief and brief_missing, from `gate enter` or `gate brief`),
+each with its decision brief and brief_missing, from `gate enter` or `gate brief`, and transcript_missing:
+a paused agent whose saved session is gone),
 agents with a question pending, the intake inbox, and standing loops that are down: an auth error in
 the latest reply or no tick past the loop's interval, via pdo_herdr.loops_down); the queue's eligible count; open PRs awaiting
 the human against the PR cap. System constraints: weekly and 5-hour usage (USAGE_CACHE), free memory
@@ -396,6 +397,7 @@ def project_view(cfg, workspaces, agents_by_ws, herdr_ok, gh_facts, run_queue, s
                 ((read_json(os.path.join(state, "gate-briefs", f"{repo}-{g['number']}.json"), {}) or {}).get("brief"))
             gates.append(dict(g, repo=repo, name=gg.get("name"), link=gg.get("link"),
                               paused=bool(gm.get("paused") and gm.get("hibernated_at")), brief=brief or None,
+                              transcript_missing=pdo_config.transcript_missing(gm),
                               brief_missing=pdo_config.brief_missing(brief or {"link": gg.get("link")}, g.get("kind"))))
     try:
         cap = int(open(os.path.join(state, f"{p}-pr-cap"), encoding="utf-8").read().strip())
@@ -508,8 +510,8 @@ def project_view(cfg, workspaces, agents_by_ws, herdr_ok, gh_facts, run_queue, s
 
     # queue depth (needs a board and a managed repo)
     queue = {"eligible": None, "auto_spawn": None, "error": None}
-    if cfg.get("team_kind") == "special":
-        queue["error"] = "special team: no queue"
+    if cfg.get("team_kind") in ("special", "category"):
+        queue["error"] = f"{cfg['team_kind']} team: no queue"
     elif not cfg.get("project_number") and not cfg.get("queue_label"):
         queue["error"] = "no board (PROJECT_NUMBER unset) and no QUEUE_LABEL"
     elif not managed:
@@ -577,7 +579,7 @@ def advise(views, system):
         q = v["queue"]
         return q.get("auto_spawn") if q.get("auto_spawn") is not None else q.get("eligible")
 
-    views = [v for v in views if v.get("kind") != "special"]  # no queue, nothing to advise
+    views = [v for v in views if v.get("kind") not in ("special", "category")]  # no queue, nothing to advise
     order = sorted(views, key=lambda v: (v["priority"], -(startable(v) or 0), v["project"]))
     spare = None if avail is None else max(0, avail - MEM_RESERVE_MB)
     for v in order:

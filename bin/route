@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+"""route — who owns a question: the chain of leads a question from a project's repo goes to (read-only).
+
+Usage: route <project> <repo> [--type T] [--json]
+       route --map [--json]          the routing map in use, and where it came from
+
+The routing map is routing.json in the first config dir that has one (`pdo-config --dirs`):
+  {"types":    {"<question type>": "<lead project>"},      e.g. "security": "security-lead"
+   "projects": {"<project>": "<project whose Design Lead answers>"},
+   "fallback": {"name": "<tab name>"}}                     default "CEO"
+Every key is optional. A lead project is one with a Design Lead (DESIGN_LEAD=1) or a category lead
+(TEAM_KIND=category: one cross-project lead, e.g. Security or Product/UX).
+
+The chain, in order: the project's Design Lead ("projects", else the project's own when it covers the
+repo), then the category lead for --type ("types"), then the fallback, which brings what must reach the
+human to them. Nothing routes to the human directly. A project's Design Lead defers to a category lead's
+intent doc where they conflict. Per hop: kind (design-lead, category or fallback), project, name, active
+(its intent doc is approved: on its home repo's origin/main) and address (its peer-message address when
+running). "owner" is the first hop that is active and running: where `pdo design-lead ask` sends it.
+Exit 0; 2 for an unknown project.
+"""
+import argparse
+import json
+import os
+import sys
+
+sys.dont_write_bytecode = True  # keep the engine checkout free of __pycache__
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import pdo_config  # noqa: E402
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("project", nargs="?")
+    ap.add_argument("repo", nargs="?")
+    ap.add_argument("--type")
+    ap.add_argument("--map", action="store_true")
+    ap.add_argument("--json", action="store_true")
+    a = ap.parse_args()
+    if a.map:
+        src = next((os.path.join(d, "routing.json") for d in pdo_config.config_dirs()
+                    if os.path.exists(os.path.join(d, "routing.json"))), None)
+        m = pdo_config.routing_map()
+        print(json.dumps({"file": src, "map": m}, indent=1) if a.json else
+              f"routing map: {src or 'none (every question: project Design Lead, then the CEO)'}\n" + json.dumps(m, indent=1))
+        return 0
+    if not a.project or not a.repo:
+        ap.error("route <project> <repo> [--type T], or route --map")
+    if not pdo_config.cached_load(a.project):
+        print(f"route: unknown project {a.project}", file=sys.stderr)
+        return 2
+    chain = pdo_config.route_chain(a.project, a.repo, a.type)
+    owner = next((h for h in chain if h["kind"] == "fallback" or (h["active"] and h["address"])), None)
+    if a.json:
+        print(json.dumps({"project": a.project, "repo": a.repo, "type": a.type, "chain": chain, "owner": owner}))
+        return 0
+    for i, h in enumerate(chain, 1):
+        state = "" if h["kind"] == "fallback" else (" active" if h["active"] else " not active (intent doc not approved)")
+        print(f"{i}. {h['name']} ({h['kind']}{', ' + h['project'] if h['project'] else ''}){state}, "
+              + (h["address"] or "not running") + ("  <- owner" if h is owner else ""))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

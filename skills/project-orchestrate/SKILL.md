@@ -198,8 +198,10 @@ ran still fire once, computed against the last saved snapshot.
 - **An agent waiting on the human is paused automatically.** A question menu or a gate (`awaiting-ux-gate`,
   `awaiting-decision`) stays live in its slot for `QUESTION_GRACE_MIN` (default 60) so a quick answer lands in the
   tab; a desk gate (`gate enter --desk`: the human answers live at the tab) never pauses. An agent with idle_reason
-  `design lead question` has handed its question to the project's Design Lead by peer message: leave it alone (no
-  nudge); the answer arrives as a message. After the grace hour at a question or gate, or 10 min idle at
+  `design lead question` has handed its question to a lead (the project's Design Lead, or a category lead by the
+  routing map) by peer message: leave it alone (no nudge); the answer arrives as a message. An agent stopped on a UX
+  detail (not direction the issue left open, and not a change to what it asks for): tell it UX is build-then-review,
+  to decide, list it for UX review, and continue. After the grace hour at a question or gate, or 10 min idle at
   `likely-fixed` / `on-hold` or open GitHub blockers, the watcher runs `pdo hibernate --pause <reason>`: session and worktree kept, dev stack
   stopped, slot freed, the human notified (NOTIFY_CMD). It comes back through `reply_arrived` and
   `resume_queue`. A gate waits while the agent has unpushed work. A gated agent first asks the human

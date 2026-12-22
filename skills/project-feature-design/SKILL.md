@@ -123,6 +123,10 @@ Write the doc following the doc contract. Points that matter most for the build:
   5. Fan-out: the more phases depend on a UI, the earlier and harder its gate.
   Wording, colours, spacing never gate: they go in the final UX QC checklist. Cap: two gates per feature, at most one
   blocking.
+- **UX is build-then-review.** Make the UX calls yourself, record each in §Decisions as `ux, build-then-review`, and
+  let the human react in UX review (the gates above, and the UX QC checklist). Only direction-level UX questions
+  the issue didn't settle (e.g. a wizard or a form) go to the decisions gate, and anything that changes what the
+  issue asks for. Under a routing map, such a question goes to its lead first (`pdo design-lead ask ... --type ux`).
 - Constraints: test work only as §Tests allows; respect §Conventions, §Do not and the repo's `AGENTS.md`; the
   changelog entry per §Changelog is part of delivery.
 

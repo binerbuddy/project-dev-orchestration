@@ -792,7 +792,7 @@ eq "fleet: active / hibernated agents" "$(jq -c '.projects[0].agents | [(.active
 eq "fleet: queue depth" "$(jq -c '.projects[0].queue | [.eligible, .urgent]' <<<"$out" 2>/dev/null)" '[2,1]'
 has "fleet: a project with no queue is reported, not fatal" "$(jq -r '.projects[1].queue.error' <<<"$out" 2>/dev/null)" "every repo is self-managed"
 eq "fleet: PRs vs cap" "$(jq -c '.projects[0].prs | [.open, .awaiting_human, .cap]' <<<"$out" 2>/dev/null)" '[2,2,10]'
-eq "fleet: a label-only gate carries its brief and what it lacks" "$(jq -c '.projects[0].ux_gates[] | select(.number == 6) | [.brief.context, .brief_missing]' <<<"$out" 2>/dev/null)" '["The prototype is up.",[]]'
+eq "fleet: a label-only gate carries its brief and what it lacks" "$(jq -c '.projects[0].ux_gates[] | select(.number == 6) | [.brief.context, .brief_missing, .transcript_missing]' <<<"$out" 2>/dev/null)" '["The prototype is up.",[],false]'
 eq "fleet: waiting on you ranked by impact" "$(jq -c '[.waiting_on_you[].why]' <<<"$out" 2>/dev/null)" '["merge (QC passed)","UX gate","question","QC","intake inbox"]'
 eq "fleet: rate limits per GH_USER identity" "$(jq -c '[.system.gh[] | "\(.user)=\(.graphql.remaining)"]' <<<"$out" 2>/dev/null)" '["(active gh account)=4000","gbot=4000"]'
 eq "fleet: agent count" "$(jq -c '.system.agents | [.herdr_total, .claude, .project_active, .self_managed_active]' <<<"$out" 2>/dev/null)" '[3,3,1,1]'
@@ -1569,7 +1569,7 @@ print([(r["agent"], r["state"], r["route"], r["answer"]) for r in rows])
 print(q.text(rows).splitlines()[0])
 PY
 )" "[('widget#4', 'paused', 'design-lead', 'Design Lead (acme) answers it'), ('widget#7', 'paused', 'design-lead', 'Design Lead (acme) answers it'), ('widget#3', 'held', 'design-lead', 'Design Lead (acme) answers it (held: asked by peer message)')]
-widget-4 at a gate (acme/widget, paused, waiting 2h)  https://github.com/o/widget/issues/4 → Design Lead"
+widget-4 at a gate (acme/widget, paused, waiting 2h)  https://github.com/o/widget/issues/4 → Design Lead (acme)"
 eq "watch: a question held by the Design Lead is its own idle reason, never stalled or paused" "$(python3 - "$BIN" <<'PY'
 import importlib.machinery, importlib.util, sys
 spec = importlib.util.spec_from_loader("watch", importlib.machinery.SourceFileLoader("watch", sys.argv[1] + "/watch"))
@@ -1600,6 +1600,7 @@ n0=$(wc -l <"$SMOKE_LOG")
 eq "gate brief: updates a field of the open gate's brief, nothing re-entered" "$("$BIN/gate" brief widget 81 --link "https://example.com/doc#rows" --project acme | jq -r .on) $(jq -c '[.gate.brief.link, .gate.link, .gate.brief.context]' "$T/state/agents/widget-81.json") $(( $(wc -l <"$SMOKE_LOG") - n0 ))" 'gate ["https://example.com/doc#rows","https://example.com/doc#rows","Rows need a home before the import lands."] 0'
 printf '{"context":"From a file.","options":[{"label":"A","consequence":"a"},"B::b"],"recommendation":{"label":"B","why":"w"}}' >"$T/brief.json"
 eq "gate brief --brief-file: reads the fields; flags win" "$("$BIN/gate" brief widget 81 --brief-file "$T/brief.json" --context "Flag wins." --project acme >/dev/null; jq -c '.gate.brief | [.context, [.options[].label], .recommendation.label, .link]' "$T/state/agents/widget-81.json")" '["Flag wins.",["A","B"],"B","https://example.com/doc#rows"]'
+eq "gate brief: an option splits on its first \"::\"; --recommend names a lone \"Close (not a bug)\" or a label holding \"::\"" "$("$BIN/gate" brief widget 81 --option "Close (not a bug)::closes it::now" --option "Keep::stays" --recommend "Close::not reproducible" --project acme >/dev/null; jq -c '.gate.brief | [.options[0].consequence, .recommendation.label]' "$T/state/agents/widget-81.json") $(printf '{"options":[{"label":"A::B","consequence":"x"},{"label":"C","consequence":"y"}],"recommend":{"label":"A::B","why":"w"}}' >"$T/brief2.json"; "$BIN/gate" brief widget 81 --brief-file "$T/brief2.json" --project acme >/dev/null; "$BIN/gate" brief widget 81 --recommend "A::B::still w" --project acme >/dev/null; jq -c '.gate.brief.recommendation | [.label, .why]' "$T/state/agents/widget-81.json")" '["closes it::now","Close (not a bug)"] ["A::B","still w"]'
 "$BIN/gate" brief widget 81 "${BR[@]}" --project acme >/dev/null
 eq "gate enter: records each question with its options" "$(jq -c '[.gate.questions[] | [.question, [.options[].label]]]' "$T/state/agents/widget-81.json")" '[["Where do rows live?",["One table (Recommended)","A table per tenant"]],["Sync?",["Push","Pull"]]]'
 check "gate enter: the comment lists the questions and the answer format" bash -c 'grep -q "Q2.\*\* Sync?" "$0" && grep -q "Q1=2; Q2=1" "$0"' "$SMOKE_LOG"
@@ -2085,7 +2086,7 @@ eq "special: a full project's kind is full" "$("$BIN/pdo-config" --project acme 
 out="$(PDO_CONFIG_DIRS="$SB" "$BIN/project-env" --project two TEAM_KIND 2>&1)"; rc=$?
 has "special: two repos are refused" "$rc $out" "exactly one repo"
 out="$(PDO_CONFIG_DIRS="$SB" "$BIN/project-env" --project odd TEAM_KIND 2>&1)"; rc=$?
-has "special: an unknown TEAM_KIND is refused" "$rc $out" "TEAM_KIND must be full or special"
+has "special: an unknown TEAM_KIND is refused" "$rc $out" "TEAM_KIND must be full, special or category"
 for cmd in "queue" "watch" "team-up" "start-orchestrator" "start-agent-qc" "start-qc" "start-design-lead" "spawn notes 1"; do
   out="$("${Z[@]}" "$BIN"/$cmd --project zeta 2>&1)"; rc=$?
   has "special: $cmd refuses (exit 3)" "$rc $out" "3 "
@@ -2139,6 +2140,74 @@ eq "fleet: ... no advice for it" "$(jq -c '.advice | keys' <<<"$out")" '[]'
 eq "fleet: ... its needs-human issues wait on you" "$(jq -c '[.waiting_on_you[] | select(.project == "zeta") | "\(.why) \(.item)"]' <<<"$out")" '["needs you (needs-owner) notes#4"]'
 out="$("${Z[@]}" SMOKE_HERDR_WS="$T/z-ws.json" SMOKE_HERDR_AGENTS="$T/z-agents.json" PDO_FLEET_MEM_AVAIL_MB=20000 "$BIN/fleet" 2>/dev/null)"
 has "fleet text: a compact special-team line" "$out" "special team (notes): 1 open needs-owner issue(s); STATUS.md updated"
+
+# --- category leads (TEAM_KIND=category) and the routing map (routing.json) ---
+KC="$T/cat-cfg" KS="$T/cat-state"
+mkdir -p "$KC/projects" "$KS"
+git clone -q "$T/origin.git" "$T/repos/intent" 2>/dev/null
+mkdir -p "$T/repos/intent/intent" && printf '# Security intent\n' >"$T/repos/intent/intent/security.md"
+git -C "$T/repos/intent" add intent && git -C "$T/repos/intent" commit -qm "intent: security"
+git -C "$T/repos/intent" update-ref refs/remotes/origin/main HEAD   # approved = on origin/main
+cat >"$KC/projects/sec.env" <<EOF
+ORG="kappa"
+TEAM_KIND=category
+declare -A REPO_ROOT=([intent]="$T/repos/intent")
+MANAGER="Sec Lead"
+DESIGN_LEAD_INTENT="intent/security.md"
+EOF
+printf 'ORG="kappa"\ndeclare -A REPO_ROOT=([app]="%s")\n' "$T/repos/notes" >"$KC/projects/app.env"
+printf '{"types": {"security": "sec"}, "fallback": {"name": "Boss"}}\n' >"$KC/routing.json"
+cat >"$T/cat-route.py" <<'PYEOF'
+import contextlib, importlib.machinery, importlib.util, io, json, sys
+
+
+def load(name):
+    mod = name.replace("-", "_")
+    spec = importlib.util.spec_from_loader(mod, importlib.machinery.SourceFileLoader(mod, sys.argv[1] + "/" + name))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+dl, q = load("design-lead"), load("questions")
+dl.pdo_config.lead_address = lambda name: "uds:/fake/" + name.replace(" ", "_")
+
+
+def run(*argv):
+    sys.argv = ["design-lead", *argv]
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rc = dl.main()
+    return rc, json.loads(buf.getvalue())
+
+
+rc, o = run("ask", "app", "5", "Encrypt at rest?", "--type", "security", "--project", "app")
+print(rc, o["name"], o["kind"], o["to"])
+r = [x for x in q.collect("app", slots=[]) if x["agent"] == "app#5"][0]
+print(r["state"], r["type"], r["route"], r["route_to"])
+rc, o = run("reply", "app", "5", "escalated", "costs money", "--project", "sec")
+print(rc, o["next"]["name"], o["next"]["kind"])
+print([x for x in q.collect("app", slots=[]) if x["agent"] == "app#5"])
+PYEOF
+K=(env PDO_CONFIG_DIRS="$KC" PDO_STATE_DIR="$KS" PDO_INBOX="$KS/inbox")
+eq "category: TEAM_KIND, its Design Lead named after MANAGER, CONTROL_DIR = its home repo" \
+  "$("${K[@]}" "$BIN/pdo-config" --project sec --json | jq -c '[.team_kind, .design_lead.name, .design_lead.home_repo, .control_dir == "'"$T/repos/intent"'"]')" '["category","Sec Lead","intent",true]'
+eq "category: status says kind category, scope every repo, active once the intent doc is on main" \
+  "$("${K[@]}" "$BIN/design-lead" status --project sec --json | jq -c '[.kind, .repos, .active]')" '["category",["*"],true]'
+for cmd in queue start-manager start-orchestrator; do
+  out="$("${K[@]}" "$BIN/$cmd" --project sec 2>&1)"; rc=$?
+  has "category: $cmd refuses (exit 3)" "$rc $out" "3 "
+done
+eq "route: the type's category lead, then the fallback; no type: the fallback only" \
+  "$("${K[@]}" "$BIN/route" app app --type security --json | jq -c '[.chain[] | [.kind, .name, .active]]') $("${K[@]}" "$BIN/route" app app --json | jq -c '[.chain[].name]')" \
+  '[["category","Sec Lead",true],["fallback","Boss",true]] ["Boss"]'
+has "route --map: names the file" "$("${K[@]}" "$BIN/route" --map --json | jq -r .file)" "cat-cfg/routing.json"
+out="$("${K[@]}" "$BIN/design-lead" ask app 5 "Encrypt at rest?" --type security --project app 2>&1)"; rc=$?
+has "design-lead ask: no lead running: exit 3, naming the fallback, never the human directly" "$rc $out" "3 design-lead: no lead takes this (Sec Lead isn't running)"
+eq "design-lead ask: routed to the category lead; questions lists it held and routed to it; escalation goes to the next hop" "$("${K[@]}" python3 "$T/cat-route.py" "$BIN")" "0 Sec Lead category uds:/fake/Sec_Lead
+held security design-lead Sec Lead
+0 Boss fallback
+[]"
 
 echo "smoke: $PASS passed, $FAIL failed"
 [[ $FAIL -eq 0 ]]

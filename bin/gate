@@ -37,7 +37,9 @@ matters now), two or more --option "<label>::<what happens if chosen>", --recomm
 label>::<why, one line>" (the label matched without case or a trailing "(Recommended)"), and --link to the
 exact comment or doc section (a bare issue or PR URL is refused). A UX gate needs --context and --link.
 --brief-file F reads the same fields from a JSON object ({"context", "options", "recommendation", "link"});
-flags given with it win. An incomplete brief is refused (exit 2) before anything is labelled.
+flags given with it win ("recommend" is accepted for "recommendation"). An --option splits on its first
+"::" (the consequence may hold more); --recommend matches the longest option label it starts with, so a
+label may hold "::" or parentheses, and "Close" names a lone "Close (not a bug)". An incomplete brief is refused (exit 2) before anything is labelled.
 `gate brief` writes or completes the brief without re-entering: no label, comment or notification. With
 no open gate it attaches the brief to the agent's pending question instead (a paused question: metadata
 paused.brief), checked as a decision; else, when the issue carries a gate label with no `gate enter`
@@ -45,6 +47,10 @@ record (a label-only gate, which fleet lists in ux_gates), to $PDO_STATE_DIR/gat
 checked by the label's kind; else to a live agent's question (question_brief, kept until a newer
 question); with none of these, it is refused (exit 3). Fields already recorded stay unless given again (--option replaces the
 list).
+
+--type T (enter): the question's type for the routing map (security, ux, product, branding, ...; a UX
+gate defaults to ux); enter's output names the gate's "owner", the first active, running lead in its
+chain (bin/route), or the fallback (the CEO), which brings it to the human.
 
 --desk (or `gate desk` on a gate already entered): the gate needs the human live at the agent's tab
 (they say go there and approve each step). It is never paused, and pdo questions shows it as
@@ -111,13 +117,20 @@ def build_brief(a, base=None):
             die(f"--brief-file {a.brief_file}: {e}")
         if not isinstance(f, dict):
             die("--brief-file must hold a JSON object with context, options, recommendation and link")
+        if "recommend" in f and "recommendation" not in f:  # the flag's name, accepted as the key too
+            f["recommendation"] = f["recommend"]
         b.update({k: f[k] for k in BRIEF_KEYS if k in f})
     if a.context:
         b["context"] = " ".join(a.context.split())
     if a.option:
         b["options"] = [dict(zip(("label", "consequence"), split2(o, "--option"))) for o in a.option]
     if a.recommend:
-        b["recommendation"] = dict(zip(("label", "why"), split2(a.recommend, "--recommend")))
+        # an option's label may itself hold "::" or parentheses: a spec starting with a known label wins
+        known = [o.get("label") if isinstance(o, dict) else str(o).split("::", 1)[0] for o in b.get("options") or []]
+        lab = next((L for L in sorted(filter(None, known), key=len, reverse=True)
+                    if a.recommend.startswith(L + "::") and a.recommend[len(L) + 2:].strip()), None)
+        b["recommendation"] = ({"label": lab, "why": a.recommend[len(lab) + 2:].strip()} if lab
+                               else dict(zip(("label", "why"), split2(a.recommend, "--recommend"))))
     if a.link:
         b["link"] = a.link.strip()
     if not b:
@@ -128,8 +141,11 @@ def build_brief(a, base=None):
                     for o in opts]
     rec = b.get("recommendation") if isinstance(b.get("recommendation"), dict) else None
     if rec:
-        match = next((o["label"] for o in b["options"]
-                      if pdo_config.brief_label(o["label"]) == pdo_config.brief_label(rec.get("label"))), None)
+        want = pdo_config.brief_label(rec.get("label"))
+        match = next((o["label"] for o in b["options"] if pdo_config.brief_label(o["label"]) == want), None)
+        if not match:  # "Close" names "Close (not a bug)" when it is the only such option
+            near = [o["label"] for o in b["options"] if pdo_config.brief_label(o["label"]).startswith(want + " (")]
+            match = near[0] if len(near) == 1 else None
         rec = {"label": match or str(rec.get("label") or "").strip(), "why": str(rec.get("why") or "").strip()}
     b["recommendation"] = rec
     return {k: b.get(k) for k in BRIEF_KEYS}
@@ -195,6 +211,7 @@ def main():
     ap.add_argument("--option", action="append", default=[])
     ap.add_argument("--recommend")
     ap.add_argument("--brief-file")
+    ap.add_argument("--type")
     ap.add_argument("--project")
     a = ap.parse_args()
     cfg = pdo_config.load(a.project, "gate")
@@ -304,15 +321,23 @@ def main():
                 + " A paused agent resumes on its own, ahead of new work.")
         kind, n = targets[-1]
         gh(kind, "comment", str(n), "-R", slug, "--body", body)
-        meta["gate"] = {"kind": a.kind, "name": a.name, "link": brief["link"], "since": int(time.time()),
+        qtype = a.type or ("ux" if a.kind == "ux" else None)
+        meta["gate"] = {"kind": a.kind, "name": a.name, "link": brief["link"], "since": int(time.time()), "type": qtype,
                         "notified_at": None, "cleared_at": None, "desk": a.desk, "questions": questions, "brief": brief}
         meta.pop("question_brief", None)
         if pdo_config.notify(cfg, f"{meta.get('name') or f'{a.repo}#{a.number}'}: {what}", a.name, brief["link"]):
             meta["gate"]["notified_at"] = int(time.time())
         if os.path.exists(meta_file):
             write_meta(meta_file, meta)
+        chain = pdo_config.route_chain(cfg["project"], a.repo, qtype)
+        owner = next((h for h in chain if h["kind"] == "fallback" or (h["active"] and h["address"])), chain[-1])
         print(json.dumps({"gate": "entered", "label": label, "on": [f"{k} #{n}" for k, n in targets],
                           "notified": bool(meta["gate"]["notified_at"]),
+                          "owner": {k: owner[k] for k in ("kind", "name", "project", "address")},
+                          "route": ("" if owner["kind"] == "fallback" else
+                                    f"{owner['name']} owns this gate: also send it the brief with `pdo design-lead ask {a.repo} "
+                                    f"{a.number} \"<the gate's question and brief>\"" + (f" --type {qtype}" if qtype else "")
+                                    + f" --project {cfg['project']}` and SendMessage; its signed answer counts as the human's. "),
                           "next": "ask the human these same questions with your question UI (AskUserQuestion), each with "
                                   "its options and the recommended one first; that is their notification. Once answered: "
                                   f"pdo gate clear {a.repo} {a.number}, then continue. "

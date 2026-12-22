@@ -3,9 +3,9 @@
 
 Usage: design-lead status [--project P] [--fetch] [--json]
        design-lead address [--project P]                          its peer-message address
-       design-lead ask <repo> <issue#> "<question>" [--project P]   a worker hands it a question
+       design-lead ask <repo> <issue#> "<question>" [--type T] [--after LEAD] [--project P]   a worker hands it a question
        design-lead reply <repo> <issue#> answered|escalated "<answer or reason>" [--project P]
-       design-lead escalate <repo> <issue#> "<reason>" [--project P]  hand a question back to the human
+       design-lead escalate <repo> <issue#> "<reason>" [--worker-project W] [--project P]  hand a question on
 
 DESIGN_LEAD=1 gives a project one standing tab, DESIGN_LEAD_NAME (default "Design Lead (<project>)",
 bin/start-design-lead), that answers the product and design questions of the agents in its scope
@@ -27,6 +27,14 @@ idle, so the answer is typed straight in).
 The Design Lead may also answer a question menu still on a worker's screen with `answer
 --design-lead` (DESIGN_LEAD_LIVE_ANSWER=1; never a permission or tool prompt). `escalate` hands one
 of those back.
+Routing (routing.json in the first config dir that has one; see pdo route): `ask` runs from the worker's
+project (--project is the worker's) and holds the question with the first lead in its chain that is active
+and running: the project's Design Lead, then the category lead for --type (a category lead is a
+TEAM_KIND=category project: one cross-project lead, e.g. Security or Product/UX), never the human
+directly. --after LEAD skips the chain up to and including that lead (a lead passing an escalation on).
+With no lead to take it, it exits 3 naming the fallback (the CEO tab by default) to message instead.
+reply escalated and escalate print the next hop ("next"): the next active lead, or the fallback, which
+brings it to the human.
 State: $PDO_STATE_DIR/design-lead/<project>.json. --fetch updates origin/main first (`pdo questions`
 reads the local ref and never fetches).
 """
@@ -44,25 +52,46 @@ import pdo_herdr  # noqa: E402
 
 
 def address(dl):
-    """The Design Lead's peer-message address: its Claude Code process's socket, found from its pane
-    (uds:<runtime dir>/cc-socks/<pid>.sock), or None when it isn't running."""
-    try:
-        slot = pdo_herdr.find(dl["name"])
-    except Exception:  # noqa: BLE001 - no herdr: not running, as far as we can tell
-        return None
-    if not slot or (slot.get("agent") or {}).get("agent") != "claude":
-        return None
-    r = subprocess.run(["herdr", "pane", "process-info", "--pane", slot["pane_id"]], capture_output=True, text=True, timeout=15)
-    try:
-        procs = json.loads(r.stdout)["result"]["process_info"]["foreground_processes"]
-    except (ValueError, KeyError, TypeError):
-        return None
-    run = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
-    for p in procs:
-        sock = os.path.join(run, "cc-socks", f"{p.get('pid')}.sock")
-        if p.get("name") == "claude" and os.path.exists(sock):
-            return f"uds:{sock}"
-    return None
+    """The Design Lead's peer-message address, or None when it isn't running."""
+    return pdo_config.lead_address(dl["name"])
+
+
+def next_hop(project, repo, qtype, after):
+    """The hop after lead project <after> in <project>'s chain for <repo>: the next active lead, else the fallback."""
+    chain = pdo_config.route_chain(project, repo, qtype)
+    i = next((k for k, h in enumerate(chain) if h["project"] == after), -1)
+    return next(h for h in chain[i + 1:] if h["kind"] == "fallback" or h["active"])
+
+
+def ask(a, cfg, repo, num, question):
+    """Hold the question with the first active, running lead in the worker's chain; else exit 3 naming the fallback."""
+    chain = pdo_config.route_chain(cfg["project"], repo, a.type)
+    if a.after:
+        i = next((k for k, h in enumerate(chain) if h["project"] == a.after), -1)
+        chain = chain[i + 1:]
+    why = []
+    for hop in chain:
+        if hop["kind"] == "fallback":
+            break
+        if not hop["active"]:
+            why.append(f"{hop['name']}'s intent doc isn't approved yet")
+        elif not hop["address"]:
+            why.append(f"{hop['name']} isn't running")
+        else:
+            lc = pdo_config.cached_load(hop["project"])
+            st = pdo_config.design_lead_state(lc)
+            st.setdefault("held", {})[f"{repo}#{num}"] = {"question": question, "asked_at": int(time.time()),
+                                                         "project": cfg["project"], "type": a.type}
+            pdo_config.design_lead_write_state(lc, st)
+            print(json.dumps({"held": f"{repo}#{num}", "to": hop["address"], "name": hop["name"], "lead_project": hop["project"],
+                              "kind": hop["kind"],
+                              "next": "send the question with SendMessage to this address, signed with your workspace name, then end your turn"}))
+            return 0
+    fb = chain[-1]
+    print(f"design-lead: no lead takes this ({'; '.join(why) or 'none covers ' + repo + (' or type ' + a.type if a.type else '')}): "
+          + (f"send it to {fb['name']} ({fb['address']}) by peer message; never straight to the human" if fb["address"]
+             else f"{fb['name']} isn't running either: ask the human with your question menu"), file=sys.stderr)
+    return 3
 
 
 def main():
@@ -72,8 +101,15 @@ def main():
     ap.add_argument("--project")
     ap.add_argument("--fetch", action="store_true")
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--type")
+    ap.add_argument("--after")
+    ap.add_argument("--worker-project")
     a = ap.parse_args()
     cfg = pdo_config.load(a.project, "design-lead")
+    if a.action == "ask":
+        if len(a.args) < 3:
+            sys.exit('usage: design-lead ask <repo> <issue#> "<question>" [--type T] [--after LEAD]')
+        return ask(a, cfg, a.args[0], int(a.args[1].lstrip("#")), a.args[2])
     dl = cfg.get("design_lead")
     if not dl:
         sys.exit(f"design-lead: project {cfg['project']} has no Design Lead (DESIGN_LEAD=1)")
@@ -90,7 +126,8 @@ def main():
             open(hb, "w").close()
         except OSError:
             pass
-        out = {"name": dl["name"], "active": pdo_config.design_lead_active(cfg), "repos": dl["repos"],
+        out = {"name": dl["name"], "kind": "category" if cfg.get("team_kind") == "category" else "design-lead",
+               "active": pdo_config.design_lead_active(cfg), "repos": ["*"] if cfg.get("team_kind") == "category" else dl["repos"],
                "home_repo": dl["home_repo"], "worktree": os.path.join((cfg.get("worktree_parent") or {}).get(dl["home_repo"], ""), dl["worktree"]),
                "branch": dl["branch"], "intent": dl["intent"], "log": dl["log"], "notes": dl.get("notes") or None,
                "live_answer": dl.get("live_answer"), "address": address(dl),
@@ -117,37 +154,27 @@ def main():
     if not pdo_config.design_lead_in_scope(cfg, repo):
         sys.exit(f"design-lead: {repo} isn't in {dl['name']}'s scope ({' '.join(dl['repos'])}): ask the human")
     now = int(time.time())
-    if a.action == "ask":
-        if not rest:
-            sys.exit('usage: design-lead ask <repo> <issue#> "<question>"')
-        if not pdo_config.design_lead_active(cfg):
-            print(f"design-lead: {dl['name']}'s intent doc isn't approved yet: ask the human with your question menu", file=sys.stderr)
-            return 3
-        addr = address(dl)
-        if not addr:
-            print(f"design-lead: {dl['name']} isn't running: ask the human with your question menu", file=sys.stderr)
-            return 3
-        st.setdefault("held", {})[key] = {"question": rest[0], "asked_at": now}
-        pdo_config.design_lead_write_state(cfg, st)
-        print(json.dumps({"held": key, "to": addr, "name": dl["name"],
-                          "next": "send the question with SendMessage to this address, signed with your workspace name, then end your turn"}))
-        return 0
     if a.action == "reply":
         if len(rest) < 2 or rest[0] not in ("answered", "escalated"):
             sys.exit('usage: design-lead reply <repo> <issue#> answered|escalated "<answer or reason>"')
-        st.get("held", {}).pop(key, None)
+        held = st.get("held", {}).pop(key, None) or {}
+        out = {rest[0]: key}
         if rest[0] == "escalated":
-            st.setdefault("escalated", {})[key] = {"reason": rest[1], "at": now}
+            wp = held.get("project") or a.worker_project or cfg["project"]
+            st.setdefault("escalated", {})[key] = {"reason": rest[1], "at": now, "project": wp, "type": held.get("type"),
+                                                   "question": held.get("question")}
+            out["next"] = next_hop(wp, repo, held.get("type"), cfg["project"])
         else:
             st.get("escalated", {}).pop(key, None)
         pdo_config.design_lead_write_state(cfg, st)
-        print(json.dumps({rest[0]: key}))
+        print(json.dumps(out))
         return 0
     if not rest:
         sys.exit('usage: design-lead escalate <repo> <issue#> "<reason>"')
-    st.setdefault("escalated", {})[key] = {"reason": rest[0], "at": now}
+    wp = a.worker_project or cfg["project"]
+    st.setdefault("escalated", {})[key] = {"reason": rest[0], "at": now, "project": wp, "type": a.type}
     pdo_config.design_lead_write_state(cfg, st)
-    print(json.dumps({a.action: key}))
+    print(json.dumps({a.action: key, "next": next_hop(wp, repo, a.type, cfg["project"])}))
     return 0
 
 

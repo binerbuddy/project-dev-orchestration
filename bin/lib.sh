@@ -161,7 +161,16 @@ pdo_finalize() {
       [[ -n "${PRIMARY_REPO:-}" ]] || PRIMARY_REPO="${!REPO_ROOT[*]}"
       # its lead works in the repo, not the config dir
       [[ -n "${CONTROL_DIR:-}" ]] || CONTROL_DIR="${REPO_ROOT[$PRIMARY_REPO]:-}" ;;
-    *) pdo_die "project '$PROJECT': TEAM_KIND must be full or special (got '$TEAM_KIND')" ;;
+    category)
+      # a category lead: one cross-project lead (e.g. Security, Product/UX) running the Design Lead loop
+      # from its home repo, where its intent doc and decision log live; routed to by routing.json
+      declare -p REPO_ROOT >/dev/null 2>&1 && [[ ${#REPO_ROOT[@]} -eq 1 ]] \
+        || pdo_die "project '$PROJECT' is a category lead (TEAM_KIND=category): REPO_ROOT must name exactly one repo (its home)"
+      [[ -n "${PRIMARY_REPO:-}" ]] || PRIMARY_REPO="${!REPO_ROOT[*]}"
+      DESIGN_LEAD=1
+      DESIGN_LEAD_NAME="${DESIGN_LEAD_NAME:-${MANAGER:-${TEAM_HOME:-$PROJECT} Lead}}"
+      [[ -n "${CONTROL_DIR:-}" ]] || CONTROL_DIR="${REPO_ROOT[$PRIMARY_REPO]:-}" ;;
+    *) pdo_die "project '$PROJECT': TEAM_KIND must be full, special or category (got '$TEAM_KIND')" ;;
   esac
   CONTROL_DIR="${CONTROL_DIR:-$PDO_ENV_DIR}"   # where the standing agents (orchestrator, QC, intake) run
   AGENT_CLI="${AGENT_CLI:-claude}"
@@ -274,10 +283,15 @@ pdo_finalize() {
   export ORG PRIMARY_REPO
 }
 
-# pdo_require_full_team: refuse to run for a special team (TEAM_KIND=special), which has no queue,
-# orchestrator, QC or command agents: its lead works from its issues (pdo start-manager)
+# pdo_require_full_team: refuse to run for a special team (TEAM_KIND=special) or a category lead
+# (TEAM_KIND=category), which have no queue, orchestrator, QC or command agents: a special team's lead
+# works from its issues (pdo start-manager), a category lead runs the Design Lead loop (pdo start-design-lead)
 pdo_require_full_team() {
-  [[ "${TEAM_KIND:-full}" != special ]] && return 0
+  [[ "${TEAM_KIND:-full}" == full ]] && return 0
+  if [[ "$TEAM_KIND" == category ]]; then
+    echo "${PDO_SCRIPT:-$(basename "$0")}: $PROJECT is a category lead (TEAM_KIND=category): no queue, orchestrator, QC or command agents; start its lead with pdo start-design-lead --project $PROJECT" >&2
+    exit 3
+  fi
   echo "${PDO_SCRIPT:-$(basename "$0")}: $PROJECT is a special team (TEAM_KIND=special): no queue, orchestrator, QC or command agents; its lead (${MANAGER:-MANAGER unset}) works from its issues (pdo start-manager --project $PROJECT)" >&2
   exit 3
 }
