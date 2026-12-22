@@ -81,9 +81,16 @@ report it once.
 ## 3. Fill free slots
 
 **Answered agents first.** Every `resume_queue` entry (a paused agent the human has replied to,
-oldest reply first) takes a free slot before any queue item, P1s included:
+oldest reply first) takes a slot before any queue item, P1s included:
 `pdo resume-agent <repo> <n> --project <p> --prompt "<the reply prompt in references/events.md>"`.
-Spend `free_slots` on them first; queue spawns get what is left. The urgent bypass below is separate
+Spend `resume_slots` on them (the PR cap doesn't hold a resume back: a resumed agent opens no new PR; only
+the usage ceiling and the active-agent cap do), and every tick until the queue is empty; queue spawns get
+`free_slots` minus the resumes. Exit 4 (memory gate): it stays queued, retry next tick. Exit 5 (saved session
+gone): it is in `restart_needed`, below. The watcher already drops replies that were really the engine's or an
+agent's own comment, and a label that came back: don't second-guess an entry, resume it. `restart_needed`
+(answered, but its saved session is gone, so it can't be resumed): never queue or resume it; tell the project's
+manager once, by peer message, "<workspace> needs a fresh restart: its saved session is gone; the human's reply:
+<kind>: <detail> <url>". The manager runs `pdo resume-agent <repo> <n> --fresh --prompt "<the reply prompt>"`. The urgent bypass below is separate
 and unchanged (it takes no slot).
 
 **Urgent bypass.** Every item in `urgent` (P1-urgent AND on the queue status, `urgent_bypass:
@@ -189,6 +196,9 @@ ran still fire once, computed against the last saved snapshot.
 
 ## Rules
 
+- **Mark what you post for a paused agent.** A comment you (or a manager, or an agent) write on an issue
+  or PR ends with `<!-- pdo:agent -->`: agents post with the human's own GitHub account, and the watcher would
+  otherwise take it for the human's reply. (Gate comments carry it already.)
 - **Name workspaces by label** to the human (e.g. `Acme-245 export sort order`), never a bare id like
   `w1Q` or `w1Q:p1`; an id may follow in parentheses only when needed for a command.
 - **Hibernation is automatic and token-free.** The watcher runs `pdo hibernate` for agents idle at

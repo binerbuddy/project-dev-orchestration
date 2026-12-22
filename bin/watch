@@ -329,6 +329,7 @@ def hibernated_agents(org, repos, seen):
         pr = dict(PR_INDEX[(repo, meta["branch"])]) if (repo, meta.get("branch")) in PR_INDEX else None
         issue = json.loads(run(["gh", "api", f"repos/{org}/{repo}/issues/{num}", "--jq",
                                 "{state, labels: [.labels[].name]}"]) or "{}")
+        issue_ok = bool(issue.get("state"))  # the lookup failed: no labels known, so none "removed"
         ilabels = {l.lower() for l in issue.get("labels", [])}
         if (pr and pr["state"] in ("MERGED", "CLOSED")) or (issue.get("state") == "closed" and not (pr and pr["state"] == "OPEN")):
             # reported once more (so pr_merged can fire), then dropped from tracking for good
@@ -338,10 +339,23 @@ def hibernated_agents(org, repos, seen):
                 json.dump(meta, fh, indent=1)
             os.replace(mf + ".tmp", mf)
         paused = meta.get("paused")
-        if paused and not meta.get("done_tracking") and not paused.get("reply"):
-            reply = reply_for(org, repo, num, paused, ilabels, pr)
-            if reply:
-                paused["reply"] = reply
+        if paused and not meta.get("done_tracking") and issue_ok:
+            old = paused.get("reply")
+            if not old:
+                reply = reply_for(org, repo, num, paused, ilabels, pr)
+            elif old.get("kind") in ("gate cleared", "unparked", "comment"):
+                # re-checked each poll: a label put back, or a comment the engine or an agent wrote (older
+                # watchers counted those), is no reply; the human's own reply stays
+                reply = reply_for(org, repo, num, paused, ilabels, pr)
+                reply = old if reply else None
+            else:
+                reply = old
+            if reply != old:
+                if reply:
+                    paused["reply"] = reply
+                else:
+                    paused.pop("reply", None)
+                    paused["false_reply"] = {"kind": old.get("kind"), "url": old.get("url"), "at": int(time.time())}
                 mf = os.path.join(STATE_DIR, "agents", f)
                 with open(mf + ".tmp", "w", encoding="utf-8") as fh:
                     json.dump(meta, fh, indent=1)
@@ -350,6 +364,7 @@ def hibernated_agents(org, repos, seen):
             "repo": repo, "number": num, "brief": (meta.get("name") or "").split(" ", 1)[-1],
             "workspace": meta.get("name"), "workspace_id": None, "pane_id": None,
             "status": "hibernated", "question_pending": False, "branch": meta.get("branch"), "pr": pr,
+            "transcript_missing": pdo_config.transcript_missing(meta),
             "parked": True, "merged": bool(pr and pr["state"] == "MERGED"),
             "likely_fixed": "likely-fixed" in ilabels,
             # a hibernated agent (e.g. `bin/hibernate --ux-gate`) is still waiting at its UX sign-off
@@ -388,10 +403,27 @@ def reply_for(org, repo, num, paused, ilabels, pr):
             fresh = [c for c in json.loads(out or "[]") if c["created_at"] >= since]
         except ValueError:
             fresh = []
+        fresh = [c for c in fresh if not agent_comment(c.get("body"))]
         if fresh:
             c = fresh[-1]
             return {"kind": "comment", "detail": c["body"], "url": c["url"], "at": now}
     return None
+
+
+AGENT_MARK = "<!-- pdo:agent -->"
+# what the engine, an orchestrator or an agent writes on an issue or PR (agents post with the human's own
+# GitHub account, so the author can't tell them apart): never the human's reply to a paused agent
+AGENT_TEXT = re.compile(
+    r"<!--\s*pdo[:\s]|^\s*\*\*(UX gate|Design decision gate)\b|The agent has stopped and waits for you|"
+    r"To let it continue: reply here|^\s*\*\*Open (design )?decisions\b|listed here so they can be answered|"
+    r"I've copied (the|its) questions|^\s*(Agent QC findings|QC feedback) \(round \d+\)|^\s*From [^\n:]{1,80}:",
+    re.I | re.M)
+
+
+def agent_comment(body):
+    """A comment the engine, an orchestrator or an agent wrote (the AGENT_MARK marker, or the engine's
+    and the skills' own wording), so not the human's reply."""
+    return bool(AGENT_TEXT.search(body or ""))
 
 
 def finished(a):
@@ -1054,8 +1086,16 @@ def snapshot(project, prev):
         # paused agents the human answered: resumed before any queue work, oldest reply first
         "resume_queue": sorted(({"agent": k, "repo": v["repo"], "number": v["number"], "workspace": v.get("workspace"),
                                  "reason": v["paused"].get("reason"), **v["paused"]["reply"]}
-                                for k, v in ag.items() if (v.get("paused") or {}).get("reply")), key=lambda r: r.get("at") or 0),
+                                for k, v in ag.items() if (v.get("paused") or {}).get("reply") and not v.get("transcript_missing")),
+                               key=lambda r: r.get("at") or 0),
+        # answered, but the saved session is gone: resume-agent can't bring it back; its Repo Manager restarts it fresh
+        "restart_needed": sorted(({"agent": k, "repo": v["repo"], "number": v["number"], "workspace": v.get("workspace"),
+                                   "reason": v["paused"].get("reason"), **v["paused"]["reply"]}
+                                  for k, v in ag.items() if (v.get("paused") or {}).get("reply") and v.get("transcript_missing")),
+                                 key=lambda r: r.get("at") or 0),
         "free_slots": 0 if (over or cap["reached"]) else free_slots(ag, active, repos, slots),
+        # slots for resume_queue: a resumed agent opens no new PR, so the PR cap doesn't hold it back
+        "resume_slots": 0 if over else free_slots(ag, active, repos, slots),
         "repo_slots": slots,  # per-repo caps: spend each repo's free slots only on its own queue rows
         "pr_cap": cap, "github": {"graphql_left": gql_left, "rate_low": rate_low, "prs_ok": prs_ok},  # free_slots is 0 only when every repo is capped; queue rows of a capped repo carry pr_capped; the urgent bypass still spawns
         "conflicting": conflicting(ag), "rebase_concurrency": REBASE_CONCURRENCY,
@@ -1091,8 +1131,9 @@ def events(prev, cur):
             ev.append({"type": "stalled", "agent": k, "unchanged_min": a["unchanged_min"]})
         reply = (a.get("paused") or {}).get("reply")
         if reply and not (o.get("paused") or {}).get("reply"):
-            ev.append({"type": "reply_arrived", "agent": k, "workspace": a.get("workspace"),
-                       "reason": a["paused"].get("reason"), **{x: reply.get(x) for x in ("kind", "detail", "url")}})
+            ev.append({"type": "restart_needed" if a.get("transcript_missing") else "reply_arrived", "agent": k,
+                       "workspace": a.get("workspace"), "reason": a["paused"].get("reason"),
+                       **{x: reply.get(x) for x in ("kind", "detail", "url")}})
         if a.get("stalled_long") and not o.get("stalled_long"):
             ev.append({"type": "stalled_long", "agent": k, "workspace": a.get("workspace"), "why": a["idle_reason"],
                        "detail": a.get("git_hold"), "idle_hours": a["idle_hours"], "pr": (a["pr"] or {}).get("url")})

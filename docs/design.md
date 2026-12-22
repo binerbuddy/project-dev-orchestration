@@ -285,7 +285,14 @@ watcher).
   only context and link; `--brief-file` takes the same as JSON. It is metadata gate.brief, shown in the gate
   comment. `gate brief` backfills it without re-entering (no label, comment or notification), on a gate, or with
   none on the pending question (paused.brief, else question_brief) or a label-only gate (gate-briefs/<repo>-<n>.json,
-  carried on fleet's ux_gates rows with brief_missing). `questions --json` gives each row `brief`
+  carried on fleet's ux_gates rows with brief_missing).
+  Replies (2026-12-22): agents post with the human's own GitHub account, so a comment's author can't tell the
+  human's reply from an agent's. The watcher skips comments marked `<!-- pdo:agent -->` (gate comments carry it;
+  the orchestrate skill has every engine-side comment carry it) or in the engine's own wording, never infers a
+  removed label from a failed issue lookup, and re-checks a recorded comment or label reply each poll, dropping a
+  false one (`paused.false_reply`). `resume_queue` gets `resume_slots` (the PR cap doesn't hold a resume back); an
+  answered agent whose saved session is gone goes to `restart_needed` (event `restart_needed`) for its Repo
+  Manager, and `resume-agent` refuses it (exit 5) unless `--fresh`. `questions --json` gives each row `brief`
   (or null), `brief_missing` and `transcript_missing` (a paused agent whose saved session is gone can't be resumed
   by clearing its gate).
 - **Loops that are down (2026-11-12).** A standing loop can look healthy (`[done]`) while every tick fails: an

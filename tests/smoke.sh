@@ -2216,5 +2216,22 @@ held security design-lead Sec Lead
 0 Boss fallback
 []"
 
+# --- resume: the engine's and agents' own comments are no reply; a gone session is a fresh restart ---
+eq "watch: engine and agent comments are never the human's reply; the human's are" "$(python3 - "$BIN/watch" <<'PY'
+import importlib.machinery, importlib.util, sys
+spec = importlib.util.spec_from_loader("w", importlib.machinery.SourceFileLoader("w", sys.argv[1]))
+w = importlib.util.module_from_spec(spec); spec.loader.exec_module(w)
+print([w.agent_comment(b) for b in (
+    "**Design decision gate: export.** The agent has stopped and waits for you.",
+    "**Open design decisions for #510, listed here so they can be answered quickly.**",
+    "Status update.\n\n<!-- pdo:agent -->", "Agent QC findings (round 2)\n- x", "From widget-12 fix: done",
+    "Q1=2; Q2=1", "Go with the second layout.", "Security Design Lead, answering for the human: B")])
+PY
+)" "[True, True, True, True, True, False, False, False]"
+echo '{"repo":"widget","number":90,"name":"widget-90 gone","branch":"feat/90","session_id":"no-such-session","hibernated_at":5}' >"$T/state/agents/widget-90.json"
+out="$(CLAUDE_CONFIG_DIR="$CC" "$BIN/resume-agent" widget 90 --prompt "go on" --project acme 2>&1)"; rc=$?
+has "resume-agent: a gone agent whose saved session is gone is refused (exit 5), pointing at --fresh" "$rc $out" "5 resume-agent: widget#90's saved session is gone"
+rm -f "$T/state/agents/widget-90.json"
+
 echo "smoke: $PASS passed, $FAIL failed"
 [[ $FAIL -eq 0 ]]

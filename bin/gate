@@ -318,7 +318,8 @@ def main():
                                     for i, q in enumerate(questions, 1))
                 + ("\n\nAnswer with one line, e.g. `Q1=2; Q2=1`." if len(questions) > 1 else "")
                 + f"\n\nTo let it continue: reply here (or in its tab), or remove the `{label}` label."
-                + " A paused agent resumes on its own, ahead of new work.")
+                + " A paused agent resumes on its own, ahead of new work."
+                + "\n\n<!-- pdo:agent -->")  # the watcher never takes this comment for the human's reply
         kind, n = targets[-1]
         gh(kind, "comment", str(n), "-R", slug, "--body", body)
         qtype = a.type or ("ux" if a.kind == "ux" else None)
