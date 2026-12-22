@@ -537,6 +537,7 @@ token itself isn't stopped. `/project-pr-review` falls back to a PR comment when
 | `AGENT_LAYOUT` | `tabs` | `tabs`: one herdr workspace per manager, one tab per agent; `workspaces`: one workspace per agent (pre-0.12) |
 | `REPO_MANAGER_SKILL` | `${PDO_SKILL_PREFIX}project-repo-manager` | the skill `start-manager` runs |
 | `TEAM_KIND` | `full` | `special`: a [special team](#special-teams) (one lead, its issues and `STATUS_FILE` in its one repo); `category`: a [category lead](#intent-routing) (one cross-project lead running the Design Lead loop from its one home repo); queue, watch, spawn, team-up, the standing-agent starters and fleet advice skip both |
+| `TEAM_PARENT` | (none) | the lead project a team reports to (e.g. a category lead such as `security-lead`); `fleet --json` shows each project's `parent` and `children`, so a lead and its teams show as one group |
 | `STATUS_FILE` / `LABEL_NEEDS_HUMAN` | `STATUS.md` / `needs-human` | special teams: the lead's memory file at the repo root; the issue label for what waits on the human (`fleet` lists those issues) |
 | `SPECIAL_TEAM_SKILL` / `TEAM_REFRESH_WAIT_MIN` | `${PDO_SKILL_PREFIX}project-special-team` / `30` | special teams: the lead's skill (`start-manager`, `team-refresh`); how long `team-refresh` waits for the handoff before giving up without a /clear |
 | `TEAM_HOME` | | the standing agents' home workspace (default: the project's name, or the primary repo's when every repo is self-managed) |

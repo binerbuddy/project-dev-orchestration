@@ -48,6 +48,8 @@ appends it to $PDO_STATE_DIR/coordination-log.jsonl. NAME (--as, else $PDO_COORD
 "CEO") is the manager or CEO that agreed it. gh runs as the GH_USER of a project
 whose ORG owns the repo (never a switch).
 
+Every project shows "parent" (its TEAM_PARENT: the lead project it reports to, e.g. a category lead) and
+"children" (the projects whose TEAM_PARENT it is), so a lead and its teams show as one group.
 Special teams (TEAM_KIND=special: one lead, its issues and a STATUS_FILE) show kind "special", the
 open issues labelled LABEL_NEEDS_HUMAN (also in "waiting on you") and how old STATUS_FILE is (its last
 commit, else its mtime); they have no queue, agents or PR cap and get no advice. Every project has a
@@ -296,14 +298,18 @@ def special_facts(cfg, env):
     repo = cfg.get("primary_repo") or next(iter(cfg["repo_root"]), "")
     root = cfg["repo_root"].get(repo) or ""
     label = cfg.get("label_needs_human") or "needs-human"
-    raw = run(["gh", "issue", "list", "-R", f"{cfg['org']}/{repo}", "--label", label, "--state", "open",
-               "--limit", "100", "--json", "number,title,url"], timeout=30, env=env) if env is not None else None
-    try:
-        issues = json.loads(raw)
-        needs = {"label": label, "count": len(issues), "issues": issues}
-    except (TypeError, ValueError):
-        warn(f"{cfg['project']}: could not list the {label} issues of {cfg['org']}/{repo}")
-        needs = {"label": label, "count": None, "issues": []}
+    origin = (run(["git", "-C", root, "remote", "get-url", "origin"], timeout=10) or "").strip()
+    if not origin:  # a local-only repo (e.g. private reports with no origin yet): no issues to list
+        needs = {"label": label, "count": None, "issues": [], "note": "no origin: work items live in the status file"}
+    else:
+        raw = run(["gh", "issue", "list", "-R", f"{cfg['org']}/{repo}", "--label", label, "--state", "open",
+                   "--limit", "100", "--json", "number,title,url"], timeout=30, env=env) if env is not None else None
+        try:
+            issues = json.loads(raw)
+            needs = {"label": label, "count": len(issues), "issues": issues}
+        except (TypeError, ValueError):
+            warn(f"{cfg['project']}: could not list the {label} issues of {cfg['org']}/{repo}")
+            needs = {"label": label, "count": None, "issues": []}
     name = cfg.get("status_file") or "STATUS.md"
     path = os.path.join(root, name)
     committed = (run(["git", "-C", root, "log", "-1", "--format=%ct", "--", name], timeout=10) or "").strip()
@@ -533,7 +539,7 @@ def project_view(cfg, workspaces, agents_by_ws, herdr_ok, gh_facts, run_queue, s
             warn(f"{p}: bin/queue failed ({why}); queue depth unknown")
 
     return {
-        "project": p, "kind": cfg.get("team_kind") or "full", "special": special,
+        "project": p, "kind": cfg.get("team_kind") or "full", "parent": cfg.get("team_parent"), "special": special,
         "org": cfg["org"], "priority": cfg.get("portfolio_priority") or 3,
         "profile": prof, "agent_mb": agent_mb, "usage_weight": weight, "max_active": max_active,
         "fleet_advice_mode": cfg.get("fleet_advice") or "ignore",
@@ -967,6 +973,8 @@ def text_report(r, only):
         print(f"== {v['project']} (P{v['priority']}, {v['profile']}: {v['agent_mb']} MB/agent, weight {v['usage_weight']:g})"
               f"  manager: {mg['name'] or '(none)'}" + (f" [{mg['status']}]" if mg["live"] else ""))
         print(f"  reach: {mg['reach']}")
+        if v.get("parent"):
+            print(f"  reports to: {v['parent']}")
         if v.get("kind") == "special":
             sp = v.get("special") or {}
             nh, st = sp.get("needs_human") or {}, sp.get("status_file") or {}
@@ -1103,6 +1111,8 @@ def main():
 
     special = {c["project"]: special_facts(c, envs.get(c.get("gh_user") or "")) for c in cfgs if c.get("team_kind") == "special"}
     views = [project_view(c, workspaces, agents_by_ws, herdr_ok, facts, not a.no_queue, special.get(c["project"])) for c in cfgs]
+    for v in views:  # TEAM_PARENT groups teams under a lead (e.g. a category lead's teams)
+        v["children"] = [w["project"] for w in views if w.get("parent") == v["project"]]
 
     paths = [("state", gstate)] + [(f"{c['project']}:state", c["state_dir"]) for c in cfgs if c["state_dir"] != gstate]
     for c in cfgs:

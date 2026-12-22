@@ -236,6 +236,8 @@ pdo_finalize() {
   STATUS_FILE="${STATUS_FILE:-STATUS.md}"
   LABEL_NEEDS_HUMAN="${LABEL_NEEDS_HUMAN:-needs-human}"
   TEAM_REFRESH_WAIT_MIN="${TEAM_REFRESH_WAIT_MIN:-30}"
+  # the lead project this team reports to (e.g. a category lead such as security-lead): fleet groups them
+  TEAM_PARENT="${TEAM_PARENT:-}"
   # board Status and label vocabulary (today's names are the defaults)
   CWT_STATUS="${CWT_STATUS:-Claude Work This}"
   QUEUE_LABEL="${QUEUE_LABEL-queue:work}"   # board-less projects (no PROJECT_NUMBER): the issue label that is the queue
@@ -511,6 +513,7 @@ pdo_config_json() {
     --arg dl_notes "$DESIGN_LEAD_NOTES" --arg dl_hours "$DESIGN_LEAD_ESCALATE_HOURS" --arg dl_live "$DESIGN_LEAD_LIVE_ANSWER" \
     --arg team_kind "$TEAM_KIND" --arg special_skill "$SPECIAL_TEAM_SKILL" --arg status_file "$STATUS_FILE" \
     --arg needs_human "$LABEL_NEEDS_HUMAN" --arg refresh_wait "$TEAM_REFRESH_WAIT_MIN" --arg mgr_skill "$REPO_MANAGER_SKILL" \
+    --arg team_parent "$TEAM_PARENT" \
     --arg orch "$ORCHESTRATE_SKILL" --arg qc_skill "$QC_SKILL" --arg intake "$INTAKE_SKILL" --arg prefix "$PDO_SKILL_PREFIX" \
     --arg max_active "${MAX_ACTIVE:-}" --arg max_per_repo "${MAX_ACTIVE_PER_REPO:-}" --argjson max_by_repo "$max_by_repo" \
     --arg mem_floor "${SPAWN_MEM_FLOOR_MB:-3072}" --arg mem_hold "${SPAWN_MEM_RESERVE_MIN:-10}" --arg q_grace "${QUESTION_GRACE_MIN:-60}" --arg weekly "${WEEKLY_CEILING:-}" --arg five "${FIVE_HOUR_CEILING:-}" \
@@ -541,7 +544,8 @@ pdo_config_json() {
            home_repo: (if $dl_home != "" then $dl_home elif ($scope | index($primary)) != null then $primary else $scope[0] end),
            model: $dl_model, skill: $dl_skill, worktree: $dl_wt, branch: $dl_branch, intent: $dl_intent, log: $dl_log,
            notes: $dl_notes, escalate_hours: ($dl_hours | tonumber? // 2), live_answer: ($dl_live == "1")} end),
-      team_kind: $team_kind, special_team_skill: $special_skill, status_file: $status_file,
+      team_kind: $team_kind, team_parent: (if $team_parent == "" then null else $team_parent end),
+      special_team_skill: $special_skill, status_file: $status_file,
       label_needs_human: $needs_human, team_refresh_wait_min: ($refresh_wait | tonumber? // 30), repo_manager_skill: $mgr_skill,
       system_manager_workspace: $sm, control_dir: $control, agent_layout: $layout, team_home: $team_home,
       cwt_status: $cwt, queue_label: $queue_label, p_labels: ($plabels | split(" ") | map(select(length > 0))),

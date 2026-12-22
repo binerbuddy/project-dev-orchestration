@@ -2072,7 +2072,10 @@ declare -A REPO_ROOT=([notes]="$T/repos/notes")
 MANAGER="Zeta Lead"
 TEAM_HOME="Zeta"
 LABEL_NEEDS_HUMAN="needs-owner"
+TEAM_PARENT="zlead"
 EOF
+git init -q "$T/repos/zlocal" && git -C "$T/repos/zlocal" commit -q --allow-empty -m init
+printf 'ORG="zeta"\nTEAM_KIND=special\ndeclare -A REPO_ROOT=([zlocal]="%s")\nMANAGER="Zlocal Lead"\nTEAM_PARENT="zeta"\n' "$T/repos/zlocal" >"$SC/projects/zlocal.env"
 printf 'ORG=x\nTEAM_KIND=special\ndeclare -A REPO_ROOT=([a]=/tmp [b]=/tmp)\nMANAGER=L\n' >"$SB/projects/two.env"
 printf 'ORG=x\nTEAM_KIND=odd\ndeclare -A REPO_ROOT=([a]=/tmp)\n' >"$SB/projects/odd.env"
 Z=(env PDO_CONFIG_DIRS="$SC" PDO_STATE_DIR="$SS" PDO_INBOX="$SS/inbox")
@@ -2140,6 +2143,10 @@ eq "fleet: ... no advice for it" "$(jq -c '.advice | keys' <<<"$out")" '[]'
 eq "fleet: ... its needs-human issues wait on you" "$(jq -c '[.waiting_on_you[] | select(.project == "zeta") | "\(.why) \(.item)"]' <<<"$out")" '["needs you (needs-owner) notes#4"]'
 out="$("${Z[@]}" SMOKE_HERDR_WS="$T/z-ws.json" SMOKE_HERDR_AGENTS="$T/z-agents.json" PDO_FLEET_MEM_AVAIL_MB=20000 "$BIN/fleet" 2>/dev/null)"
 has "fleet text: a compact special-team line" "$out" "special team (notes): 1 open needs-owner issue(s); STATUS.md updated"
+eq "fleet: TEAM_PARENT groups teams (parent, children); a repo with no origin lists no issues, without a warning" \
+  "$("${Z[@]}" SMOKE_HERDR_WS="$T/z-ws.json" SMOKE_HERDR_AGENTS="$T/z-agents.json" PDO_FLEET_MEM_AVAIL_MB=20000 "$BIN/fleet" --json 2>"$T/zl.err" | jq -c '[.projects[] | select(.project | startswith("z")) | [.project, .parent, .children, .special.needs_human.note]]') $(grep -c zlocal "$T/zl.err")" \
+  '[["zeta","zlead",["zlocal"],null],["zlocal","zeta",[],"no origin: work items live in the status file"]] 0'
+eq "project-env TEAM_PARENT" "$("${Z[@]}" "$BIN/project-env" --project zeta TEAM_PARENT)" "zlead"
 
 # --- category leads (TEAM_KIND=category) and the routing map (routing.json) ---
 KC="$T/cat-cfg" KS="$T/cat-state"
