@@ -53,7 +53,11 @@ Every project shows "parent" (its TEAM_PARENT: the lead project it reports to, e
 Special teams (TEAM_KIND=special: one lead, its issues and a STATUS_FILE) show kind "special", the
 open issues labelled LABEL_NEEDS_HUMAN (also in "waiting on you") and how old STATUS_FILE is (its last
 commit, else its mtime); they have no queue, agents or PR cap and get no advice. Every project has a
-"kind" (full or special).
+"kind" (full, special, category or epic). Epic leads (TEAM_KIND=epic) show like special teams; their
+needs-human issues are the open issues and PRs in EPIC_REPOS carrying both EPIC_LABEL and LABEL_NEEDS_HUMAN.
+Every special, category and epic project also carries, for a dashboard to read generically: "lead"
+{name, address, live}, "home" {path, repo, issue, url}, "needs_human" {label, count, items} (a category
+lead's: its escalated questions) and "status_file" (special and epic; a category lead's is null).
 
 --project P limits the per-project sections to P (the advice still weighs every project).
 --no-queue skips the per-project bin/queue run (saves GitHub calls; queue depth shows as unknown).
@@ -293,13 +297,36 @@ def repo_facts(org, repo, env):
 
 # ---------- per project ----------
 
+def epic_url(ref):
+    """'<org>/<repo>#<n>' (or a GitHub issue URL) -> its URL, or None."""
+    m = re.match(r"(?:https://github\.com/)?([\w.-]+)/([\w.-]+)(?:#|/issues/|/pull/)(\d+)$", (ref or "").strip())
+    return f"https://github.com/{m[1]}/{m[2]}/issues/{m[3]}" if m else None
+
+
 def special_facts(cfg, env):
-    """A special team's open LABEL_NEEDS_HUMAN issues and the age of its STATUS_FILE."""
+    """A special team's open LABEL_NEEDS_HUMAN issues and the age of its STATUS_FILE. An epic lead's are
+    the open issues and PRs in its EPIC_REPOS with both its EPIC_LABEL and LABEL_NEEDS_HUMAN."""
     repo = cfg.get("primary_repo") or next(iter(cfg["repo_root"]), "")
     root = cfg["repo_root"].get(repo) or ""
     label = cfg.get("label_needs_human") or "needs-human"
     origin = (run(["git", "-C", root, "remote", "get-url", "origin"], timeout=10) or "").strip()
-    if not origin:  # a local-only repo (e.g. private reports with no origin yet): no issues to list
+    epic = cfg.get("epic")
+    if epic is not None:
+        issues, ok = [], True
+        for full in epic.get("repos") or []:
+            if not epic.get("label") or env is None:
+                break
+            raw = run(["gh", "search", "issues", "--repo", full, "--label", epic["label"], "--label", label, "--state", "open",
+                       "--include-prs", "--limit", "100", "--json", "number,title,url"], timeout=30, env=env)
+            try:
+                issues += [dict(x, repo=full) for x in json.loads(raw)]
+            except (TypeError, ValueError):
+                ok = False
+                warn(f"{cfg['project']}: could not list the {epic['label']} + {label} items of {full}")
+        needs = {"label": label, "count": len(issues) if ok and epic.get("label") else None, "issues": issues}
+        if not epic.get("label"):
+            needs["note"] = "no EPIC_LABEL yet"
+    elif not origin:  # a local-only repo (e.g. private reports with no origin yet): no issues to list
         needs = {"label": label, "count": None, "issues": [], "note": "no origin: work items live in the status file"}
     else:
         raw = run(["gh", "issue", "list", "-R", f"{cfg['org']}/{repo}", "--label", label, "--state", "open",
@@ -318,7 +345,38 @@ def special_facts(cfg, env):
     status = {"file": name, "path": path, "exists": os.path.exists(path), "updated_at": at,
               "age_hours": round((time.time() - at) / 3600, 1) if at else None, "committed": bool(committed),
               "uncommitted_changes": dirty}
-    return {"repo": repo, "needs_human": needs, "status_file": status}
+    return {"repo": repo, "needs_human": needs, "status_file": status, "origin": origin or None}
+
+
+def lead_facts(v, cfg, special):
+    """The generic fields a dashboard reads for every special, category and epic project: lead, home,
+    needs_human and status_file."""
+    kind = v["kind"]
+    name = (cfg.get("design_lead") or {}).get("name") if kind == "category" else cfg.get("manager")
+    try:
+        addr = pdo_config.lead_address(name) if name else None
+    except Exception:  # noqa: BLE001 - no herdr: unknown
+        addr = None
+    repo = cfg.get("primary_repo") or next(iter(cfg["repo_root"]), "")
+    path = cfg["repo_root"].get(repo)
+    origin = (special or {}).get("origin") if special else (run(["git", "-C", path or ".", "remote", "get-url", "origin"], timeout=10) or "").strip()
+    m = re.search(r"github\.com[:/]([\w.-]+)/([\w.-]+?)(?:\.git)?$", origin or "")
+    issue = (cfg.get("epic") or {}).get("issue")
+    home = {"path": path, "repo": f"{m[1]}/{m[2]}" if m else None, "issue": issue, "url": epic_url(issue) if issue else
+            (f"https://github.com/{m[1]}/{m[2]}" if m else None)}
+    if kind == "category":
+        st = read_json(os.path.join(cfg["state_dir"], "design-lead", f"{v['project']}.json"), {}) or {}
+        esc = st.get("escalated") or {}
+        needs = {"label": None, "count": len(esc),
+                 "items": [{"item": k, "reason": e.get("reason"), "project": e.get("project"), "at": e.get("at")} for k, e in esc.items()]}
+        status = None
+    else:
+        nh = (special or {}).get("needs_human") or {}
+        needs = {"label": nh.get("label"), "count": nh.get("count"), "items": nh.get("issues") or []}
+        if nh.get("note"):
+            needs["note"] = nh["note"]
+        status = (special or {}).get("status_file")
+    return {"lead": {"name": name, "address": addr, "live": bool(addr)}, "home": home, "needs_human": needs, "status_file": status}
 
 def read_json(path, default=None):
     try:
@@ -516,7 +574,7 @@ def project_view(cfg, workspaces, agents_by_ws, herdr_ok, gh_facts, run_queue, s
 
     # queue depth (needs a board and a managed repo)
     queue = {"eligible": None, "auto_spawn": None, "error": None}
-    if cfg.get("team_kind") in ("special", "category"):
+    if cfg.get("team_kind") in ("special", "category", "epic"):
         queue["error"] = f"{cfg['team_kind']} team: no queue"
     elif not cfg.get("project_number") and not cfg.get("queue_label"):
         queue["error"] = "no board (PROJECT_NUMBER unset) and no QUEUE_LABEL"
@@ -585,7 +643,7 @@ def advise(views, system):
         q = v["queue"]
         return q.get("auto_spawn") if q.get("auto_spawn") is not None else q.get("eligible")
 
-    views = [v for v in views if v.get("kind") not in ("special", "category")]  # no queue, nothing to advise
+    views = [v for v in views if v.get("kind") not in ("special", "category", "epic")]  # no queue, nothing to advise
     order = sorted(views, key=lambda v: (v["priority"], -(startable(v) or 0), v["project"]))
     spare = None if avail is None else max(0, avail - MEM_RESERVE_MB)
     for v in order:
@@ -909,7 +967,7 @@ def waiting_list(views, inboxes, loops=()):
                             "title": f"owner: {x['owner']}" if x.get("owner") else "", "url": None})
         for x in ((v.get("special") or {}).get("needs_human") or {}).get("issues") or []:
             out.append({"rank": 1, "why": f"needs you ({v['special']['needs_human']['label']})", "project": p,
-                        "item": f"{v['special']['repo']}#{x['number']}", "title": x["title"], "url": x["url"]})
+                        "item": f"{x.get('repo') or v['special']['repo']}#{x['number']}", "title": x["title"], "url": x["url"]})
         for x in v["qc_ready"]:
             if x.get("agent_qc"):
                 continue
@@ -975,11 +1033,13 @@ def text_report(r, only):
         print(f"  reach: {mg['reach']}")
         if v.get("parent"):
             print(f"  reports to: {v['parent']}")
-        if v.get("kind") == "special":
+        if v.get("kind") in ("special", "epic"):
             sp = v.get("special") or {}
             nh, st = sp.get("needs_human") or {}, sp.get("status_file") or {}
             age = st.get("age_hours")
-            print(f"  special team ({sp.get('repo')}): {nh.get('count', '?') if nh.get('count') is not None else '?'} open "
+            what = (f"epic lead ({(v.get('home') or {}).get('issue') or 'no epic issue yet'})" if v["kind"] == "epic"
+                    else f"special team ({sp.get('repo')})")
+            print(f"  {what}: {nh.get('count', '?') if nh.get('count') is not None else '?'} open "
                   f"{nh.get('label')} issue(s); {st.get('file')} "
                   + ("missing" if not st.get("exists") else (f"updated {age:g}h ago" if age is not None else "age unknown"))
                   + (" (uncommitted changes)" if st.get("uncommitted_changes") else ""))
@@ -1109,10 +1169,13 @@ def main():
             if (c["org"], repo) not in facts:
                 facts[(c["org"], repo)] = repo_facts(c["org"], repo, envs.get(c.get("gh_user") or ""))
 
-    special = {c["project"]: special_facts(c, envs.get(c.get("gh_user") or "")) for c in cfgs if c.get("team_kind") == "special"}
+    special = {c["project"]: special_facts(c, envs.get(c.get("gh_user") or "")) for c in cfgs
+               if c.get("team_kind") in ("special", "epic")}
     views = [project_view(c, workspaces, agents_by_ws, herdr_ok, facts, not a.no_queue, special.get(c["project"])) for c in cfgs]
-    for v in views:  # TEAM_PARENT groups teams under a lead (e.g. a category lead's teams)
+    for v, c in zip(views, cfgs):  # TEAM_PARENT groups teams under a lead (e.g. a category lead's teams)
         v["children"] = [w["project"] for w in views if w.get("parent") == v["project"]]
+        if v["kind"] in ("special", "category", "epic"):
+            v.update(lead_facts(v, c, special.get(c["project"])))
 
     paths = [("state", gstate)] + [(f"{c['project']}:state", c["state_dir"]) for c in cfgs if c["state_dir"] != gstate]
     for c in cfgs:

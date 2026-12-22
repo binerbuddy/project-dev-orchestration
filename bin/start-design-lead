@@ -29,7 +29,7 @@ done
 pdo_resolve_project "$PROJECT"
 # shellcheck source=/dev/null
 HERE="$PDO_ENV_DIR" source "$PDO_ENV_FILE"; pdo_finalize
-[[ "$TEAM_KIND" != special ]] || pdo_require_full_team   # a category lead (TEAM_KIND=category) is started here
+[[ "$TEAM_KIND" != special && "$TEAM_KIND" != epic ]] || pdo_require_full_team   # a category lead (TEAM_KIND=category) is started here
 DL="$(pdo_config_json | jq -c .design_lead)"
 [[ "$DL" != null ]] || die "project $PROJECT has no Design Lead (set DESIGN_LEAD=1)"
 REPO="$(jq -r .home_repo <<<"$DL")" NAME="$(jq -r .name <<<"$DL")"

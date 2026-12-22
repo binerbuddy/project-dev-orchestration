@@ -127,6 +127,8 @@ case "$*" in
     if [[ -n "${SMOKE_PRS:-}" ]]; then cat "$SMOKE_PRS"; else echo '{"data":{"repository":{"open":{"nodes":[]},"done":{"nodes":[]}}}}'; fi ;;
   "api graphql"*) echo '{"data":{"repository":{"pullRequests":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}' ;;
   "issue list -R zeta/notes --label needs-owner"*) cat "$SMOKE_DIR/zeta-needs.json" ;;  # a special team's needs-human issues
+  "search issues --repo zeta/notes --label ep-1 --label needs-owner"*) cat "$SMOKE_DIR/zeta-needs.json" ;;  # an epic lead's
+  "issue view 9 -R zeta/notes --json state"*) echo "${SMOKE_EPIC_STATE:-OPEN}" ;;
   *) echo "fake gh: unhandled: $*" >&2; exit 1 ;;
 esac
 EOF
@@ -2089,7 +2091,7 @@ eq "special: a full project's kind is full" "$("$BIN/pdo-config" --project acme 
 out="$(PDO_CONFIG_DIRS="$SB" "$BIN/project-env" --project two TEAM_KIND 2>&1)"; rc=$?
 has "special: two repos are refused" "$rc $out" "exactly one repo"
 out="$(PDO_CONFIG_DIRS="$SB" "$BIN/project-env" --project odd TEAM_KIND 2>&1)"; rc=$?
-has "special: an unknown TEAM_KIND is refused" "$rc $out" "TEAM_KIND must be full, special or category"
+has "special: an unknown TEAM_KIND is refused" "$rc $out" "TEAM_KIND must be full, special, category or epic"
 for cmd in "queue" "watch" "team-up" "start-orchestrator" "start-agent-qc" "start-qc" "start-design-lead" "spawn notes 1"; do
   out="$("${Z[@]}" "$BIN"/$cmd --project zeta 2>&1)"; rc=$?
   has "special: $cmd refuses (exit 3)" "$rc $out" "3 "
@@ -2147,6 +2149,51 @@ eq "fleet: TEAM_PARENT groups teams (parent, children); a repo with no origin li
   "$("${Z[@]}" SMOKE_HERDR_WS="$T/z-ws.json" SMOKE_HERDR_AGENTS="$T/z-agents.json" PDO_FLEET_MEM_AVAIL_MB=20000 "$BIN/fleet" --json 2>"$T/zl.err" | jq -c '[.projects[] | select(.project | startswith("z")) | [.project, .parent, .children, .special.needs_human.note]]') $(grep -c zlocal "$T/zl.err")" \
   '[["zeta","zlead",["zlocal"],null],["zlocal","zeta",[],"no origin: work items live in the status file"]] 0'
 eq "project-env TEAM_PARENT" "$("${Z[@]}" "$BIN/project-env" --project zeta TEAM_PARENT)" "zlead"
+
+# --- epic leads (TEAM_KIND=epic): a special team for one cross-repo epic, disbanded when it ships ---
+EC="$T/epic-cfg" ES="$T/epic-state"
+mkdir -p "$EC/projects" "$ES"
+cat >"$EC/projects/ep1.env" <<EOF
+ORG="zeta"
+TEAM_KIND=epic
+declare -A REPO_ROOT=([notes]="$T/repos/notes")
+MANAGER="Ep1 Epic Lead"
+TEAM_PARENT="zeta"
+LABEL_NEEDS_HUMAN="needs-owner"
+EPIC_ISSUE="zeta/notes#9"
+EPIC_LABEL="ep-1"
+EPIC_REPOS="zeta/notes zeta/other"
+EOF
+E=(env PDO_CONFIG_DIRS="$EC" PDO_STATE_DIR="$ES" PDO_INBOX="$ES/inbox")
+eq "epic: config JSON carries kind, the epic-lead skill and the epic" \
+  "$("${E[@]}" "$BIN/pdo-config" --project ep1 --json | jq -c '[.team_kind, .special_team_skill, .epic]')" \
+  '["epic","/pdo:project-epic-lead",{"issue":"zeta/notes#9","label":"ep-1","repos":["zeta/notes","zeta/other"]}]'
+eq "epic: project-env EPIC_ISSUE" "$("${E[@]}" "$BIN/project-env" --project ep1 EPIC_ISSUE)" "zeta/notes#9"
+for cmd in "queue" "watch" "start-design-lead" "spawn notes 1"; do
+  out="$("${E[@]}" "$BIN"/$cmd --project ep1 2>&1)"; rc=$?
+  has "epic: $cmd refuses (exit 3)" "$rc $out" "3 "
+done
+has "epic: ... naming the epic lead and its Repo Managers" "$("${E[@]}" "$BIN/spawn" notes 1 --project ep1 2>&1)" "asks each repo's Repo Manager"
+out="$("${E[@]}" SMOKE_HERDR_WS="$T/z-ws.json" SMOKE_HERDR_AGENTS="$T/z-agents.json" PDO_FLEET_MEM_AVAIL_MB=20000 "$BIN/fleet" --json 2>"$T/ep.err")"
+eq "fleet: an epic lead's kind, generic lead/home/needs_human/status_file, no queue" \
+  "$(jq -c '.projects[0] | [.kind, .parent, .lead.name, .home.issue, .home.url, .home.repo, .needs_human.count, .status_file.file, .queue.error]' <<<"$out")" \
+  '["epic","zeta","Ep1 Epic Lead","zeta/notes#9","https://github.com/zeta/notes/issues/9",null,null,"STATUS.md","epic team: no queue"]'
+eq "fleet: ... its needs-human items wait on you, named by repo" \
+  "$(jq -c '[.waiting_on_you[] | select(.project == "ep1") | .item]' <<<"$out")" '["zeta/notes#4"]'
+eq "fleet: ... a repo it can't list warns (count unknown)" "$(jq '[.warnings[] | select(test("zeta/other"))] | length' <<<"$out")" 1
+has "fleet text: an epic lead line" "$("${E[@]}" SMOKE_HERDR_WS="$T/z-ws.json" SMOKE_HERDR_AGENTS="$T/z-agents.json" PDO_FLEET_MEM_AVAIL_MB=20000 "$BIN/fleet" 2>/dev/null)" "epic lead (zeta/notes#9):"
+eq "epic status --json" "$("${E[@]}" "$BIN/epic" status ep1 --json | jq -c '[.issue_state, .label, .lead.live, (.status_file.committed_at > 0), .disbanded]')" '["OPEN","ep-1",false,true,false]'
+out="$("${E[@]}" "$BIN/epic" disband ep1 2>&1)"; rc=$?
+has "epic disband: refused (exit 3) while the epic issue is open" "$rc $out" "3 epic: not disbanded: the epic hasn't shipped: zeta/notes#9 is OPEN"
+out="$(PDO_CONFIG_DIRS="$SC" PDO_STATE_DIR="$SS" "$BIN/epic" status zeta 2>&1)"; rc=$?
+has "epic: a project that isn't an epic lead (exit 2)" "$rc $out" "2 epic: zeta is not an epic lead"
+out="$("${E[@]}" SMOKE_EPIC_STATE=CLOSED "$BIN/epic" disband ep1 --json)"; rc=$?
+eq "epic disband: the epic closed -> its env moves to projects/disbanded/, recorded" \
+  "$rc $(jq -c '[.issue_state, .forced, .tab]' <<<"$out") $([[ -f "$EC/projects/disbanded/ep1.env" && ! -e "$EC/projects/ep1.env" ]] && echo moved) $(jq -r .issue_state "$ES/epics/ep1.json")" \
+  '0 ["CLOSED",false,"not running"] moved CLOSED'
+"${E[@]}" "$BIN/project-env" --project ep1 TEAM_KIND >/dev/null 2>&1; rc=$?
+eq "epic disband: ... no command loads it any more" "$rc" "1"
+eq "epic restore: moves it back" "$("${E[@]}" "$BIN/epic" restore ep1 >/dev/null; "${E[@]}" "$BIN/project-env" --project ep1 TEAM_KIND) $(jq -r '.restored_at > 0' "$ES/epics/ep1.json")" "epic true"
 
 # --- category leads (TEAM_KIND=category) and the routing map (routing.json) ---
 KC="$T/cat-cfg" KS="$T/cat-state"

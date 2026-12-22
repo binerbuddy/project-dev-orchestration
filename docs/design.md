@@ -543,7 +543,8 @@ token itself isn't stopped. `/project-pr-review` falls back to a PR comment when
 | `AGENT_ENV` | | space-separated `NAME=VALUE` words added to the env of every agent the engine launches (spawn, resume and the standing agents), e.g. a plugin's kill switch; the human's own sessions don't get them, and agents already running get them only at their next launch |
 | `AGENT_LAYOUT` | `tabs` | `tabs`: one herdr workspace per manager, one tab per agent; `workspaces`: one workspace per agent (pre-0.12) |
 | `REPO_MANAGER_SKILL` | `${PDO_SKILL_PREFIX}project-repo-manager` | the skill `start-manager` runs |
-| `TEAM_KIND` | `full` | `special`: a [special team](#special-teams) (one lead, its issues and `STATUS_FILE` in its one repo); `category`: a [category lead](#intent-routing) (one cross-project lead running the Design Lead loop from its one home repo); queue, watch, spawn, team-up, the standing-agent starters and fleet advice skip both |
+| `TEAM_KIND` | `full` | `special`: a [special team](#special-teams) (one lead, its issues and `STATUS_FILE` in its one repo); `category`: a [category lead](#intent-routing) (one cross-project lead running the Design Lead loop from its one home repo); `epic`: an [epic lead](#epic-leads) (a special team for one cross-repo epic); queue, watch, spawn, team-up, the standing-agent starters and fleet advice skip all three |
+| `EPIC_ISSUE` / `EPIC_LABEL` / `EPIC_REPOS` | (none) | epic leads: the epic issue (`<org>/<repo>#<n>`, set once the lead opens it), the label on its issues and PRs, and the repos (`<org>/<repo> …`) it spans |
 | `TEAM_PARENT` | (none) | the lead project a team reports to (e.g. a category lead such as `security-lead`); `fleet --json` shows each project's `parent` and `children`, so a lead and its teams show as one group |
 | `STATUS_FILE` / `LABEL_NEEDS_HUMAN` | `STATUS.md` / `needs-human` | special teams: the lead's memory file at the repo root; the issue label for what waits on the human (`fleet` lists those issues) |
 | `SPECIAL_TEAM_SKILL` / `TEAM_REFRESH_WAIT_MIN` | `${PDO_SKILL_PREFIX}project-special-team` / `30` | special teams: the lead's skill (`start-manager`, `team-refresh`); how long `team-refresh` waits for the handoff before giving up without a /clear |
@@ -797,6 +798,22 @@ its memory:
   open `LABEL_NEEDS_HUMAN` issues (count and list; also in "waiting on you") and `status_file` (`updated_at`,
   `age_hours` from its last commit, else its mtime, and `uncommitted_changes`).
 - **Workers.** The lead's own subagents; `ext-worker` only where its allowlist names the repo.
+- **Dashboards.** Every special, category and epic project in `fleet --json` also carries `lead` {name,
+  address, live}, `home` {path, repo, issue, url}, `needs_human` {label, count, items} (a category lead's:
+  its escalated questions) and `status_file`, so a dashboard shows any new team without code of its own.
+
+### Epic leads
+
+`TEAM_KIND=epic` is a temporary special team for an epic that spans two or more repos or needs a contract
+between them. Its lead (`MANAGER`, started by `start-manager`, running `project-epic-lead`) owns the epic's
+plan, the cross-repo contracts and integration; its home is the epic issue (`EPIC_ISSUE`) and its memory
+`STATUS_FILE` in its one `REPO_ROOT`. It asks each repo's Repo Manager for repo work (they keep their queues
+and builders), may run its own design, planning and research agents, and never spawns builders in other
+repos (`spawn` refuses it). `fleet` lists the open items in `EPIC_REPOS` carrying both `EPIC_LABEL` and
+`LABEL_NEEDS_HUMAN` under "waiting on you". `pdo epic status <p>` shows it; `pdo epic disband <p>` ends it
+once the epic issue is closed and `STATUS_FILE` is committed (`--force` skips both): the env file moves to
+`projects/disbanded/` and `$PDO_STATE_DIR/epics/<p>.json` records it; `--close-tab` closes the lead's tab
+unless a question or unsent text is on it; `pdo epic restore <p>` undoes it. Nothing on GitHub changes.
 
 ## Intent routing
 

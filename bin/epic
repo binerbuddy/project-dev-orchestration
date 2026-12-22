@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+"""epic — an epic lead's lifecycle (TEAM_KIND=epic): its status, and disbanding it when the epic ships.
+
+Usage:
+  epic status  <project> [--json]
+  epic disband <project> [--force] [--close-tab] [--json]
+  epic restore <project>
+
+An epic lead is a special team that leads one cross-repo epic: one lead (MANAGER), the epic issue
+(EPIC_ISSUE, "<org>/<repo>#<n>") as its home on GitHub, EPIC_LABEL on the epic's issues and PRs in
+EPIC_REPOS, and STATUS_FILE in its REPO_ROOT as its memory. It owns the epic's plan, the contracts
+between repos and integration; it asks each repo's Repo Manager for repo work and never spawns
+builders in other repos.
+
+status: the epic issue's state, the label, the repos, the lead (running or not), STATUS_FILE's last
+commit, and whether it is disbanded.
+
+disband: the epic has shipped (its issue is closed) and the lead's STATUS_FILE is committed with no
+uncommitted changes; --force skips both checks. It moves the project's env file to
+<config dir>/projects/disbanded/ (so no command loads the project any more), records
+$PDO_STATE_DIR/epics/<project>.json, and prints the command that closes the lead's tab; --close-tab runs
+it, unless a question or unsent text is on the lead's screen. Nothing on GitHub changes. `epic restore`
+moves the env file back.
+
+Exit: 0 done, 2 usage or not an epic lead, 3 refused (the epic is open, STATUS_FILE isn't committed,
+or nothing to restore).
+"""
+import argparse
+import json
+import os
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import pdo_config  # noqa: E402
+
+BIN = os.path.dirname(os.path.realpath(__file__))
+
+
+def run(cmd, env=None, timeout=60):
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
+    except (OSError, subprocess.TimeoutExpired):
+        return 1, ""
+    return r.returncode, r.stdout
+
+
+def gh_env(user):
+    env = dict(os.environ)
+    if user and not env.get("GH_TOKEN"):
+        rc, tok = run(["gh", "auth", "token", "-u", user], timeout=15)
+        if rc == 0 and tok.strip():
+            env["GH_TOKEN"] = tok.strip()
+    return env
+
+
+def issue_state(ref, user):
+    """'<org>/<repo>#<n>' -> OPEN / CLOSED, or None (no ref, or the lookup failed)."""
+    if not ref or "#" not in ref:
+        return None
+    full, num = ref.rsplit("#", 1)
+    rc, out = run(["gh", "issue", "view", num, "-R", full, "--json", "state", "--jq", ".state"], env=gh_env(user))
+    return (out.strip() or None) if rc == 0 else None
+
+
+def record_path(cfg):
+    return os.path.join(cfg["state_dir"], "epics", f"{cfg['project']}.json")
+
+
+def read_record(cfg):
+    try:
+        return json.load(open(record_path(cfg), encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def write_record(cfg, rec):
+    p = record_path(cfg)
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p + ".tmp", "w", encoding="utf-8") as fh:
+        json.dump(rec, fh, indent=1)
+    os.replace(p + ".tmp", p)
+
+
+def facts(cfg):
+    epic = cfg.get("epic") or {}
+    repo = cfg.get("primary_repo") or next(iter(cfg["repo_root"]), "")
+    root = cfg["repo_root"].get(repo) or ""
+    name = cfg.get("status_file") or "STATUS.md"
+    _, committed = run(["git", "-C", root, "log", "-1", "--format=%ct", "--", name], timeout=10)
+    _, dirty = run(["git", "-C", root, "status", "--porcelain", "--", name], timeout=10)
+    lead = cfg.get("manager")
+    try:
+        addr = pdo_config.lead_address(lead) if lead else None
+    except Exception:  # noqa: BLE001 - no herdr: not running, as far as we can tell
+        addr = None
+    rec = read_record(cfg)
+    return {
+        "project": cfg["project"], "issue": epic.get("issue"), "issue_state": issue_state(epic.get("issue"), cfg.get("gh_user")),
+        "label": epic.get("label"), "repos": epic.get("repos") or [], "parent": cfg.get("team_parent"),
+        "lead": {"name": lead, "address": addr, "live": bool(addr)},
+        "status_file": {"path": os.path.join(root, name), "committed_at": int(committed) if committed.strip().isdigit() else None,
+                        "uncommitted_changes": bool(dirty.strip())},
+        "disbanded": bool(rec.get("disbanded_at")) and not rec.get("restored_at"),
+    }
+
+
+def screen_busy(name):
+    """A question or a person's unsent text on the lead's screen (closing would lose it), else None."""
+    import pdo_herdr
+    try:
+        slot = pdo_herdr.find(name, pdo_herdr.slots())
+    except Exception:  # noqa: BLE001
+        return None
+    if not slot:
+        return None
+    if pdo_herdr.question_pending(slot):
+        return "a question is pending"
+    rc, out = run([os.path.join(BIN, "herdr-agent"), "draft", "--pane", slot["pane_id"]], timeout=20)
+    return f"unsent text in its input box ({out.strip()})" if rc == 0 else None
+
+
+def disband(a, cfg):
+    f = facts(cfg)
+    why = []
+    if f["issue_state"] != "CLOSED":
+        why.append(f"the epic hasn't shipped: {f['issue'] or 'no EPIC_ISSUE'} is {f['issue_state'] or 'unknown'}")
+    if not f["status_file"]["committed_at"] or f["status_file"]["uncommitted_changes"]:
+        why.append(f"{f['status_file']['path']} isn't committed: ask the lead for its handoff first (pdo team-refresh {a.project})")
+    if why and not a.force:
+        print("epic: not disbanded: " + "; ".join(why) + " (--force disbands anyway)", file=sys.stderr)
+        return 3
+    env_file = cfg["env_file"]
+    dest = os.path.join(os.path.dirname(env_file), "disbanded", os.path.basename(env_file))
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    os.replace(env_file, dest)
+    lead = f["lead"]["name"]
+    tab = "not running"
+    if lead and f["lead"]["live"]:
+        tab = f'run: pdo herdr-agent close "{lead}"'
+        if a.close_tab:
+            busy = screen_busy(lead)
+            if busy:
+                tab = f"left open: {busy}"
+            else:
+                rc, _ = run([os.path.join(BIN, "herdr-agent"), "close", lead], timeout=60)
+                tab = "closed" if rc == 0 else f"close failed (exit {rc})"
+    rec = {"project": a.project, "disbanded_at": int(time.time()), "forced": bool(why), "why_forced": why or None,
+           "epic_issue": f["issue"], "issue_state": f["issue_state"], "lead": lead, "env_file": env_file, "moved_to": dest}
+    write_record(cfg, rec)
+    if a.json:
+        print(json.dumps(dict(rec, tab=tab)))
+    else:
+        print(f"{a.project} disbanded: env moved to {dest} (epic restore {a.project} undoes it); lead tab: {tab}")
+    return 0
+
+
+def restore(a):
+    for d in pdo_config.config_dirs():
+        src = os.path.join(d, "projects", "disbanded", f"{a.project}.env")
+        if not os.path.exists(src):
+            continue
+        dest = os.path.join(d, "projects", f"{a.project}.env")
+        if os.path.exists(dest):
+            print(f"epic: {dest} exists; not overwriting it", file=sys.stderr)
+            return 3
+        os.replace(src, dest)
+        cfg, _ = pdo_config.try_load(a.project)
+        rec = read_record(cfg) if cfg else {}
+        if rec:
+            rec["restored_at"] = int(time.time())
+            write_record(cfg, rec)
+        print(f"{a.project} restored: {dest} (start its lead with pdo start-manager --project {a.project})")
+        return 0
+    print(f"epic: no disbanded env for {a.project} in any config dir", file=sys.stderr)
+    return 3
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="epic")
+    ap.add_argument("action", choices=["status", "disband", "restore"])
+    ap.add_argument("project")
+    ap.add_argument("--force", action="store_true")
+    ap.add_argument("--close-tab", action="store_true")
+    ap.add_argument("--json", action="store_true")
+    a = ap.parse_args()
+    if a.action == "restore":
+        return restore(a)
+    cfg, err = pdo_config.try_load(a.project)
+    if not cfg:
+        print(f"epic: {err}", file=sys.stderr)
+        return 2
+    if cfg.get("team_kind") != "epic":
+        print(f"epic: {a.project} is not an epic lead (TEAM_KIND={cfg.get('team_kind')})", file=sys.stderr)
+        return 2
+    if a.action == "disband":
+        return disband(a, cfg)
+    f = facts(cfg)
+    if a.json:
+        print(json.dumps(f))
+        return 0
+    sf = f["status_file"]
+    print(f"{f['project']}: epic {f['issue'] or '(no epic issue yet)'} {f['issue_state'] or ''}".rstrip()
+          + (" [disbanded]" if f["disbanded"] else ""))
+    print(f"  label: {f['label'] or '(none)'}; repos: {', '.join(f['repos']) or '(none)'}; reports to: {f['parent'] or '-'}")
+    print(f"  lead: {f['lead']['name']} " + (f"running ({f['lead']['address']})" if f["lead"]["live"] else "not running"))
+    print(f"  {sf['path']}: " + (time.strftime("committed %Y-%m-%d %H:%M", time.localtime(sf["committed_at"]))
+                                  if sf["committed_at"] else "never committed")
+          + (" (uncommitted changes)" if sf["uncommitted_changes"] else ""))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

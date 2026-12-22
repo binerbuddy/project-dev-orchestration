@@ -4,7 +4,8 @@
 # open a self-managed repo's lead (REPO_MANAGER[R]) in tab 1 of that repo's home instead.
 # It starts nothing else: the Repo Manager starts its own orchestrator, QC and QC Agent when told.
 # A special team (TEAM_KIND=special) gets its lead (MANAGER, e.g. "<Team> Lead") instead, in its repo,
-# running SPECIAL_TEAM_SKILL (project-special-team).
+# running SPECIAL_TEAM_SKILL (project-special-team); an epic lead (TEAM_KIND=epic) the same way, running
+# project-epic-lead.
 #
 # Usage: start-manager [--project P] [--repo R] [--model M]
 # Already running: says so. A home that exists without its manager gets the manager as a later tab
@@ -51,7 +52,7 @@ if (( STAND_ALIVE )); then
   echo "$NAME already running in $STAND_WHERE"
   exit 0
 fi
-if [[ "$TEAM_KIND" == special && -z "$REPO" ]]; then PROMPT="$SPECIAL_TEAM_SKILL project=$PROJECT"
+if [[ "$TEAM_KIND" == special || "$TEAM_KIND" == epic ]] && [[ -z "$REPO" ]]; then PROMPT="$SPECIAL_TEAM_SKILL project=$PROJECT"
 else PROMPT="$REPO_MANAGER_SKILL project=$PROJECT${REPO:+ repo=$REPO}"; fi
 set +e; launch_agent "$STAND_PANE" "$CWD" "$NAME" "$MODEL" "$PROMPT"; rc=$?; set -e
 [[ $rc -eq 0 ]] || die "$NAME did not start cleanly (rc=$rc); see $STAND_WHERE"

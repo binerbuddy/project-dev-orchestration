@@ -87,7 +87,7 @@ def load_env(project):
     (REPO_ROOT minus SELF_MANAGED_REPOS, which another manager owns end to end)."""
     global PRIORITIES, CWT
     CFG.update(pdo_config.load(project, "queue"))
-    if CFG.get("team_kind") in ("special", "category"):
+    if CFG.get("team_kind") in ("special", "category", "epic"):
         print(f"queue: {CFG['project']} is a {CFG['team_kind']} team (TEAM_KIND={CFG['team_kind']}): no queue; its lead works on its own",
               file=sys.stderr)
         sys.exit(3)

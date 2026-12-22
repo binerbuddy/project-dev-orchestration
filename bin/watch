@@ -1279,7 +1279,7 @@ def main():
 
     load_repos(a.project)
     a.project = CFG["project"]  # resolved (from --project, $PDO_PROJECT or the cwd)
-    if CFG.get("team_kind") in ("special", "category"):
+    if CFG.get("team_kind") in ("special", "category", "epic"):
         print(f"watch: {a.project} is a {CFG['team_kind']} team (TEAM_KIND={CFG['team_kind']}): no orchestrator to watch for", file=sys.stderr)
         sys.exit(3)
     os.makedirs(STATE_DIR, exist_ok=True)

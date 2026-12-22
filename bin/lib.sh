@@ -151,13 +151,14 @@ pdo_finalize() {
   done
   BRIEF_TEMPLATE="${BRIEF_TEMPLATE:-$(pdo_find_prompt dispatch-brief.md)}"
   # TEAM_KIND: full (queue, orchestrator, QC, command agents) or special (one lead, its issues and a
-  # STATUS_FILE in its one repo; queue, watch, spawn, team-up and fleet advice skip it)
+  # STATUS_FILE in its one repo; queue, watch, spawn, team-up and fleet advice skip it); epic is a special
+  # team that leads one cross-repo epic (EPIC_ISSUE) until it ships, then disbands (pdo epic disband)
   TEAM_KIND="${TEAM_KIND:-full}"
   case "$TEAM_KIND" in
     full) ;;
-    special)
+    special|epic)
       declare -p REPO_ROOT >/dev/null 2>&1 && [[ ${#REPO_ROOT[@]} -eq 1 ]] \
-        || pdo_die "project '$PROJECT' is a special team (TEAM_KIND=special): REPO_ROOT must name exactly one repo"
+        || pdo_die "project '$PROJECT' is a special team (TEAM_KIND=$TEAM_KIND): REPO_ROOT must name exactly one repo"
       [[ -n "${PRIMARY_REPO:-}" ]] || PRIMARY_REPO="${!REPO_ROOT[*]}"
       # its lead works in the repo, not the config dir
       [[ -n "${CONTROL_DIR:-}" ]] || CONTROL_DIR="${REPO_ROOT[$PRIMARY_REPO]:-}" ;;
@@ -170,7 +171,7 @@ pdo_finalize() {
       DESIGN_LEAD=1
       DESIGN_LEAD_NAME="${DESIGN_LEAD_NAME:-${MANAGER:-${TEAM_HOME:-$PROJECT} Lead}}"
       [[ -n "${CONTROL_DIR:-}" ]] || CONTROL_DIR="${REPO_ROOT[$PRIMARY_REPO]:-}" ;;
-    *) pdo_die "project '$PROJECT': TEAM_KIND must be full, special or category (got '$TEAM_KIND')" ;;
+    *) pdo_die "project '$PROJECT': TEAM_KIND must be full, special, category or epic (got '$TEAM_KIND')" ;;
   esac
   CONTROL_DIR="${CONTROL_DIR:-$PDO_ENV_DIR}"   # where the standing agents (orchestrator, QC, intake) run
   AGENT_CLI="${AGENT_CLI:-claude}"
@@ -232,7 +233,13 @@ pdo_finalize() {
   DESIGN_LEAD_LIVE_ANSWER="${DESIGN_LEAD_LIVE_ANSWER:-0}"       # 1 = it may also answer a question menu on screen (`answer --design-lead`)
   # special teams (TEAM_KIND=special): the lead's skill, its memory file, the label for what waits on
   # the human, and how long `team-refresh` waits for the lead's handoff before giving up (no /clear)
-  SPECIAL_TEAM_SKILL="${SPECIAL_TEAM_SKILL:-${PDO_SKILL_PREFIX}project-special-team}"
+  if [[ "$TEAM_KIND" == epic ]]; then SPECIAL_TEAM_SKILL="${SPECIAL_TEAM_SKILL:-${PDO_SKILL_PREFIX}project-epic-lead}"
+  else SPECIAL_TEAM_SKILL="${SPECIAL_TEAM_SKILL:-${PDO_SKILL_PREFIX}project-special-team}"; fi
+  # epic leads (TEAM_KIND=epic): the epic issue ("<org>/<repo>#<n>", empty until the lead opens it), the label
+  # on its issues and PRs, and the repos ("<org>/<repo> ...") it spans
+  EPIC_ISSUE="${EPIC_ISSUE:-}"
+  EPIC_LABEL="${EPIC_LABEL:-}"
+  EPIC_REPOS="${EPIC_REPOS:-}"
   STATUS_FILE="${STATUS_FILE:-STATUS.md}"
   LABEL_NEEDS_HUMAN="${LABEL_NEEDS_HUMAN:-needs-human}"
   TEAM_REFRESH_WAIT_MIN="${TEAM_REFRESH_WAIT_MIN:-30}"
@@ -290,6 +297,10 @@ pdo_finalize() {
 # works from its issues (pdo start-manager), a category lead runs the Design Lead loop (pdo start-design-lead)
 pdo_require_full_team() {
   [[ "${TEAM_KIND:-full}" == full ]] && return 0
+  if [[ "$TEAM_KIND" == epic ]]; then
+    echo "${PDO_SCRIPT:-$(basename "$0")}: $PROJECT is an epic lead (TEAM_KIND=epic): no queue, orchestrator, QC or command agents; its lead (${MANAGER:-MANAGER unset}) asks each repo's Repo Manager for repo work (pdo start-manager --project $PROJECT)" >&2
+    exit 3
+  fi
   if [[ "$TEAM_KIND" == category ]]; then
     echo "${PDO_SCRIPT:-$(basename "$0")}: $PROJECT is a category lead (TEAM_KIND=category): no queue, orchestrator, QC or command agents; start its lead with pdo start-design-lead --project $PROJECT" >&2
     exit 3
@@ -513,7 +524,7 @@ pdo_config_json() {
     --arg dl_notes "$DESIGN_LEAD_NOTES" --arg dl_hours "$DESIGN_LEAD_ESCALATE_HOURS" --arg dl_live "$DESIGN_LEAD_LIVE_ANSWER" \
     --arg team_kind "$TEAM_KIND" --arg special_skill "$SPECIAL_TEAM_SKILL" --arg status_file "$STATUS_FILE" \
     --arg needs_human "$LABEL_NEEDS_HUMAN" --arg refresh_wait "$TEAM_REFRESH_WAIT_MIN" --arg mgr_skill "$REPO_MANAGER_SKILL" \
-    --arg team_parent "$TEAM_PARENT" \
+    --arg team_parent "$TEAM_PARENT" --arg epic_issue "$EPIC_ISSUE" --arg epic_label "$EPIC_LABEL" --arg epic_repos "$EPIC_REPOS" \
     --arg orch "$ORCHESTRATE_SKILL" --arg qc_skill "$QC_SKILL" --arg intake "$INTAKE_SKILL" --arg prefix "$PDO_SKILL_PREFIX" \
     --arg max_active "${MAX_ACTIVE:-}" --arg max_per_repo "${MAX_ACTIVE_PER_REPO:-}" --argjson max_by_repo "$max_by_repo" \
     --arg mem_floor "${SPAWN_MEM_FLOOR_MB:-3072}" --arg mem_hold "${SPAWN_MEM_RESERVE_MIN:-10}" --arg q_grace "${QUESTION_GRACE_MIN:-60}" --arg weekly "${WEEKLY_CEILING:-}" --arg five "${FIVE_HOUR_CEILING:-}" \
@@ -545,6 +556,9 @@ pdo_config_json() {
            model: $dl_model, skill: $dl_skill, worktree: $dl_wt, branch: $dl_branch, intent: $dl_intent, log: $dl_log,
            notes: $dl_notes, escalate_hours: ($dl_hours | tonumber? // 2), live_answer: ($dl_live == "1")} end),
       team_kind: $team_kind, team_parent: (if $team_parent == "" then null else $team_parent end),
+      epic: (if $team_kind != "epic" then null else
+        {issue: (if $epic_issue == "" then null else $epic_issue end), label: (if $epic_label == "" then null else $epic_label end),
+         repos: ($epic_repos | split(" ") | map(select(length > 0)))} end),
       special_team_skill: $special_skill, status_file: $status_file,
       label_needs_human: $needs_human, team_refresh_wait_min: ($refresh_wait | tonumber? // 30), repo_manager_skill: $mgr_skill,
       system_manager_workspace: $sm, control_dir: $control, agent_layout: $layout, team_home: $team_home,

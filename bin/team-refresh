@@ -158,8 +158,8 @@ def run_team(project, a):
     if not cfg:
         print(f"team-refresh: {err}", file=sys.stderr)
         return 2
-    if cfg.get("team_kind") != "special":
-        print(f"team-refresh: {project} is not a special team (TEAM_KIND=special)", file=sys.stderr)
+    if cfg.get("team_kind") not in ("special", "epic"):
+        print(f"team-refresh: {project} is not a special team (TEAM_KIND=special or epic)", file=sys.stderr)
         return 2
     os.makedirs(cfg["state_dir"], exist_ok=True)
     lock = open(os.path.join(cfg["state_dir"], f"{project}-team-refresh.lock"), "w")
@@ -252,7 +252,7 @@ def main():
     rc = 0
     for p in pdo_config.projects():
         cfg, _ = pdo_config.try_load(p)
-        if cfg and cfg.get("team_kind") == "special":
+        if cfg and cfg.get("team_kind") in ("special", "epic"):
             b = argparse.Namespace(**vars(a))
             rc = max(rc, run_team(p, b))
     return rc
