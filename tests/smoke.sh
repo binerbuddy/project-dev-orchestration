@@ -126,6 +126,7 @@ case "$*" in
   "api graphql"*"open: pullRequests"*)
     if [[ -n "${SMOKE_PRS:-}" ]]; then cat "$SMOKE_PRS"; else echo '{"data":{"repository":{"open":{"nodes":[]},"done":{"nodes":[]}}}}'; fi ;;
   "api graphql"*) echo '{"data":{"repository":{"pullRequests":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}' ;;
+  "issue list -R zeta/notes --label needs-owner"*) cat "$SMOKE_DIR/zeta-needs.json" ;;  # a special team's needs-human issues
   *) echo "fake gh: unhandled: $*" >&2; exit 1 ;;
 esac
 EOF
@@ -2014,6 +2015,88 @@ sed -i 's/"window":"codex 168h","used_pct":20/"window":"codex 168h","used_pct":8
 sed -i 's/"window":"codex 168h","used_pct":85/"window":"codex 168h","used_pct":20/; s/"window":"codex 5h","used_pct":40/"window":"codex 5h","used_pct":95/' "$X/usage.json"
 eq "ext-worker pick: past 90% of 5h -> skipped, with why" "$("${XP[@]}" "$BIN/ext-worker" pick --role build | jq -r '.candidates[] | select(.tool == "codex") | .why')" "5h 95% >= 90%"
 rm "$T/cfg-a/ext-workers.allow"
+
+# --- special teams (TEAM_KIND=special): one lead, its issues and STATUS.md; no pipeline ---
+SC="$T/special-cfg" SS="$T/special-state" SB="$T/special-bad"
+mkdir -p "$SC/projects" "$SS" "$SB/projects"
+git clone -q "$T/origin.git" "$T/repos/notes"
+printf '# Zeta status\n' >"$T/repos/notes/STATUS.md"
+git -C "$T/repos/notes" add STATUS.md && git -C "$T/repos/notes" commit -qm "status: start"
+cat >"$SC/projects/zeta.env" <<EOF
+ORG="zeta"
+TEAM_KIND=special
+declare -A REPO_ROOT=([notes]="$T/repos/notes")
+MANAGER="Zeta Lead"
+TEAM_HOME="Zeta"
+LABEL_NEEDS_HUMAN="needs-owner"
+EOF
+printf 'ORG=x\nTEAM_KIND=special\ndeclare -A REPO_ROOT=([a]=/tmp [b]=/tmp)\nMANAGER=L\n' >"$SB/projects/two.env"
+printf 'ORG=x\nTEAM_KIND=odd\ndeclare -A REPO_ROOT=([a]=/tmp)\n' >"$SB/projects/odd.env"
+Z=(env PDO_CONFIG_DIRS="$SC" PDO_STATE_DIR="$SS" PDO_INBOX="$SS/inbox")
+eq "special: project-env TEAM_KIND, PRIMARY_REPO from its one repo, CONTROL_DIR = the repo" \
+  "$("${Z[@]}" "$BIN/project-env" --project zeta TEAM_KIND) $("${Z[@]}" "$BIN/project-env" --project zeta PRIMARY_REPO) $("${Z[@]}" "$BIN/project-env" --project zeta CONTROL_DIR)" \
+  "special notes $T/repos/notes"
+eq "special: config JSON carries kind, skill, status file and label" \
+  "$("${Z[@]}" "$BIN/pdo-config" --project zeta --json | jq -c '[.team_kind, .special_team_skill, .status_file, .label_needs_human]')" \
+  '["special","/pdo:project-special-team","STATUS.md","needs-owner"]'
+eq "special: a full project's kind is full" "$("$BIN/pdo-config" --project acme --json | jq -r .team_kind)" full
+out="$(PDO_CONFIG_DIRS="$SB" "$BIN/project-env" --project two TEAM_KIND 2>&1)"; rc=$?
+has "special: two repos are refused" "$rc $out" "exactly one repo"
+out="$(PDO_CONFIG_DIRS="$SB" "$BIN/project-env" --project odd TEAM_KIND 2>&1)"; rc=$?
+has "special: an unknown TEAM_KIND is refused" "$rc $out" "TEAM_KIND must be full or special"
+for cmd in "queue" "watch" "team-up" "start-orchestrator" "start-agent-qc" "start-qc" "start-design-lead" "spawn notes 1"; do
+  out="$("${Z[@]}" "$BIN"/$cmd --project zeta 2>&1)"; rc=$?
+  has "special: $cmd refuses (exit 3)" "$rc $out" "3 "
+  has "special: ... $cmd names the special team" "$out" "special team"
+done
+check "special: a refused spawn is no spawn failure" bash -c '! grep -q "\"notes\"" "$0/spawn-failures.jsonl" 2>/dev/null' "$SS"
+echo '{"result":{"workspaces":[]}}' >"$T/z-ws0.json"
+echo '{"result":{"agents":[{"agent":"claude","pane_id":"wZ:p1","workspace_id":"wZ","agent_status":"idle"}]}}' >"$T/z-agents.json"
+: >"$SMOKE_LOG"; out="$("${Z[@]}" SMOKE_HERDR_WS="$T/z-ws0.json" SMOKE_HERDR_AGENTS="$T/z-agents.json" SMOKE_HERDR_NEW=wZ "$BIN/start-manager" --project zeta 2>&1)"; rc=$?
+eq "special: start-manager opens the lead" "$rc" 0
+check "special: ... in its home, in the repo" grep -q "herdr workspace create --cwd $T/repos/notes --label Zeta" "$SMOKE_LOG"
+check "special: ... running the special-team skill" grep -q "pane run wZ:p1 .*project-special-team\\\\ project=zeta" "$SMOKE_LOG"
+# team-refresh: the lead "Zeta Lead" is a workspace slot (no tab data in the fake)
+echo '{"result":{"workspaces":[{"label":"Zeta Lead","workspace_id":"wZ","agent_status":"idle"}]}}' >"$T/z-ws.json"
+printf '● HANDOFF-READY ab12cd\n\n' >"$T/z-ready.txt"
+printf '● Working on it.\n\n' >"$T/z-busy.txt"
+printf '● Which one?\n  1. this\n  Enter to select\n' >"$T/z-question.txt"
+ZR=(env PDO_CONFIG_DIRS="$SC" PDO_STATE_DIR="$SS" SMOKE_HERDR_WS="$T/z-ws.json" SMOKE_HERDR_AGENTS="$T/z-agents.json"
+    TEAM_REFRESH_POLL_SEC=0.05 TEAM_REFRESH_SETTLE_SEC=0 TEAM_REFRESH_TOKEN=ab12cd)
+out="$("${ZR[@]}" "$BIN/team-refresh" acme 2>&1)"; eq "team-refresh: a full project is refused" "$?" 2
+out="$("${ZR[@]}" SMOKE_HERDR_WS="$T/z-ws0.json" "$BIN/team-refresh" zeta 2>&1)"; rc=$?
+has "team-refresh: no lead running -> skipped" "$rc $out" "0 "
+has "team-refresh: ... says so" "$out" "isn't running"
+: >"$SMOKE_LOG"; out="$("${ZR[@]}" SMOKE_HERDR_SCREEN="$T/z-question.txt" "$BIN/team-refresh" zeta 2>&1)"; rc=$?
+eq "team-refresh: a question on screen -> refused, exit 4" "$rc" 4
+check "team-refresh: ... nothing typed" bash -c '! grep -q "agent prompt" "$0"' "$SMOKE_LOG"
+sed 's/"idle"/"working"/g' "$T/z-ws.json" >"$T/z-ws-busy.json"; sed 's/"idle"/"working"/g' "$T/z-agents.json" >"$T/z-agents-busy.json"
+out="$("${ZR[@]}" SMOKE_HERDR_WS="$T/z-ws-busy.json" SMOKE_HERDR_AGENTS="$T/z-agents-busy.json" "$BIN/team-refresh" zeta --if-idle 2>&1)"; rc=$?
+has "team-refresh --if-idle: a working lead is skipped" "$rc $out" "skip: Zeta Lead is working"
+: >"$SMOKE_LOG"; out="$("${ZR[@]}" SMOKE_HERDR_SCREEN="$T/z-busy.txt" "$BIN/team-refresh" zeta --wait-min 0.002 2>&1)"; rc=$?
+eq "team-refresh: no handoff in time -> exit 1" "$rc" 1
+check "team-refresh: ... the handoff was asked for, with its token" grep -q "agent prompt wZ:p1 Context refresh (ab12cd).*HANDOFF-READY ab12cd" "$SMOKE_LOG"
+check "team-refresh: ... and no /clear" bash -c '! grep -q "agent prompt wZ:p1 /clear" "$0"' "$SMOKE_LOG"
+: >"$SMOKE_LOG"; out="$("${ZR[@]}" SMOKE_HERDR_SCREEN="$T/z-ready.txt" "$BIN/team-refresh" zeta 2>&1)"; rc=$?
+eq "team-refresh: handoff seen -> refreshed" "$rc" 0
+eq "team-refresh: ... handoff, /clear, reload, in that order" \
+  "$(grep -o 'agent prompt wZ:p1 \(Context refresh\|/clear\|/pdo:project-special-team project=zeta refreshed\)' "$SMOKE_LOG" | cut -d' ' -f4- | paste -sd'|')" \
+  "Context refresh|/clear|/pdo:project-special-team project=zeta refreshed"
+check "team-refresh: ... recorded" jq -e '.token == "ab12cd" and .lead == "Zeta Lead"' "$SS/zeta-team-refresh.json"
+out="$("${ZR[@]}" SMOKE_HERDR_SCREEN="$T/z-ready.txt" "$BIN/team-refresh" --all --if-idle --min-hours 20 2>&1)"; rc=$?
+has "team-refresh --all --min-hours: refreshed just now -> skipped" "$rc $out" "0 "
+has "team-refresh --all --min-hours: ... says when" "$out" "skip: refreshed 0.0h ago"
+echo '[{"number":4,"title":"pick a backup target","url":"https://github.com/zeta/notes/issues/4"}]' >"$T/zeta-needs.json"
+out="$("${Z[@]}" SMOKE_HERDR_WS="$T/z-ws.json" SMOKE_HERDR_AGENTS="$T/z-agents.json" PDO_FLEET_MEM_AVAIL_MB=20000 PDO_FLEET_WEEKLY=10 PDO_FLEET_FIVE_HOUR=5 \
+  PDO_FLEET_DISK_FREE_MB=100000 PDO_FLEET_SWAP_TOTAL_MB=0 PDO_FLEET_SWAP_USED_MB=0 "$BIN/fleet" --json 2>/dev/null)"
+eq "fleet: a special team's kind, needs-human count and queue" \
+  "$(jq -c '.projects[0] | [.kind, .special.needs_human.label, .special.needs_human.count, .queue.error]' <<<"$out")" \
+  '["special","needs-owner",1,"special team: no queue"]'
+eq "fleet: ... STATUS.md age from its last commit" "$(jq -c '.projects[0].special.status_file | [.file, .committed, (.age_hours < 1), .uncommitted_changes]' <<<"$out")" '["STATUS.md",true,true,false]'
+eq "fleet: ... no advice for it" "$(jq -c '.advice | keys' <<<"$out")" '[]'
+eq "fleet: ... its needs-human issues wait on you" "$(jq -c '[.waiting_on_you[] | select(.project == "zeta") | "\(.why) \(.item)"]' <<<"$out")" '["needs you (needs-owner) notes#4"]'
+out="$("${Z[@]}" SMOKE_HERDR_WS="$T/z-ws.json" SMOKE_HERDR_AGENTS="$T/z-agents.json" PDO_FLEET_MEM_AVAIL_MB=20000 "$BIN/fleet" 2>/dev/null)"
+has "fleet text: a compact special-team line" "$out" "special team (notes): 1 open needs-owner issue(s); STATUS.md updated"
 
 echo "smoke: $PASS passed, $FAIL failed"
 [[ $FAIL -eq 0 ]]

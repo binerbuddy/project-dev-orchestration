@@ -33,6 +33,7 @@ done
 pdo_resolve_project "$PROJECT"
 # shellcheck source=/dev/null
 HERE="$PDO_ENV_DIR" source "$PDO_ENV_FILE"; pdo_finalize
+pdo_require_full_team
 step() { printf '%-26s ' "$1"; }
 
 herdr status >/dev/null 2>&1 || { echo "team-up: herdr isn't running. Start it (run 'herdr') first."; exit 1; }

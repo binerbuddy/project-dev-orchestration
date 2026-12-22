@@ -53,6 +53,7 @@ done
 pdo_resolve_project "$PROJECT"
 # shellcheck source=/dev/null
 HERE="$PDO_ENV_DIR" source "$PDO_ENV_FILE"; pdo_finalize
+pdo_require_full_team
 ROOT="${REPO_ROOT[$REPO]:-}"
 [[ -n "$ROOT" && -d "$ROOT" ]] || die "no local root configured for repo '$REPO'"
 MODEL="${MODEL:-$DEFAULT_MODEL}"

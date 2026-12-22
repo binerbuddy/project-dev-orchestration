@@ -21,6 +21,7 @@ done
 pdo_resolve_project "$PROJECT"
 # shellcheck source=/dev/null
 HERE="$PDO_ENV_DIR" source "$PDO_ENV_FILE"; pdo_finalize
+pdo_require_full_team
 MODEL="${MODEL:-$DEFAULT_MODEL}"
 NAME="Orchestrator ($PROJECT)"
 # Reuse the workspace after a crash or kill: relaunch only if no Claude is alive in it.

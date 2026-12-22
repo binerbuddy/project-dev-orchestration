@@ -46,6 +46,11 @@ appends it to $PDO_STATE_DIR/coordination-log.jsonl. NAME (--as, else $PDO_COORD
 "CEO") is the manager or CEO that agreed it. gh runs as the GH_USER of a project
 whose ORG owns the repo (never a switch).
 
+Special teams (TEAM_KIND=special: one lead, its issues and a STATUS_FILE) show kind "special", the
+open issues labelled LABEL_NEEDS_HUMAN (also in "waiting on you") and how old STATUS_FILE is (its last
+commit, else its mtime); they have no queue, agents or PR cap and get no advice. Every project has a
+"kind" (full or special).
+
 --project P limits the per-project sections to P (the advice still weighs every project).
 --no-queue skips the per-project bin/queue run (saves GitHub calls; queue depth shows as unknown).
 
@@ -284,6 +289,29 @@ def repo_facts(org, repo, env):
 
 # ---------- per project ----------
 
+def special_facts(cfg, env):
+    """A special team's open LABEL_NEEDS_HUMAN issues and the age of its STATUS_FILE."""
+    repo = cfg.get("primary_repo") or next(iter(cfg["repo_root"]), "")
+    root = cfg["repo_root"].get(repo) or ""
+    label = cfg.get("label_needs_human") or "needs-human"
+    raw = run(["gh", "issue", "list", "-R", f"{cfg['org']}/{repo}", "--label", label, "--state", "open",
+               "--limit", "100", "--json", "number,title,url"], timeout=30, env=env) if env is not None else None
+    try:
+        issues = json.loads(raw)
+        needs = {"label": label, "count": len(issues), "issues": issues}
+    except (TypeError, ValueError):
+        warn(f"{cfg['project']}: could not list the {label} issues of {cfg['org']}/{repo}")
+        needs = {"label": label, "count": None, "issues": []}
+    name = cfg.get("status_file") or "STATUS.md"
+    path = os.path.join(root, name)
+    committed = (run(["git", "-C", root, "log", "-1", "--format=%ct", "--", name], timeout=10) or "").strip()
+    dirty = bool((run(["git", "-C", root, "status", "--porcelain", "--", name], timeout=10) or "").strip())
+    at = int(committed) if committed.isdigit() else (int(os.path.getmtime(path)) if os.path.exists(path) else None)
+    status = {"file": name, "path": path, "exists": os.path.exists(path), "updated_at": at,
+              "age_hours": round((time.time() - at) / 3600, 1) if at else None, "committed": bool(committed),
+              "uncommitted_changes": dirty}
+    return {"repo": repo, "needs_human": needs, "status_file": status}
+
 def read_json(path, default=None):
     try:
         return json.load(open(path, encoding="utf-8"))
@@ -318,7 +346,7 @@ def manager_of(cfg, workspaces, agents_by_ws):
     return m
 
 
-def project_view(cfg, workspaces, agents_by_ws, herdr_ok, gh_facts, run_queue):
+def project_view(cfg, workspaces, agents_by_ws, herdr_ok, gh_facts, run_queue, special=None):
     p = cfg["project"]
     state = cfg["state_dir"]
     # a self-managed repo that another project runs with its own orchestrator is listed there, not here
@@ -474,7 +502,9 @@ def project_view(cfg, workspaces, agents_by_ws, herdr_ok, gh_facts, run_queue):
 
     # queue depth (needs a board and a managed repo)
     queue = {"eligible": None, "auto_spawn": None, "error": None}
-    if not cfg.get("project_number") and not cfg.get("queue_label"):
+    if cfg.get("team_kind") == "special":
+        queue["error"] = "special team: no queue"
+    elif not cfg.get("project_number") and not cfg.get("queue_label"):
         queue["error"] = "no board (PROJECT_NUMBER unset) and no QUEUE_LABEL"
     elif not managed:
         queue["error"] = "every repo is self-managed"
@@ -495,7 +525,8 @@ def project_view(cfg, workspaces, agents_by_ws, herdr_ok, gh_facts, run_queue):
             warn(f"{p}: bin/queue failed ({why}); queue depth unknown")
 
     return {
-        "project": p, "org": cfg["org"], "priority": cfg.get("portfolio_priority") or 3,
+        "project": p, "kind": cfg.get("team_kind") or "full", "special": special,
+        "org": cfg["org"], "priority": cfg.get("portfolio_priority") or 3,
         "profile": prof, "agent_mb": agent_mb, "usage_weight": weight, "max_active": max_active,
         "fleet_advice_mode": cfg.get("fleet_advice") or "ignore",
         "weekly_ceiling": cfg.get("weekly_ceiling") or 90, "five_hour_ceiling": cfg.get("five_hour_ceiling") or 90,
@@ -540,6 +571,7 @@ def advise(views, system):
         q = v["queue"]
         return q.get("auto_spawn") if q.get("auto_spawn") is not None else q.get("eligible")
 
+    views = [v for v in views if v.get("kind") != "special"]  # no queue, nothing to advise
     order = sorted(views, key=lambda v: (v["priority"], -(startable(v) or 0), v["project"]))
     spare = None if avail is None else max(0, avail - MEM_RESERVE_MB)
     for v in order:
@@ -861,6 +893,9 @@ def waiting_list(views, inboxes, loops=()):
             if x["why"] == "finished-should-close" and (x.get("hours") or 0) >= 0.5:  # the watcher's close-out was refused
                 out.append({"rank": 4, "why": "finished, tab still open", "project": p, "item": x["workspace"],
                             "title": f"owner: {x['owner']}" if x.get("owner") else "", "url": None})
+        for x in ((v.get("special") or {}).get("needs_human") or {}).get("issues") or []:
+            out.append({"rank": 1, "why": f"needs you ({v['special']['needs_human']['label']})", "project": p,
+                        "item": f"{v['special']['repo']}#{x['number']}", "title": x["title"], "url": x["url"]})
         for x in v["qc_ready"]:
             if x.get("agent_qc"):
                 continue
@@ -924,6 +959,15 @@ def text_report(r, only):
         print(f"== {v['project']} (P{v['priority']}, {v['profile']}: {v['agent_mb']} MB/agent, weight {v['usage_weight']:g})"
               f"  manager: {mg['name'] or '(none)'}" + (f" [{mg['status']}]" if mg["live"] else ""))
         print(f"  reach: {mg['reach']}")
+        if v.get("kind") == "special":
+            sp = v.get("special") or {}
+            nh, st = sp.get("needs_human") or {}, sp.get("status_file") or {}
+            age = st.get("age_hours")
+            print(f"  special team ({sp.get('repo')}): {nh.get('count', '?') if nh.get('count') is not None else '?'} open "
+                  f"{nh.get('label')} issue(s); {st.get('file')} "
+                  + ("missing" if not st.get("exists") else (f"updated {age:g}h ago" if age is not None else "age unknown"))
+                  + (" (uncommitted changes)" if st.get("uncommitted_changes") else ""))
+            continue
         for sm in v["self_managed"]:
             print(f"  self-managed: {sm['repo']} -> {sm['manager'] or '(REPO_MANAGER unset: ask the human)'}")
         def nm(rows, n=6):
@@ -1049,7 +1093,8 @@ def main():
             if (c["org"], repo) not in facts:
                 facts[(c["org"], repo)] = repo_facts(c["org"], repo, envs.get(c.get("gh_user") or ""))
 
-    views = [project_view(c, workspaces, agents_by_ws, herdr_ok, facts, not a.no_queue) for c in cfgs]
+    special = {c["project"]: special_facts(c, envs.get(c.get("gh_user") or "")) for c in cfgs if c.get("team_kind") == "special"}
+    views = [project_view(c, workspaces, agents_by_ws, herdr_ok, facts, not a.no_queue, special.get(c["project"])) for c in cfgs]
 
     paths = [("state", gstate)] + [(f"{c['project']}:state", c["state_dir"]) for c in cfgs if c["state_dir"] != gstate]
     for c in cfgs:

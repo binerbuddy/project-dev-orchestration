@@ -24,6 +24,7 @@ done
 pdo_resolve_project "$PROJECT"
 # shellcheck source=/dev/null
 HERE="$PDO_ENV_DIR" source "$PDO_ENV_FILE"; pdo_finalize
+pdo_require_full_team
 MODEL="${MODEL:-$DEFAULT_MODEL}"
 NAME="Human Review ($PROJECT)"
 # "QC (<project>)" was its name before 0.15: a live tab under the old name is still this agent

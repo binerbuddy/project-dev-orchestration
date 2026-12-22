@@ -35,6 +35,8 @@ Script names below are written `bin/<name>` (paths in this repo). Run them as `p
   (`team-up`, `floor`), observes every project and the machine they share, gives the human one ranked
   "waiting on you" list, brokers cross-project requests and dependencies, and advises how resources
   are split. It never does project work. See [CEO](#ceo).
+- **Special team lead.** A project with `TEAM_KIND=special` has no pipeline: one lead (`MANAGER`, e.g.
+  `<Team> Lead`) works its one repo's issues, with `STATUS.md` as its memory. See [Special teams](#special-teams).
 - **Human.** Answers questions directly in a command agent's workspace, does UX and QC review, and merges
   by hand.
 
@@ -524,6 +526,9 @@ token itself isn't stopped. `/project-pr-review` falls back to a PR comment when
 | `AGENT_ENV` | | space-separated `NAME=VALUE` words added to the env of every agent the engine launches (spawn, resume and the standing agents), e.g. a plugin's kill switch; the human's own sessions don't get them, and agents already running get them only at their next launch |
 | `AGENT_LAYOUT` | `tabs` | `tabs`: one herdr workspace per manager, one tab per agent; `workspaces`: one workspace per agent (pre-0.12) |
 | `REPO_MANAGER_SKILL` | `${PDO_SKILL_PREFIX}project-repo-manager` | the skill `start-manager` runs |
+| `TEAM_KIND` | `full` | `special`: a [special team](#special-teams) (one lead, its issues and `STATUS_FILE` in its one repo); queue, watch, spawn, team-up, the standing-agent starters and fleet advice skip it |
+| `STATUS_FILE` / `LABEL_NEEDS_HUMAN` | `STATUS.md` / `needs-human` | special teams: the lead's memory file at the repo root; the issue label for what waits on the human (`fleet` lists those issues) |
+| `SPECIAL_TEAM_SKILL` / `TEAM_REFRESH_WAIT_MIN` | `${PDO_SKILL_PREFIX}project-special-team` / `30` | special teams: the lead's skill (`start-manager`, `team-refresh`); how long `team-refresh` waits for the handoff before giving up without a /clear |
 | `TEAM_HOME` | | the standing agents' home workspace (default: the project's name, or the primary repo's when every repo is self-managed) |
 | `REPO_MANAGER` | `()` | `declare -A`: self-managed repo → its manager's workspace/session name (`fleet`) |
 | `MANAGER` | `Orchestrator (<p>)` with a board, else empty | the project manager's workspace/session name; empty = the human |
@@ -747,6 +752,33 @@ without the engine.
 
 gh calls for another org run as the `GH_USER` of a project whose `ORG` owns the repo (`gh auth token -u`;
 never a switch).
+
+## Special teams
+
+A standing initiative that isn't a software product (an inventory, a template library, a consultancy role)
+doesn't need the pipeline. `TEAM_KIND=special` in its project env makes it one lead session plus GitHub as
+its memory:
+
+- **Env.** `TEAM_KIND=special`, `REPO_ROOT` with exactly one repo, `MANAGER="<Team> Lead"`, `ORG` and
+  `GH_USER`; `TEAM_HOME` names its herdr workspace. `CONTROL_DIR` defaults to the repo root, so the lead
+  works in the repo.
+- **Skipped.** `queue`, `watch`, `spawn`, `team-up`, `start-orchestrator`, `start-qc`, `start-agent-qc` and
+  `start-design-lead` refuse it (exit 3, naming the lead), and `fleet` gives it no advice.
+- **Lead.** `pdo start-manager --project <team>` opens `MANAGER` in tab 1 of its home, in the repo, running
+  `SPECIAL_TEAM_SKILL` (`project-special-team`): reload from `STATUS_FILE` and the open issues; one issue
+  per real piece of work; update and commit `STATUS_FILE` after every milestone or decision; label
+  `LABEL_NEEDS_HUMAN` instead of waiting silently; answer other agents' consults and log each as a dated
+  decision.
+- **Refresh.** `pdo team-refresh <team> [--if-idle] [--min-hours H]` prompts the lead for its handoff
+  (update, commit and push `STATUS_FILE`, reply `HANDOFF-READY <token>`), waits for that reply in its
+  transcript or on screen (`TEAM_REFRESH_WAIT_MIN`), sends `/clear`, and reloads it with the skill. No reply,
+  a question on screen, or a person's unsent draft: no `/clear`, nothing lost. `--install-timer` adds a
+  systemd user timer that runs `--all --if-idle --min-hours 20` hourly, so each lead is refreshed about once
+  a day at its first idle moment; `--remove-timer` takes it out.
+- **Fleet.** Every project has `kind` (`full` or `special`). A special team's `special` holds its repo, its
+  open `LABEL_NEEDS_HUMAN` issues (count and list; also in "waiting on you") and `status_file` (`updated_at`,
+  `age_hours` from its last commit, else its mtime, and `uncommitted_changes`).
+- **Workers.** The lead's own subagents; `ext-worker` only where its allowlist names the repo.
 
 ## Overlays
 

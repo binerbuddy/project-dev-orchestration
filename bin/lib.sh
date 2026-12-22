@@ -150,6 +150,19 @@ pdo_finalize() {
     [[ -n "${!k:-}" ]] && printf -v "$k" '%s' "$(_pdo_abs "${!k}")"
   done
   BRIEF_TEMPLATE="${BRIEF_TEMPLATE:-$(pdo_find_prompt dispatch-brief.md)}"
+  # TEAM_KIND: full (queue, orchestrator, QC, command agents) or special (one lead, its issues and a
+  # STATUS_FILE in its one repo; queue, watch, spawn, team-up and fleet advice skip it)
+  TEAM_KIND="${TEAM_KIND:-full}"
+  case "$TEAM_KIND" in
+    full) ;;
+    special)
+      declare -p REPO_ROOT >/dev/null 2>&1 && [[ ${#REPO_ROOT[@]} -eq 1 ]] \
+        || pdo_die "project '$PROJECT' is a special team (TEAM_KIND=special): REPO_ROOT must name exactly one repo"
+      [[ -n "${PRIMARY_REPO:-}" ]] || PRIMARY_REPO="${!REPO_ROOT[*]}"
+      # its lead works in the repo, not the config dir
+      [[ -n "${CONTROL_DIR:-}" ]] || CONTROL_DIR="${REPO_ROOT[$PRIMARY_REPO]:-}" ;;
+    *) pdo_die "project '$PROJECT': TEAM_KIND must be full or special (got '$TEAM_KIND')" ;;
+  esac
   CONTROL_DIR="${CONTROL_DIR:-$PDO_ENV_DIR}"   # where the standing agents (orchestrator, QC, intake) run
   AGENT_CLI="${AGENT_CLI:-claude}"
   DEFAULT_MODEL="${DEFAULT_MODEL:-opus}"
@@ -208,6 +221,12 @@ pdo_finalize() {
   DESIGN_LEAD_NOTES="${DESIGN_LEAD_NOTES:-}"                   # optional: its start brief (a markdown file)
   DESIGN_LEAD_ESCALATE_HOURS="${DESIGN_LEAD_ESCALATE_HOURS:-2}" # held unanswered this long: the human's
   DESIGN_LEAD_LIVE_ANSWER="${DESIGN_LEAD_LIVE_ANSWER:-0}"       # 1 = it may also answer a question menu on screen (`answer --design-lead`)
+  # special teams (TEAM_KIND=special): the lead's skill, its memory file, the label for what waits on
+  # the human, and how long `team-refresh` waits for the lead's handoff before giving up (no /clear)
+  SPECIAL_TEAM_SKILL="${SPECIAL_TEAM_SKILL:-${PDO_SKILL_PREFIX}project-special-team}"
+  STATUS_FILE="${STATUS_FILE:-STATUS.md}"
+  LABEL_NEEDS_HUMAN="${LABEL_NEEDS_HUMAN:-needs-human}"
+  TEAM_REFRESH_WAIT_MIN="${TEAM_REFRESH_WAIT_MIN:-30}"
   # board Status and label vocabulary (today's names are the defaults)
   CWT_STATUS="${CWT_STATUS:-Claude Work This}"
   QUEUE_LABEL="${QUEUE_LABEL-queue:work}"   # board-less projects (no PROJECT_NUMBER): the issue label that is the queue
@@ -253,6 +272,14 @@ pdo_finalize() {
   SPAWN_MEM_FLOOR_MB="${SPAWN_MEM_FLOOR_MB:-3072}"
   SPAWN_MEM_RESERVE_MIN="${SPAWN_MEM_RESERVE_MIN:-10}"   # how long a spawn's MB stays reserved while it grows
   export ORG PRIMARY_REPO
+}
+
+# pdo_require_full_team: refuse to run for a special team (TEAM_KIND=special), which has no queue,
+# orchestrator, QC or command agents: its lead works from its issues (pdo start-manager)
+pdo_require_full_team() {
+  [[ "${TEAM_KIND:-full}" != special ]] && return 0
+  echo "${PDO_SCRIPT:-$(basename "$0")}: $PROJECT is a special team (TEAM_KIND=special): no queue, orchestrator, QC or command agents; its lead (${MANAGER:-MANAGER unset}) works from its issues (pdo start-manager --project $PROJECT)" >&2
+  exit 3
 }
 
 # pdo_home_of <repo>: the herdr workspace (its manager's "home") that holds a command agent for
@@ -468,6 +495,8 @@ pdo_config_json() {
     --arg dl_model "$DESIGN_LEAD_MODEL" --arg dl_skill "$DESIGN_LEAD_SKILL" --arg dl_wt "$DESIGN_LEAD_WORKTREE" \
     --arg dl_branch "$DESIGN_LEAD_BRANCH" --arg dl_intent "$DESIGN_LEAD_INTENT" --arg dl_log "$DESIGN_LEAD_LOG" \
     --arg dl_notes "$DESIGN_LEAD_NOTES" --arg dl_hours "$DESIGN_LEAD_ESCALATE_HOURS" --arg dl_live "$DESIGN_LEAD_LIVE_ANSWER" \
+    --arg team_kind "$TEAM_KIND" --arg special_skill "$SPECIAL_TEAM_SKILL" --arg status_file "$STATUS_FILE" \
+    --arg needs_human "$LABEL_NEEDS_HUMAN" --arg refresh_wait "$TEAM_REFRESH_WAIT_MIN" --arg mgr_skill "$REPO_MANAGER_SKILL" \
     --arg orch "$ORCHESTRATE_SKILL" --arg qc_skill "$QC_SKILL" --arg intake "$INTAKE_SKILL" --arg prefix "$PDO_SKILL_PREFIX" \
     --arg max_active "${MAX_ACTIVE:-}" --arg max_per_repo "${MAX_ACTIVE_PER_REPO:-}" --argjson max_by_repo "$max_by_repo" \
     --arg mem_floor "${SPAWN_MEM_FLOOR_MB:-3072}" --arg mem_hold "${SPAWN_MEM_RESERVE_MIN:-10}" --arg q_grace "${QUESTION_GRACE_MIN:-60}" --arg weekly "${WEEKLY_CEILING:-}" --arg five "${FIVE_HOUR_CEILING:-}" \
@@ -498,6 +527,8 @@ pdo_config_json() {
            home_repo: (if $dl_home != "" then $dl_home elif ($scope | index($primary)) != null then $primary else $scope[0] end),
            model: $dl_model, skill: $dl_skill, worktree: $dl_wt, branch: $dl_branch, intent: $dl_intent, log: $dl_log,
            notes: $dl_notes, escalate_hours: ($dl_hours | tonumber? // 2), live_answer: ($dl_live == "1")} end),
+      team_kind: $team_kind, special_team_skill: $special_skill, status_file: $status_file,
+      label_needs_human: $needs_human, team_refresh_wait_min: ($refresh_wait | tonumber? // 30), repo_manager_skill: $mgr_skill,
       system_manager_workspace: $sm, control_dir: $control, agent_layout: $layout, team_home: $team_home,
       cwt_status: $cwt, queue_label: $queue_label, p_labels: ($plabels | split(" ") | map(select(length > 0))),
       label_qc_ready: $qc_ready, label_qc_done: $qc_done, label_merge_ready: $merge_ready,

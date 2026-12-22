@@ -25,6 +25,7 @@ done
 pdo_resolve_project "$PROJECT"
 # shellcheck source=/dev/null
 HERE="$PDO_ENV_DIR" source "$PDO_ENV_FILE"; pdo_finalize
+pdo_require_full_team
 [[ -n "$AGENT_QC_PORTS" ]] || { echo "agent QC is off (no AGENT_QC_PORTS)"; exit 0; }
 MODEL="${MODEL:-$DEFAULT_MODEL}"
 NAME="QC Agent ($PROJECT)" AGENT="qc-agent-$PROJECT"

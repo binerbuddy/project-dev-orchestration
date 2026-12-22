@@ -1,0 +1,262 @@
+#!/usr/bin/env python3
+"""team-refresh — give a special team's lead (TEAM_KIND=special) a fresh context without losing its work.
+
+Usage: team-refresh <team> [--if-idle] [--min-hours H] [--wait-min M]
+       team-refresh --all [--if-idle] [--min-hours H] [--wait-min M]
+       team-refresh --install-timer | --remove-timer | --timer-status
+
+Steps, for the team's lead (its MANAGER, e.g. "<Team> Lead"):
+  1. It prompts the lead to write its handoff: update STATUS_FILE (default STATUS.md), commit and push
+     it, then reply with one line, "HANDOFF-READY <token>" (a fresh token each run).
+  2. It waits up to --wait-min minutes (TEAM_REFRESH_WAIT_MIN, default 30) for that reply in the lead's
+     transcript (or on its screen), then sends /clear.
+  3. It prompts the lead to reload: SPECIAL_TEAM_SKILL (project-special-team) re-reads STATUS_FILE and
+     the open issues, and carries on.
+If the reply never comes, or the lead asks a question meanwhile, it stops before /clear: nothing is
+lost. It never types into a pending question or a person's unsent draft. --if-idle skips a lead that is
+working (else the prompt queues behind its current turn); --min-hours skips a team refreshed less than
+H hours ago. A lead that isn't running is skipped. --all runs every special team, one after another.
+
+--install-timer installs a systemd user timer (pdo-team-refresh.timer) that runs
+`team-refresh --all --if-idle --min-hours 20` every hour: each lead is refreshed about once a day, at
+its first idle moment. --remove-timer disables and deletes it.
+
+Exit: 0 refreshed or skipped, 2 usage or not a special team, 3 another refresh of the team is running,
+4 refused (question or draft pending), 1 failed (no handoff in time, or herdr refused the prompt).
+State: $PDO_STATE_DIR/<team>-team-refresh.json (the last refresh), $PDO_STATE_DIR/team-refresh.log.
+"""
+import argparse
+import fcntl
+import json
+import os
+import secrets
+import shutil
+import subprocess
+import sys
+import time
+
+sys.dont_write_bytecode = True  # keep the engine checkout free of __pycache__
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import pdo_config  # noqa: E402
+import pdo_herdr  # noqa: E402
+
+UNIT = "pdo-team-refresh"
+POLL_SEC = float(os.environ.get("TEAM_REFRESH_POLL_SEC", "5"))
+CLEAR_SETTLE_SEC = float(os.environ.get("TEAM_REFRESH_SETTLE_SEC", "3"))
+
+
+def log(cfg, msg):
+    line = f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} [{cfg['project']}] {msg}"
+    print(line)
+    try:
+        with open(os.path.join(cfg["state_dir"], "team-refresh.log"), "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+    except OSError:
+        pass
+
+
+def record_path(cfg):
+    return os.path.join(cfg["state_dir"], f"{cfg['project']}-team-refresh.json")
+
+
+def last_refresh(cfg):
+    try:
+        return json.load(open(record_path(cfg), encoding="utf-8")).get("at")
+    except (OSError, ValueError):
+        return None
+
+
+def handoff_seen(slot, token):
+    """True when the lead has replied "HANDOFF-READY <token>": an assistant message in its transcript,
+    else (no transcript) the token in its latest reply on screen. Our own prompt holds the token too,
+    but as a user message (transcript) or a ❯ line (screen), so it never counts."""
+    want = f"HANDOFF-READY {token}"
+    path = pdo_herdr.transcript_of(slot)
+    if path:
+        try:
+            with open(path, "rb") as f:
+                f.seek(max(0, os.path.getsize(path) - 512 * 1024))
+                for raw in f.read().decode("utf-8", "replace").splitlines():
+                    if want not in raw:
+                        continue
+                    try:
+                        if json.loads(raw).get("type") == "assistant":
+                            return True
+                    except ValueError:
+                        continue
+        except OSError:
+            pass
+    return want in pdo_herdr.last_reply(pdo_herdr.screen_tail(slot.get("pane_id"), 80))
+
+
+def prompt(slot, text):
+    return pdo_herdr.call("agent", "prompt", slot["pane_id"], text) is not None
+
+
+def refresh(cfg, a):
+    name = cfg.get("manager") or ""
+    if not name:
+        log(cfg, "skip: no MANAGER (the lead's name) in the project env")
+        return 0
+    slot = pdo_herdr.find(name)
+    if not slot or (slot.get("agent") or {}).get("agent") != "claude" or not slot.get("pane_id"):
+        log(cfg, f"skip: {name} isn't running")
+        return 0
+    if pdo_herdr.question_pending(slot):
+        log(cfg, f"{'skip' if a.if_idle else 'refused'}: {name} has a question or an unsent draft on screen")
+        return 0 if a.if_idle else 4
+    if a.if_idle and slot.get("status") not in ("idle", "done"):
+        log(cfg, f"skip: {name} is {slot.get('status')}")
+        return 0
+    if a.min_hours is not None:
+        at = last_refresh(cfg)
+        if at and time.time() - at < a.min_hours * 3600:
+            log(cfg, f"skip: refreshed {(time.time() - at) / 3600:.1f}h ago (--min-hours {a.min_hours:g})")
+            return 0
+    status_file = cfg.get("status_file") or "STATUS.md"
+    token = os.environ.get("TEAM_REFRESH_TOKEN") or secrets.token_hex(3)  # fixed only in tests
+    if not prompt(slot, f"Context refresh ({token}): write your handoff now. Update {status_file} (current focus, "
+                        f"open threads, dated decisions, next steps, and who is waiting on whom), commit it and push, "
+                        f"then reply with exactly one line: HANDOFF-READY {token}. A /clear follows, and you will "
+                        f"reload from {status_file} and the open issues. If you can't hand off now, say why instead."):
+        log(cfg, f"failed: herdr refused the handoff prompt to {name}")
+        return 1
+    log(cfg, f"handoff asked of {name} (token {token}); waiting up to {a.wait_min:g} min")
+    deadline = time.time() + a.wait_min * 60
+    while True:
+        time.sleep(POLL_SEC)
+        slot = pdo_herdr.find(name) or {}
+        if (slot.get("agent") or {}).get("agent") != "claude":
+            log(cfg, f"stopped: {name} went away during the handoff; no /clear")
+            return 1
+        if slot.get("status") in ("idle", "done") and handoff_seen(slot, token):
+            break
+        if pdo_herdr.question_pending(slot):
+            log(cfg, f"stopped: {name} asked a question during the handoff; no /clear (answer it, then re-run)")
+            return 1
+        if time.time() > deadline:
+            log(cfg, f"stopped: no HANDOFF-READY {token} from {name} within {a.wait_min:g} min; no /clear")
+            return 1
+    if not prompt(slot, "/clear"):
+        log(cfg, f"failed: herdr refused /clear for {name} (the handoff is written; re-run to clear)")
+        return 1
+    time.sleep(CLEAR_SETTLE_SEC)
+    skill = cfg.get("special_team_skill") or "project-special-team"
+    if not prompt(slot, f"{skill} project={cfg['project']} refreshed"):
+        log(cfg, f"failed: herdr refused the reload prompt; {name} is cleared: type `{skill} project={cfg['project']}` in its tab")
+        return 1
+    tmp = record_path(cfg) + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"at": int(time.time()), "token": token, "lead": name}, f)
+    os.replace(tmp, record_path(cfg))
+    log(cfg, f"refreshed {name}: handoff, /clear, reloaded with {skill}")
+    return 0
+
+
+def run_team(project, a):
+    cfg, err = pdo_config.try_load(project)
+    if not cfg:
+        print(f"team-refresh: {err}", file=sys.stderr)
+        return 2
+    if cfg.get("team_kind") != "special":
+        print(f"team-refresh: {project} is not a special team (TEAM_KIND=special)", file=sys.stderr)
+        return 2
+    os.makedirs(cfg["state_dir"], exist_ok=True)
+    lock = open(os.path.join(cfg["state_dir"], f"{project}-team-refresh.lock"), "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        log(cfg, "skip: another team-refresh of this team is running")
+        return 3
+    a.wait_min = a.wait_min if a.wait_min is not None else cfg.get("team_refresh_wait_min") or 30
+    try:
+        return refresh(cfg, a)
+    finally:
+        lock.close()
+
+
+# ---------- the systemd user timer ----------
+
+def unit_dir():
+    return os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "systemd", "user")
+
+
+def write(path, text):
+    with open(path + ".tmp", "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(path + ".tmp", path)
+
+
+def systemctl(*args):
+    return subprocess.run(["systemctl", "--user", *args], capture_output=True, text=True)
+
+
+def install_timer():
+    if not shutil.which("systemctl"):
+        sys.exit("team-refresh: no systemctl here; run `team-refresh --all --if-idle --min-hours 20` hourly another way")
+    d = unit_dir()
+    os.makedirs(d, exist_ok=True)
+    exe = os.path.realpath(__file__)
+    env = "".join(f"Environment={k}={os.environ[k]}\n" for k in ("PATH", "PDO_CONFIG_DIRS", "PDO_STATE_DIR")
+                  if os.environ.get(k))
+    write(os.path.join(d, f"{UNIT}.service"),
+          "[Unit]\nDescription=pdo: refresh idle special-team leads (handoff, /clear, reload)\n\n"
+          f"[Service]\nType=oneshot\n{env}ExecStart={exe} --all --if-idle --min-hours 20\n")
+    write(os.path.join(d, f"{UNIT}.timer"),
+          "[Unit]\nDescription=pdo: hourly check for special-team leads due a refresh\n\n"
+          "[Timer]\nOnCalendar=hourly\nRandomizedDelaySec=120\n\n[Install]\nWantedBy=timers.target\n")
+    systemctl("daemon-reload")
+    r = systemctl("enable", "--now", f"{UNIT}.timer")
+    if r.returncode != 0:
+        sys.exit(f"team-refresh: systemctl enable failed: {r.stderr.strip()}")
+    print(f"installed {d}/{UNIT}.timer (hourly; each lead refreshed at most every 20 h, only when idle)")
+    print(f"remove it with: pdo team-refresh --remove-timer")
+
+
+def remove_timer():
+    d = unit_dir()
+    systemctl("disable", "--now", f"{UNIT}.timer")
+    for ext in ("timer", "service"):
+        try:
+            os.remove(os.path.join(d, f"{UNIT}.{ext}"))
+        except FileNotFoundError:
+            pass
+    systemctl("daemon-reload")
+    print(f"removed {UNIT}.timer")
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="team-refresh")
+    ap.add_argument("team", nargs="?")
+    ap.add_argument("--all", action="store_true")
+    ap.add_argument("--if-idle", action="store_true")
+    ap.add_argument("--min-hours", type=float)
+    ap.add_argument("--wait-min", type=float)
+    ap.add_argument("--install-timer", action="store_true")
+    ap.add_argument("--remove-timer", action="store_true")
+    ap.add_argument("--timer-status", action="store_true")
+    a = ap.parse_args()
+    if a.install_timer:
+        return install_timer()
+    if a.remove_timer:
+        return remove_timer()
+    if a.timer_status:
+        r = systemctl("list-timers", f"{UNIT}.timer", "--all", "--no-pager")
+        print(r.stdout.strip() or r.stderr.strip())
+        return 0
+    if bool(a.team) == a.all:
+        print("usage: team-refresh <team> | --all  [--if-idle] [--min-hours H] [--wait-min M]", file=sys.stderr)
+        return 2
+    if a.team:
+        return run_team(a.team, a)
+    rc = 0
+    for p in pdo_config.projects():
+        cfg, _ = pdo_config.try_load(p)
+        if cfg and cfg.get("team_kind") == "special":
+            b = argparse.Namespace(**vars(a))
+            rc = max(rc, run_team(p, b))
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main() or 0)

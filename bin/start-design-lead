@@ -28,6 +28,7 @@ done
 pdo_resolve_project "$PROJECT"
 # shellcheck source=/dev/null
 HERE="$PDO_ENV_DIR" source "$PDO_ENV_FILE"; pdo_finalize
+pdo_require_full_team
 DL="$(pdo_config_json | jq -c .design_lead)"
 [[ "$DL" != null ]] || die "project $PROJECT has no Design Lead (set DESIGN_LEAD=1)"
 REPO="$(jq -r .home_repo <<<"$DL")" NAME="$(jq -r .name <<<"$DL")"
