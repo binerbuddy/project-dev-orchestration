@@ -1920,5 +1920,100 @@ eq "ghid --uninstall: only the include line is gone" "$(cmp -s "$GIT_CONFIG_GLOB
 eq "ghid --status after uninstall" "$("$BIN/install" --gh-identities --status)" "shim not installed; map: acme-corp->alice-work, alice->alice, lone->ghost; default alice"
 export PATH="$OLDPATH"
 
+
+# --- ext-worker: Codex and agy workers behind an allowlist, a secret scan and a scrubbed env ---
+X="$T/ext"; mkdir -p "$X/bin" "$X/state"
+cat >"$X/bin/codex" <<'EOF'
+#!/usr/bin/env bash
+# the worker env is scrubbed, so the test switches the login type with a file, not a variable
+f="$(dirname "$0")/../codex-login"; [[ "$1 $2" == "login status" ]] && { if [[ -f "$f" ]]; then cat "$f"; else echo "Logged in using ChatGPT"; fi; exit 0; }
+exit 0
+EOF
+cat >"$X/bin/agy" <<'EOF'
+#!/usr/bin/env bash
+[[ "$1" == usage ]] && { echo '{}'; exit 0; }
+exit 0
+EOF
+cat >"$X/bin/usage-limits" <<'EOF'
+#!/usr/bin/env bash
+cat "$SMOKE_USAGE"
+EOF
+chmod +x "$X/bin/"*
+git init -q -b main "$X/good"; git -C "$X/good" remote add origin https://github.com/someone/good.git
+echo hi >"$X/good/README.md"; git -C "$X/good" add .; git -C "$X/good" -c user.email=t@t -c user.name=t commit -qm init
+git init -q -b main "$X/corp"; git -C "$X/corp" remote add origin https://github.com/BigCorp/secret.git
+echo hi >"$X/corp/README.md"; git -C "$X/corp" add .; git -C "$X/corp" -c user.email=t@t -c user.name=t commit -qm init
+git init -q -b main "$X/leaky"; git -C "$X/leaky" remote add origin https://github.com/someone/leaky.git
+echo 'KEY=x' >"$X/leaky/prod.env"; echo hi >"$X/leaky/README.md"; git -C "$X/leaky" add .; git -C "$X/leaky" -c user.email=t@t -c user.name=t commit -qm init
+echo 'Fix the README typo.' >"$X/brief.md"
+XW=(env PDO_STATE_DIR="$X/state" PATH="$X/bin:$PATH" EXT_READY_WAIT=2 SMOKE_HERDR_NEW=wX)
+out="$("${XW[@]}" "$BIN/ext-worker" launch codex --repo "$X/good" --brief "$X/brief.md" --name "readme fix" 2>&1)"; rc=$?
+eq "ext-worker: no allowlist -> refused (off by default)" "$rc" 3
+has "ext-worker: ... and says it is off" "$out" "external workers are off"
+cat >"$T/cfg-a/ext-workers.allow" <<EOF
+# test allowlist
+allow $X/good codex,agy
+allow $X/corp codex
+allow $X/leaky codex
+deny-origin github\.com/bigcorp/
+EOF
+out="$("${XW[@]}" "$BIN/ext-worker" launch codex --repo "$X" --brief "$X/brief.md" --name "parent" 2>&1)"; rc=$?
+eq "ext-worker: a parent folder isn't a repo on the allowlist -> refused" "$rc" 3
+out="$("${XW[@]}" "$BIN/ext-worker" launch codex --repo "$X/corp" --brief "$X/brief.md" --name "corp" 2>&1)"; rc=$?
+eq "ext-worker: a denied origin is refused even when allowed" "$rc" 3
+has "ext-worker: ... and says why" "$out" "deny-origin"
+out="$("${XW[@]}" "$BIN/ext-worker" launch agy --repo "$X/good" --brief "$X/brief.md" --name "agy1" 2>&1)"; rc=$?
+eq "ext-worker: agy is refused until a filesystem sandbox exists" "$rc" 3
+has "ext-worker: ... and says why" "$out" "outside its workspace"
+sed -i "s#^allow $X/good codex,agy#allow $X/good agy#" "$T/cfg-a/ext-workers.allow"
+out="$("${XW[@]}" "$BIN/ext-worker" launch codex --repo "$X/good" --brief "$X/brief.md" --name "notallowed" 2>&1)"; rc=$?
+eq "ext-worker: a tool not allowed for that repo is refused" "$rc" 3
+sed -i "s#^allow $X/good agy#allow $X/good codex,agy#" "$T/cfg-a/ext-workers.allow"
+: >"$SMOKE_LOG"; out="$("${XW[@]}" "$BIN/ext-worker" launch codex --repo "$X/leaky" --brief "$X/brief.md" --name "leaky" 2>&1)"; rc=$?
+eq "ext-worker: a secret-looking file in the worktree -> refused" "$rc" 3
+has "ext-worker: ... named, never its contents" "$out" "prod.env"
+check "ext-worker: ... the contents aren't printed" bash -c '! grep -q "KEY=x" <<<"$0"' "$out"
+check "ext-worker: ... the worktree and branch are rolled back" bash -c "test ! -e '$X/leaky-worktrees/ext-codex-leaky' && ! git -C '$X/leaky' show-ref --quiet refs/heads/ext/codex/leaky"
+eq "ext-worker: ... and no tab was opened" "$(grep -c 'pane run\|tab create\|workspace create' "$SMOKE_LOG")" 0
+printf 'Also read %s/corp/README.md\n' "$X" >"$X/brief-out.md"
+out="$("${XW[@]}" "$BIN/ext-worker" launch codex --repo "$X/good" --brief "$X/brief-out.md" --name "outside" 2>&1)"; rc=$?
+eq "ext-worker: a brief pointing outside the repo is refused" "$rc" 3
+printf 'use key AKIAABCDEFGHIJKLMNOP\n' >"$X/brief-key.md"
+out="$("${XW[@]}" "$BIN/ext-worker" launch codex --repo "$X/good" --brief "$X/brief-key.md" --name "key" 2>&1)"; rc=$?
+eq "ext-worker: a brief with a key in it is refused" "$rc" 3
+echo "Logged in using an API key" >"$X/codex-login"
+out="$("${XW[@]}" "$BIN/ext-worker" launch codex --repo "$X/good" --brief "$X/brief.md" --name "apikey" --dry-run 2>&1)"; rc=$?
+rm "$X/codex-login"
+eq "ext-worker: codex not on a ChatGPT subscription -> refused" "$rc" 3
+out="$("${XW[@]}" "$BIN/ext-worker" launch agy --repo "$X/good" --brief "$X/brief.md" --name "rev" --role review 2>&1)"; rc=$?
+eq "ext-worker: agy doesn't take the review role by default" "$rc" 3
+out="$("${XW[@]}" "$BIN/ext-worker" launch codex --repo "$X/good" --brief "$X/brief.md" --name "qc" --role qc 2>&1)"; rc=$?
+eq "ext-worker: qc is phase 2" "$rc" 3
+echo '{"result":{"agents":[{"pane_id":"wX:p1","agent":"codex","agent_status":"idle"}]}}' >"$X/agents.json"
+: >"$SMOKE_LOG"; out="$("${XW[@]}" SMOKE_HERDR_AGENTS="$X/agents.json" OPENAI_API_KEY=sk-should-not-pass GH_TOKEN=ghp_nope \
+  "$BIN/ext-worker" launch codex --repo "$X/good" --brief "$X/brief.md" --name "readme fix" 2>&1)"; rc=$?
+eq "ext-worker: an allowed repo -> started" "$rc" 0
+check "ext-worker: ... in its own worktree on ext/codex/<slug>" bash -c "test -d '$X/good-worktrees/ext-codex-readme-fix' && git -C '$X/good' show-ref --quiet refs/heads/ext/codex/readme-fix"
+check "ext-worker: ... in a visible tab named '<name> (Codex)' in 'External workers'" bash -c "grep -q 'workspace create .*--label External workers' '$SMOKE_LOG' && grep -q 'tab rename wX:t1 readme fix (Codex)' '$SMOKE_LOG'"
+S="$X/state/ext-workers/readme-fix.sh"
+check "ext-worker: ... the tab runs its launcher script" grep -q "herdr pane run wX:p1 bash $S" "$SMOKE_LOG"
+check "ext-worker: ... codex runs under env -i, workspace-write" grep -q "exec env -i .* codex -C .* -s workspace-write -a on-request" "$S"
+check "ext-worker: ... API keys and tokens don't pass" bash -c '! grep -qE "OPENAI_API_KEY|GH_TOKEN|sk-should" "$0"' "$S"
+check "ext-worker: ... git can't push (no credential helper, no ssh, no gh config)" bash -c 'grep -q "GIT_CONFIG_VALUE_0=" "$0" && grep -q "GIT_SSH_COMMAND=/bin/false" "$0" && grep -q "GH_CONFIG_DIR=" "$0"' "$S"
+check "ext-worker: ... the brief goes through a file, with the worker rules" grep -q "never push\|cannot push" "$X/state/ext-workers/readme-fix.prompt"
+eq "ext-worker list: shows it, with its tool" "$("${XW[@]}" "$BIN/ext-worker" list | jq -r '"\(.tool) \(.role) \(.tab)"')" "codex build readme fix (Codex)"
+out="$("${XW[@]}" "$BIN/ext-worker" launch codex --repo "$X/good" --brief "$X/brief.md" --name "readme fix" 2>&1)"; rc=$?
+eq "ext-worker: the same name twice is refused" "$rc" 3
+echo '{"tools":[{"name":"Codex CLI","window":"codex 5h","used_pct":40},{"name":"Codex CLI","window":"codex 168h","used_pct":20},
+ {"name":"Antigravity","window":"Gemini Models 5h","used_pct":10},{"name":"Antigravity","window":"Gemini Models weekly","used_pct":30}]}' >"$X/usage.json"
+XP=(env PATH="$X/bin:$PATH" SMOKE_USAGE="$X/usage.json")
+eq "ext-worker pick: agy is never picked while blocked" "$("${XP[@]}" "$BIN/ext-worker" pick --role build | jq -r '.pick, (.candidates[] | select(.tool == "agy") | .ok)' | paste -sd' ')" "codex false"
+eq "ext-worker pick: only tools the repo allows" "$("${XP[@]}" "$BIN/ext-worker" pick --role build --repo "$X/corp" | jq -c '[.candidates[].tool]')" '["codex"]'
+sed -i 's/"window":"codex 168h","used_pct":20/"window":"codex 168h","used_pct":85/' "$X/usage.json"
+"${XP[@]}" "$BIN/ext-worker" pick --role build >/dev/null; eq "ext-worker pick: past 80% weekly -> nothing to pick, exit 3" "$?" 3
+sed -i 's/"window":"codex 168h","used_pct":85/"window":"codex 168h","used_pct":20/; s/"window":"codex 5h","used_pct":40/"window":"codex 5h","used_pct":95/' "$X/usage.json"
+eq "ext-worker pick: past 90% of 5h -> skipped, with why" "$("${XP[@]}" "$BIN/ext-worker" pick --role build | jq -r '.candidates[] | select(.tool == "codex") | .why')" "5h 95% >= 90%"
+rm "$T/cfg-a/ext-workers.allow"
+
 echo "smoke: $PASS passed, $FAIL failed"
 [[ $FAIL -eq 0 ]]

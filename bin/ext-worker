@@ -1,0 +1,465 @@
+#!/usr/bin/env python3
+"""ext-worker — start a Codex or agy worker in a visible herdr tab, behind an allowlist and a secret guard.
+
+Usage: ext-worker launch <codex|agy> --repo <path> --brief <file> --name <name> [--role build|review|research]
+                         [--ref <ref>] [--home <workspace>] [--dry-run]
+       ext-worker pick --role <role> [--repo <path>]   the tool to use now, from usage-limits --json
+       ext-worker list                                 workers this engine started (JSON lines)
+
+Off by default: nothing launches without an allowlist. `ext-workers.allow` in any config dir
+(pdo-config --dirs) holds lines of
+    allow <absolute repo root> <tool>[,<tool>]   a repo a tool may work in; the target's git top level
+                                                 (or, for a bare-root clone, its git common dir) must
+                                                 equal it exactly, so a parent folder never matches
+    deny-origin <regex>                          refuse a repo whose origin URL matches, even if allowed
+    role <role> <tool>[,<tool>]                  which tools may take a role (defaults: build codex,agy;
+                                                 review codex; research agy)
+Every launch, before anything starts:
+  - build: a fresh worktree and branch ext/<tool>/<slug> from --ref (default origin's HEAD), so gitignored
+    files (.env and such) aren't there; review: a detached worktree at --ref; research: an empty scratch
+    dir, no repo. qc is phase 2 and refused.
+  - the secret scan refuses a worktree with a secret-looking file (names, or key patterns in contents;
+    it prints file names only), and a brief with key patterns, a denied origin, or an existing path
+    outside the target.
+  - the subscription check: `codex login status` must say ChatGPT; `agy usage --json` must answer.
+  - the worker runs under `env -i` with an allowlisted environment (no API keys, tokens or cloud
+    credentials), no gh config, no git credential helper, git prompts off and ssh disabled: it can
+    commit locally but never push. Claude pushes, opens the PR and reviews before anything merges.
+The tab is "<name> (Codex)" or "<name> (agy)" in --home (default "External workers"); metadata goes to
+$PDO_STATE_DIR/ext-workers/<slug>.json, beside its .prompt and .sh (not agents/: the watcher doesn't hibernate or resume these).
+agy is refused for now: its file tools read outside the workspace even with --sandbox (tested
+2026-12-22), so the secret guard can't hold. Codex's sandbox limits writes and network, not reads: the
+allowlist decides where a worker starts and what it's told, not what it could read.
+Exit: 0 started, 2 usage, 3 refused (allowlist, scan, subscription), 1 failed (herdr, git), 4 blocked
+on a prompt in its tab (left open for a human). pick exits 3 when no tool has headroom.
+"""
+import argparse
+import datetime
+import fnmatch
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import pdo_config  # noqa: E402
+import pdo_herdr  # noqa: E402
+
+def _globals(names):
+    """Install-wide settings (config.env, which lib.sh loads; the environment wins), for these names."""
+    script = 'source "$1/lib.sh" || exit 1; shift; for v in "$@"; do printf "%s=%s\\0" "$v" "${!v:-}"; done'
+    try:
+        out = subprocess.run(["bash", "-c", script, "-", os.path.dirname(os.path.realpath(__file__)), *names],
+                             capture_output=True, text=True, timeout=30).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        out = ""
+    got = dict(x.split("=", 1) for x in out.split("\0") if "=" in x)
+    return {n: os.environ.get(n) or got.get(n) or "" for n in names}
+
+
+G = _globals(["USAGE_LIMITS_CMD", "EXT_WEEKLY_MAX_PCT", "EXT_5H_MAX_PCT", "EXT_WORKER_HOME"])
+TOOLS = {"codex": "Codex", "agy": "agy"}
+# agy's file tools read outside its workspace even with --sandbox (tested 2026-12-22 with a dummy file),
+# and a bubblewrap jail hides its login, so nothing yet keeps it away from secrets: it is refused.
+BLOCKED = {"agy": "agy can read files outside its workspace even with --sandbox, so it can't be kept away from "
+                  "secrets yet; refused until a filesystem sandbox that keeps its login is agreed"}
+ROLE_DEFAULTS = {"build": ["codex", "agy"], "review": ["codex"], "research": ["agy"]}
+WEEKLY_MAX = float(G["EXT_WEEKLY_MAX_PCT"] or 80)
+FIVE_H_MAX = float(G["EXT_5H_MAX_PCT"] or 90)
+
+SECRET_NAMES = [".env", ".env.*", "*.env", "*.pem", "*.key", "*.p12", "*.pfx", "id_rsa*", "id_ed25519*", "id_ecdsa*",
+                "*credentials*", "secrets.*", ".netrc", ".npmrc", ".pypirc"]
+SECRET_DIRS = {".aws", ".ssh", ".gnupg"}
+CODE_EXT = {".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".css", ".scss", ".md", ".rs", ".go", ".java", ".cs",
+            ".html", ".svelte", ".vue", ".rb", ".php", ".kt", ".swift", ".c", ".h", ".cpp", ".sh"}
+SECRET_CONTENT = re.compile(
+    r"AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----|gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{40,}"
+    r"|sk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35}|xox[abprs]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{20}")
+ENV_KEEP = ("HOME", "PATH", "TERM", "COLORTERM", "LANG", "LANGUAGE", "USER", "LOGNAME", "SHELL", "TMPDIR",
+            "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "TZ")
+ENV_KEEP_PREFIX = ("LC_", "HERDR_")
+
+
+def die(msg, code=2):
+    print(f"ext-worker: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def refuse(msg):
+    die(f"refused: {msg}", 3)
+
+
+def run(*cmd, cwd=None, env=None, timeout=60):
+    try:
+        r = subprocess.run(list(cmd), cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 1, "", str(e)
+    return r.returncode, r.stdout, r.stderr
+
+
+def config_dirs():
+    _rc, out, _ = run(os.path.join(pdo_config.BIN, "pdo-config"), "--dirs")
+    return [d for d in out.splitlines() if d.strip()]
+
+
+def load_rules():
+    """(allow {root: set(tools)}, deny-origin regexes, role {role: [tools]}) from every config dir."""
+    allow, deny, roles = {}, [], dict(ROLE_DEFAULTS)
+    for d in config_dirs():
+        f = os.path.join(d, "ext-workers.allow")
+        if not os.path.isfile(f):
+            continue
+        for n, line in enumerate(open(f, encoding="utf-8"), 1):
+            words = line.split("#", 1)[0].split()
+            if not words:
+                continue
+            kind = words[0]
+            if kind == "allow" and len(words) == 3:
+                root = os.path.realpath(os.path.expanduser(words[1]))
+                allow.setdefault(root, set()).update(t for t in words[2].split(",") if t in TOOLS)
+            elif kind == "deny-origin" and len(words) >= 2:
+                try:
+                    deny.append(re.compile(" ".join(words[1:]), re.I))
+                except re.error:
+                    die(f"{f}:{n}: bad deny-origin regex", 2)
+            elif kind == "role" and len(words) == 3:
+                roles[words[1]] = [t for t in words[2].split(",") if t in TOOLS]
+            else:
+                die(f"{f}:{n}: can't read this line (allow <root> <tools> | deny-origin <regex> | role <role> <tools>)")
+    return allow, deny, roles
+
+
+def repo_root(path):
+    """(allowlist identity, git common dir, bare?): the git top level, or a bare-root clone's common dir."""
+    path = os.path.realpath(os.path.expanduser(path))
+    if not os.path.isdir(path):
+        refuse(f"{path} isn't a directory")
+    rc, top, _ = run("git", "-C", path, "rev-parse", "--show-toplevel")
+    rc2, common, _ = run("git", "-C", path, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if rc2 != 0:
+        refuse(f"{path} isn't in a git repo")
+    common = os.path.realpath(common.strip())
+    _rc3, bare, _ = run("git", "-C", common, "rev-parse", "--is-bare-repository")
+    if bare.strip() == "true":
+        return common, common, True
+    if rc != 0:
+        refuse(f"{path} isn't in a git work tree")
+    top = os.path.realpath(top.strip())
+    main = os.path.dirname(common) if os.path.basename(common) == ".git" else top
+    return main, common, False
+
+
+def check_allowed(tool, root, common, allow, deny):
+    if tool not in allow.get(root, set()):
+        refuse(f"{root} isn't on the ext-workers allowlist for {tool} (ext-workers.allow in {', '.join(config_dirs())})")
+    _rc, url, _ = run("git", "-C", common, "remote", "get-url", "origin")
+    url = url.strip()
+    for rx in deny:
+        if url and rx.search(url):
+            refuse(f"{root}: its origin matches deny-origin /{rx.pattern}/")
+
+
+def secret_files(dirpath):
+    """Names (relative) of secret-looking files under dirpath: by name, or by key patterns in contents."""
+    hits = []
+    for base, dirs, files in os.walk(dirpath):
+        rel = os.path.relpath(base, dirpath)
+        dirs[:] = [d for d in dirs if d not in (".git", "node_modules")]
+        for d in dirs:
+            if d in SECRET_DIRS:
+                hits.append(os.path.normpath(os.path.join(rel, d)) + "/")
+        dirs[:] = [d for d in dirs if d not in SECRET_DIRS]
+        for f in files:
+            p = os.path.join(base, f)
+            name = os.path.normpath(os.path.join(rel, f))
+            low = f.lower()
+            if any(fnmatch.fnmatch(low, pat) for pat in SECRET_NAMES) and low not in (".env.example", ".env.sample", ".env.template"):
+                hits.append(name)
+                continue
+            if "token" in low and os.path.splitext(low)[1] not in CODE_EXT:
+                hits.append(name)
+                continue
+            try:
+                if os.path.islink(p) or os.path.getsize(p) > 1_000_000:
+                    continue
+                with open(p, "rb") as fh:
+                    data = fh.read()
+            except OSError:
+                continue
+            if b"\0" in data[:4096]:
+                continue
+            if SECRET_CONTENT.search(data.decode("utf-8", "replace")):
+                hits.append(name)
+    return sorted(hits)
+
+
+def check_brief(text, target, allow, deny):
+    if SECRET_CONTENT.search(text):
+        refuse("the brief contains something that looks like a key or token")
+    for rx in deny:
+        if rx.search(text):
+            refuse(f"the brief mentions a denied origin (/{rx.pattern}/)")
+    okroots = [os.path.realpath(target)] + list(allow)
+    for tok in re.findall(r"(?<![\w.])(~?/[^\s'\"`)\]>,;]+)", text):
+        p = os.path.realpath(os.path.expanduser(tok.rstrip(".:")))
+        if p in ("/", os.path.expanduser("~")) or not os.path.exists(p):
+            continue
+        if not any(p == r or p.startswith(r + os.sep) for r in okroots):
+            refuse(f"the brief points at {tok}, outside the worker's repo or the allowlist")
+
+
+def clean_env():
+    env = {k: v for k, v in os.environ.items() if k in ENV_KEEP or k.startswith(ENV_KEEP_PREFIX)}
+    gh = os.path.join(pdo_config.state_dir(), "ext-workers", "empty-gh")
+    os.makedirs(gh, exist_ok=True)
+    env.update(GH_CONFIG_DIR=gh, GIT_TERMINAL_PROMPT="0", GIT_ASKPASS="/bin/false", SSH_ASKPASS="/bin/false",
+               GIT_SSH_COMMAND="/bin/false", GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="credential.helper",
+               GIT_CONFIG_VALUE_0="", PDO_EXT_WORKER="1")
+    return env
+
+
+def check_subscription(tool, env):
+    if tool == "codex":
+        _rc, out, err = run("codex", "login", "status", env=env, timeout=30)
+        if "ChatGPT" not in out + err:
+            refuse("codex isn't signed in with a ChatGPT subscription (`codex login status`)")
+    else:
+        rc, _out, _ = run("agy", "usage", "--json", env=env, timeout=60)
+        if rc != 0:
+            refuse("agy didn't answer `agy usage --json` (signed in?)")
+
+
+def slugify(s):
+    return re.sub(r"-+", "-", re.sub(r"[^a-z0-9]", "-", s.lower())).strip("-")[:48] or "worker"
+
+
+def worker_script(tool, role, wt, prompt_file, env):
+    """The bash script the tab runs: cd into the worktree, then exec the tool under env -i. The prompt
+    is read from a file, so a long multi-line brief never goes through the pane's shell line."""
+    words = ["env", "-i"] + [f"{k}={v}" for k, v in sorted(env.items())]
+    if tool == "codex":
+        sandbox = "read-only" if role == "review" else "workspace-write"
+        words += ["codex", "-C", wt, "-s", sandbox, "-a", "on-request",
+                  "-c", f'projects."{wt}".trust_level="trusted"']
+    else:
+        words += ["agy", "--sandbox", "--mode", "plan" if role == "review" else "accept-edits", "-i"]
+    return ("#!/usr/bin/env bash\n# written by ext-worker; runs one external worker\n"
+            f"cd {shlex.quote(wt)} || exit 1\n"
+            f"exec {' '.join(shlex.quote(w) for w in words)} \"$(cat {shlex.quote(prompt_file)})\"\n")
+
+
+def wait_ready(pane, tool):
+    for _ in range(int(os.environ.get("EXT_READY_WAIT", "60"))):
+        time.sleep(1)
+        for a in (pdo_herdr.call("agent", "list") or {}).get("agents", []):
+            if a.get("pane_id") == pane and a.get("agent") == tool:
+                st = a.get("agent_status")
+                if st in ("working", "idle", "done"):
+                    return 0
+                if st == "blocked":
+                    return 4
+    return 1
+
+
+def usage():
+    cmd = G["USAGE_LIMITS_CMD"] or "usage-limits"
+    rc, out, _err = run(*shlex.split(cmd), "--json", timeout=120)
+    if rc != 0:
+        return None
+    try:
+        return json.loads(out)
+    except ValueError:
+        return None
+
+
+def headroom(data):
+    """{tool: {"weekly": pct, "5h": pct}} (the highest window of each kind; None when unknown)."""
+    names = {"codex": ("codex",), "agy": ("antigravity", "agy")}
+    res = {t: {"weekly": None, "5h": None} for t in TOOLS}
+    for row in (data or {}).get("tools", []):
+        name, win, pct = (row.get("name") or "").lower(), (row.get("window") or "").lower(), row.get("used_pct")
+        tool = next((t for t, keys in names.items() if any(k in name for k in keys)), None)
+        if not tool or pct is None:
+            continue
+        kind = "5h" if re.search(r"\b5h\b|5-hour", win) else "weekly" if re.search(r"168h|week", win) else None
+        if kind:
+            cur = res[tool][kind]
+            res[tool][kind] = pct if cur is None else max(cur, pct)
+    return res
+
+
+def cmd_pick(a):
+    allow, _deny, roles = load_rules()
+    tools = list(roles.get(a.role, []))
+    if a.repo:
+        root, _common, _bare = repo_root(a.repo)
+        tools = [t for t in tools if t in allow.get(root, set())]
+    data = usage()
+    room = headroom(data)
+    rows = []
+    for t in tools:
+        w, f = room[t]["weekly"], room[t]["5h"]
+        if t in BLOCKED:
+            rows.append({"tool": t, "ok": False, "why": "blocked: " + BLOCKED[t]})
+        elif data is not None and w is not None and w >= WEEKLY_MAX:
+            rows.append({"tool": t, "ok": False, "why": f"weekly {w:g}% >= {WEEKLY_MAX:g}%"})
+        elif data is not None and f is not None and f >= FIVE_H_MAX:
+            rows.append({"tool": t, "ok": False, "why": f"5h {f:g}% >= {FIVE_H_MAX:g}%"})
+        else:
+            why = "usage unknown (usage-limits failed)" if data is None else \
+                f"5h {'?' if f is None else f'{f:g}'}%, weekly {'?' if w is None else f'{w:g}'}%"
+            rows.append({"tool": t, "ok": True, "why": why, "five_h": f})
+    ok = [r for r in rows if r["ok"]]
+    best = min(ok, key=lambda r: 100.0 if r["five_h"] is None else r["five_h"])["tool"] if ok else None
+    print(json.dumps({"role": a.role, "pick": best,
+                      "candidates": [{k: v for k, v in r.items() if k != "five_h"} for r in rows],
+                      "claude": "unknown (not in usage-limits)"}))
+    return 0 if best else 3
+
+
+def cmd_list(_a):
+    d = os.path.join(pdo_config.state_dir(), "ext-workers")
+    for f in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+        if f.endswith(".json"):
+            try:
+                print(json.dumps(json.load(open(os.path.join(d, f), encoding="utf-8"))))
+            except (OSError, ValueError):
+                pass
+    return 0
+
+
+def cmd_launch(a):
+    tool, role = a.tool, a.role
+    if role == "qc":
+        die("--role qc is phase 2 (browser QC needs served ports); not available yet", 3)
+    if tool in BLOCKED:
+        refuse(BLOCKED[tool])
+    allow, deny, roles = load_rules()
+    if not allow:
+        refuse("no ext-workers.allow with any allow line: external workers are off")
+    if tool not in roles.get(role, []):
+        refuse(f"{tool} doesn't take the {role} role (roles: {json.dumps(roles)})")
+    if not os.path.isfile(a.brief):
+        die(f"no brief file: {a.brief}")
+    brief = open(a.brief, encoding="utf-8").read()
+    slug = slugify(a.name)
+    state = os.path.join(pdo_config.state_dir(), "ext-workers")
+    meta_file = os.path.join(state, f"{slug}.json")
+    if os.path.exists(meta_file) and not a.dry_run:
+        die(f"a worker named '{slug}' was already started ({meta_file}); pick another --name", 3)
+    env = clean_env()
+
+    common = branch = root = None
+    if role == "research":
+        wt = os.path.join(state, "scratch", slug)
+        check_brief(brief, wt, {}, deny)
+    else:
+        if not a.repo:
+            die("--repo is required for build and review")
+        root, common, bare = repo_root(a.repo)
+        check_allowed(tool, root, common, allow, deny)
+        check_brief(brief, root, {}, deny)
+        parent = root if bare else root.rstrip("/") + "-worktrees"
+        wt = os.path.join(parent, f"ext-{tool}-{slug}")
+        branch = f"ext/{tool}/{slug}" if role == "build" else None
+        if os.path.exists(wt):
+            die(f"worktree path already exists: {wt}", 3)
+        if branch and run("git", "-C", common, "show-ref", "--verify", "--quiet", f"refs/heads/{branch}")[0] == 0:
+            die(f"branch already exists: {branch}", 3)
+
+    plan = {"tool": tool, "role": role, "name": a.name, "worktree": wt, "branch": branch, "repo_root": root,
+            "home": a.home, "tab": f"{a.name} ({TOOLS[tool]})"}
+    if a.dry_run:
+        check_subscription(tool, env)
+        print(json.dumps({"dry_run": True, **plan}))
+        return 0
+
+    made = False
+    try:
+        if role == "research":
+            os.makedirs(wt, exist_ok=False)
+        else:
+            rc, out, _ = run("git", "-C", common, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
+            ref = a.ref or (out.strip() if rc == 0 else "HEAD")
+            os.makedirs(os.path.dirname(wt), exist_ok=True)
+            add = ["git", "-C", common, "worktree", "add", "-q"] + (["-b", branch, wt, ref] if branch else ["--detach", wt, ref])
+            rc, _, err = run(*add, timeout=120)
+            if rc != 0:
+                die(f"git worktree add failed: {err.strip()}", 1)
+            made = True
+            hits = secret_files(wt)
+            if hits:
+                refuse("secret-looking files in the worktree (names only): " + ", ".join(hits[:20])
+                       + (f" and {len(hits) - 20} more" if len(hits) > 20 else ""))
+        check_subscription(tool, env)
+
+        if role == "review":
+            duty = "Do not change any file; write your findings as your final message."
+        elif role == "build":
+            duty = ("Commit your work locally on the current branch, and write REPORT.md (what you did, what you "
+                    "checked, anything left open). You cannot push or use GitHub: a Claude reviewer takes it from there.")
+        else:
+            duty = "Write your findings to REPORT.md in this directory. Use only public sources; no project data."
+        rules = ("\n\n---\nYou are an external worker started by the engine. Work only in this directory. " + duty
+                 + " Never read or print .env files, keys, tokens or credentials.")
+        place = pdo_herdr.place(a.home, plan["tab"], wt)
+        if not place or not place.get("pane_id"):
+            die(f"could not open a herdr tab in \"{a.home}\"", 1)
+        pane = place["pane_id"]
+        meta = {**plan, "pane_id": pane, "tab_id": place.get("tab_id"), "workspace_id": place.get("workspace_id"),
+                "started_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+        os.makedirs(state, exist_ok=True)
+        with open(meta_file + ".tmp", "w", encoding="utf-8") as fh:
+            json.dump(meta, fh)
+        os.replace(meta_file + ".tmp", meta_file)
+        made = False  # from here the worker is tracked: never roll back a tab that may be running
+        prompt_file, script = os.path.join(state, f"{slug}.prompt"), os.path.join(state, f"{slug}.sh")
+        with open(prompt_file, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(brief + rules)
+        with open(script, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(worker_script(tool, role, wt, prompt_file, env))
+        if pdo_herdr.call("pane", "run", pane, f"bash {shlex.quote(script)}") is None:
+            die(f"herdr couldn't run the worker in \"{plan['tab']}\"", 1)
+        rc = wait_ready(pane, tool)
+        if rc == 4:
+            die(f"the worker is waiting on a prompt in \"{plan['tab']}\"; left open for a human", 4)
+        if rc != 0:
+            die(f"the worker didn't come up in \"{plan['tab']}\" (check the tab)", 1)
+        print(json.dumps(meta))
+        return 0
+    finally:
+        if made:
+            run("git", "-C", common, "worktree", "remove", "--force", wt)
+            if branch:
+                run("git", "-C", common, "branch", "-D", branch)
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(prog="ext-worker", add_help=False)
+    ap.add_argument("-h", "--help", action="store_true")
+    sub = ap.add_subparsers(dest="cmd")
+    la = sub.add_parser("launch")
+    la.add_argument("tool", choices=sorted(TOOLS))
+    la.add_argument("--repo")
+    la.add_argument("--brief", required=True)
+    la.add_argument("--name", required=True)
+    la.add_argument("--role", default="build", choices=["build", "review", "research", "qc"])
+    la.add_argument("--ref")
+    la.add_argument("--home", default=G["EXT_WORKER_HOME"] or "External workers")
+    la.add_argument("--dry-run", action="store_true")
+    pk = sub.add_parser("pick")
+    pk.add_argument("--role", required=True)
+    pk.add_argument("--repo")
+    sub.add_parser("list")
+    a = ap.parse_args(argv)
+    if a.help or not a.cmd:
+        print(__doc__.strip())
+        return 0
+    return {"launch": cmd_launch, "pick": cmd_pick, "list": cmd_list}[a.cmd](a)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

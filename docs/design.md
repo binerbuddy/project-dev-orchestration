@@ -98,6 +98,24 @@ One herdr workspace per manager, one tab per agent (`AGENT_LAYOUT=tabs`, the def
 - Launching goes through `launch_agent` in `bin/lib.sh`, the one seam for other agent CLIs (`AGENT_CLI`;
   only `claude` today). It runs the CLI through `herdr pane run`, accepts the "trust this folder?" dialog
   only when it names the worktree it just created, and returns 2 when the agent is blocked on anything else.
+- **External workers (`bin/ext-worker`).** Codex (and later agy) workers are started on purpose, not from the
+  queue: `ext-worker launch <tool> --repo <path> --brief <file> --name <name> --role build|review|research`.
+  Off unless `ext-workers.allow` in a config dir has `allow <repo root> <tools>` lines (`deny-origin <regex>` and
+  `role <role> <tools>` lines too). The target's git top level, or a bare-root clone's common dir, must equal an
+  allowed root exactly, so a parent folder never qualifies, and a matching `deny-origin` refuses an allowed repo.
+  A build gets a fresh worktree on `ext/<tool>/<slug>` (gitignored files such as `.env` aren't in it), a review a
+  detached worktree, research an empty scratch dir. Before anything starts it refuses a worktree with a
+  secret-looking file (names only are printed), a brief with a key pattern, a denied origin or a path outside the
+  repo, and a tool not on its subscription (`codex login status` must say ChatGPT). The tab, `<name> (Codex)` in
+  "External workers" (`--home`), runs a launcher script under `env -i` with an allowlisted environment, an empty
+  gh config, no git credential helper and ssh off: the worker commits locally and never pushes; Claude pushes,
+  opens the PR and reviews. Metadata is `$PDO_STATE_DIR/ext-workers/<slug>.json` (not `agents/`, so the watcher
+  leaves them alone). `ext-worker pick --role <r> [--repo <path>]` reads `usage-limits --json`
+  (`USAGE_LIMITS_CMD`) and skips a tool at `EXT_WEEKLY_MAX_PCT` (80) of its weekly window or `EXT_5H_MAX_PCT` (90)
+  of its 5-hour one, then takes the most 5-hour headroom. Limits, tested 2026-12-22 with a dummy file: Codex's
+  sandbox limits writes and network but not reads, and agy's file tools read outside the workspace even with
+  `--sandbox`. So the allowlist decides where a worker starts, not what it could read, and agy is refused until
+  a filesystem sandbox that keeps its login is agreed (a bubblewrap jail hid its login).
 - Every launch is prefixed by `identity_wrapper`: `bin/with-gh-user --user $GH_USER` when the project sets
   `GH_USER` (gh's active account is machine-wide and other sessions switch it), plus whatever words the
   project's `IDENTITY_HOOK` prints for that checkout (e.g. a bot identity for one repo).
@@ -553,7 +571,10 @@ token itself isn't stopped. `/project-pr-review` falls back to a PR comment when
 | `SYSTEM_MANAGER_WORKSPACE` | `System Manager` | named in the queue's `orchestrator-system` reason |
 | `CONTROL_DIR` | the env's config dir | cwd of the standing orchestrator, QC and intake agents |
 | `ORCHESTRATE_SKILL` / `QC_SKILL` / `INTAKE_SKILL` | `${PDO_SKILL_PREFIX}project-orchestrate` / `…project-human-review` / `…project-intake` | standing agents' skills |
-| `AGENT_CLI` | `claude` | agent CLI (only `claude` today) |
+| `AGENT_CLI` | `claude` | agent CLI (only `claude` today; Codex workers go through `ext-worker`) |
+| `USAGE_LIMITS_CMD` | `usage-limits` | the command `ext-worker pick` runs with `--json` for tool usage |
+| `EXT_WEEKLY_MAX_PCT`, `EXT_5H_MAX_PCT` | `80`, `90` | `ext-worker pick` skips a tool at or past these |
+| `EXT_WORKER_HOME` | `External workers` | the herdr workspace for `ext-worker` tabs |
 | `MAX_ACTIVE`, `WEEKLY_CEILING`, `FIVE_HOUR_CEILING` | 3, 90, 90 | concurrency and usage limits |
 
 `PDO_SKILL_PREFIX` (environment or `config.env`) defaults to `/pdo:`, the Claude
