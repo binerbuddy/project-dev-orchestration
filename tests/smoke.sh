@@ -2263,6 +2263,10 @@ held security design-lead Sec Lead
 0 Boss fallback
 []"
 
+out="$("${K[@]}" PDO_FLEET_MEM_AVAIL_MB=20000 "$BIN/fleet" --no-queue 2>&1)"; rc=$?
+has "fleet text: a category lead gets a compact line and no advice (no crash)" "$rc $(grep -c Traceback <<<"$out") $out" "0 0 "
+has "fleet text: ... the category lead line" "$out" "category lead (Sec Lead"
+
 # --- resume: the engine's and agents' own comments are no reply; a gone session is a fresh restart ---
 eq "watch: engine and agent comments are never the human's reply; the human's are" "$(python3 - "$BIN/watch" <<'PY'
 import importlib.machinery, importlib.util, sys

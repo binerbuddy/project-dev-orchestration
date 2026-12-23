@@ -1044,6 +1044,12 @@ def text_report(r, only):
                   + ("missing" if not st.get("exists") else (f"updated {age:g}h ago" if age is not None else "age unknown"))
                   + (" (uncommitted changes)" if st.get("uncommitted_changes") else ""))
             continue
+        if v.get("kind") == "category":  # a cross-project lead: no queue, agents or advice
+            ld, nh = v.get("lead") or {}, v.get("needs_human") or {}
+            print(f"  category lead ({ld.get('name') or 'no lead named'}"
+                  + (", live" if ld.get("live") else ", not running") + f"): {nh.get('count') or 0} escalated question(s)"
+                  + (f"; teams: {', '.join(v['children'])}" if v.get("children") else ""))
+            continue
         for sm in v["self_managed"]:
             print(f"  self-managed: {sm['repo']} -> {sm['manager'] or '(REPO_MANAGER unset: ask the human)'}")
         def nm(rows, n=6):
@@ -1088,9 +1094,10 @@ def text_report(r, only):
         print(f"  queue: {qd}; PRs: {v['prs']['awaiting_human']} awaiting human / cap {v['prs']['cap']} per repo"
               f"{' (REACHED)' if v['prs']['reached'] else (' (capped: ' + ', '.join(capped) + ')' if capped else '')}, {v['prs']['open']} open"
               + (f"; floor {v['spawn_floor']}" if v["spawn_floor"] else ""))
-        ad = r["advice"][v["project"]]
-        print(f"  advice: {ad['advice']} (suggested max active {ad['suggested_max_active']}): {ad['reason']}"
-              f"  [FLEET_ADVICE={v['fleet_advice_mode']}]")
+        ad = r["advice"].get(v["project"])
+        if ad:
+            print(f"  advice: {ad['advice']} (suggested max active {ad['suggested_max_active']}): {ad['reason']}"
+                  f"  [FLEET_ADVICE={v['fleet_advice_mode']}]")
     print("== claims (managed-by labels on open issues)")
     if not r["claims"]:
         print("  none")
