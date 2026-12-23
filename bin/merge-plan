@@ -1,0 +1,742 @@
+#!/usr/bin/env python3
+"""merge-plan — what to merge next, in what order, per project; prints the command, never merges.
+
+Usage: merge-plan [--project P]                  the plan as Markdown, with the last GitHub check's state
+       merge-plan --json [--project P] [--refresh]   JSON (every project without --project); --refresh reads GitHub
+       merge-plan set --by "<name>" [--file F] [--dry-run]   check and store a plan (JSON from F or stdin)
+       merge-plan export                         the stored plan in the form `set` takes, to edit and set again
+       merge-plan passed <group#> --by "<name>"  record that the combined check after this group passed
+       merge-plan check <repo> <n> <commit> <merge|squash|rebase>
+                                                 the recheck the printed command runs just before each merge:
+                                                 exit 0 merge it, 10 already merged, 3 stop (the reason is printed)
+
+Nothing here merges. The human pastes the printed command, which runs `gh pr merge` itself.
+
+`set` takes {"groups": [{"title": "Ready now", "note": null, "after_previous": false, "prs": [
+  {"repo": "widget", "number": 101, "summary": "what it does, in plain words",
+   "reviewed_commit": "<40 hex>",       the head that passed review; null: not reviewed yet, so it waits
+   "method": "merge",                   merge (default), squash or rebase
+   "target_branch": "main",             default: the repo's default branch
+   "review_first": false, "review_why": null,   the human reviews it before it can be in a batch
+   "review_where": null, "review_url": null,    where to review it: plain words, and an http(s) link
+   "waits_on": ["widget#99"],           PRs that must merge first
+   "hold": null}]}]}                    the reason it must not merge now
+Groups and PRs are in merge order. A batch passes over waiting and held PRs, so put any real ordering in
+waits_on. after_previous: the group waits until the one before it is merged (held PRs aside) and `passed`.
+`set` keeps a group's passed mark while its PRs and holds stay the same.
+
+Files: $PDO_STATE_DIR/<project>-merge-plan.json (the plan) and <project>-merge-check.json (the last check).
+"""
+import argparse
+import concurrent.futures
+import contextlib
+import fcntl
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import pdo_config  # noqa: E402
+
+METHODS = ("merge", "squash", "rebase")
+SHA_RE = re.compile(r"[0-9a-f]{40}")
+# everything that reaches the printed command matches this: no quotes, spaces, or shell characters
+WORD_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
+PATH_RE = re.compile(r"/[A-Za-z0-9._/-]+")
+BRANCH_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._/#+@-]*")
+REUSE_SEC = 60           # --refresh reuses a good check this young
+CHUNK = 20               # PRs per GraphQL query
+ALREADY_MERGED, REFUSED = 10, 3
+
+
+def num_env(name, default):
+    try:
+        return float(os.environ.get(name) or default)
+    except ValueError:
+        return default
+
+
+WAIT_SEC = num_env("MERGE_PLAN_WAIT_SEC", 120)   # how long `check` waits for GitHub to settle after a merge
+POLL_SEC = num_env("MERGE_PLAN_POLL_SEC", 4)
+
+
+class GitHubError(Exception):
+    pass
+
+
+class PlanError(Exception):
+    pass
+
+
+# ---------- files ----------
+
+def read_json(path):
+    """The file's JSON, None when it doesn't exist. A damaged file raises: it must not read as "no plan"."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as e:
+        raise PlanError(f"can't read {path}: {e}")
+
+
+def write_json(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(data, f, indent=1)
+        f.write("\n")
+    os.replace(tmp, path)
+
+
+def path_of(cfg, kind):
+    return os.path.join(cfg["state_dir"], f"{cfg['project']}-merge-{kind}.json")
+
+
+@contextlib.contextmanager
+def locked(cfg, kind):
+    os.makedirs(cfg["state_dir"], exist_ok=True)
+    with open(path_of(cfg, kind) + ".lock", "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
+
+# ---------- the plan ----------
+
+def repos_of(cfg):
+    """The project's own repos: a self-managed repo belongs to its own project."""
+    managed = set(cfg.get("self_managed_repos") or [])
+    return [r for r in cfg["repo_root"] if r not in managed or r == cfg.get("primary_repo")]
+
+
+def key(repo, number):
+    return f"{repo}#{number}"
+
+
+def split(k):
+    repo, number = k.rsplit("#", 1)
+    return repo, int(number)
+
+
+def text_field(d, name, where, limit=400, required=False):
+    v = d.get(name)
+    if v is None or v == "":
+        if required:
+            raise PlanError(f"{where}: {name} is missing")
+        return None
+    if not isinstance(v, str) or len(v) > limit or any(ord(c) < 32 or ord(c) == 127 for c in v):
+        raise PlanError(f"{where}: {name} must be one line of text, at most {limit} characters")
+    return v.strip() or None
+
+
+def flag(d, name, where):
+    v = d.get(name, False)
+    if not isinstance(v, bool):
+        raise PlanError(f"{where}: {name} must be true or false")
+    return v
+
+
+def known(d, names, where):
+    if not isinstance(d, dict):
+        raise PlanError(f"{where}: expected an object")
+    extra = sorted(set(d) - set(names))
+    if extra:
+        raise PlanError(f"{where}: unknown field {', '.join(extra)}")
+
+
+def validate(cfg, raw):
+    """The plan's groups in stored form, or PlanError naming what is wrong."""
+    known(raw, ("groups", "schema", "updated_at", "updated_by"), "the plan")
+    if not isinstance(raw.get("groups"), list):
+        raise PlanError("the plan: groups must be a list")
+    repos, seen, groups = repos_of(cfg), set(), []
+    for gi, g in enumerate(raw["groups"], 1):
+        gw = f"group {gi}"
+        known(g, ("title", "note", "after_previous", "prs"), gw)
+        if not isinstance(g.get("prs"), list) or not g["prs"]:
+            raise PlanError(f"{gw}: prs must be a list with at least one PR")
+        out = {"title": text_field(g, "title", gw, 120, True), "note": text_field(g, "note", gw),
+               "after_previous": flag(g, "after_previous", gw), "prs": []}
+        for p in g["prs"]:
+            known(p, ("repo", "number", "summary", "reviewed_commit", "method", "target_branch", "review_first",
+                      "review_why", "review_where", "review_url", "waits_on", "hold"), f"{gw}: a PR")
+            repo, n = p.get("repo"), p.get("number")
+            if repo not in repos:
+                raise PlanError(f"{gw}: {repo!r} isn't one of this project's repos ({', '.join(repos)})")
+            if type(n) is not int or not 0 < n < 10**8:
+                raise PlanError(f"{gw}: {repo}: number must be a PR number, got {n!r}")
+            k = key(repo, n)
+            if k in seen:
+                raise PlanError(f"{gw}: {k} is in the plan twice")
+            sha, method, base = p.get("reviewed_commit"), p.get("method") or "merge", p.get("target_branch")
+            if sha is not None and not (isinstance(sha, str) and SHA_RE.fullmatch(sha)):
+                raise PlanError(f"{k}: reviewed_commit must be the full 40-character commit id, or null")
+            if method not in METHODS:
+                raise PlanError(f"{k}: method must be {', '.join(METHODS)}")
+            if base is not None and not (isinstance(base, str) and BRANCH_RE.fullmatch(base)):
+                raise PlanError(f"{k}: target_branch isn't a branch name")
+            link = text_field(p, "review_url", k, 1000)
+            if link and not re.fullmatch(r"https?://[^\s<>\"'`\\]+", link):
+                raise PlanError(f"{k}: review_url must be an http or https link")
+            waits = p.get("waits_on") or []
+            if not isinstance(waits, list):
+                raise PlanError(f'{k}: waits_on must be a list such as ["{repo}#12"]')
+            for w in waits:
+                if not isinstance(w, str) or not re.fullmatch(WORD_RE.pattern + r"#[1-9][0-9]{0,7}", w):
+                    raise PlanError(f'{k}: waits_on takes "repo#number", got {w!r}')
+                if w == k:
+                    raise PlanError(f"{k}: waits on itself")
+            seen.add(k)
+            out["prs"].append({"repo": repo, "number": n, "summary": text_field(p, "summary", k, 400, True),
+                               "reviewed_commit": sha, "method": method, "target_branch": base,
+                               "review_first": flag(p, "review_first", k), "review_why": text_field(p, "review_why", k),
+                               "review_where": text_field(p, "review_where", k), "review_url": link,
+                               "waits_on": waits, "hold": text_field(p, "hold", k)})
+        groups.append(out)
+    order = [key(p["repo"], p["number"]) for g in groups for p in g["prs"]]
+    for g in groups:
+        for p in g["prs"]:
+            k = key(p["repo"], p["number"])
+            late = [w for w in p["waits_on"] if w in seen and order.index(w) > order.index(k)]
+            if late:
+                raise PlanError(f"{k} waits on {', '.join(late)}, which comes later in the plan")
+    return groups
+
+
+def group_shape(g):
+    return sorted((p["repo"], p["number"], bool(p["hold"])) for p in g["prs"])
+
+
+# ---------- GitHub ----------
+
+PR_FIELDS = """number title url state isDraft headRefOid baseRefName mergeable mergeStateStatus reviewDecision
+ author{login} labels(first:50){nodes{name}}
+ latestOpinionatedReviews(first:30){nodes{state author{__typename login} commit{oid}}}
+ baseRef{branchProtectionRule{requiredStatusCheckContexts}
+  rules(first:50){nodes{parameters{... on RequiredStatusChecksParameters{requiredStatusChecks{context}}}}}}
+ commits(last:1){nodes{commit{oid statusCheckRollup{contexts(first:100){pageInfo{hasNextPage} nodes{__typename
+  ... on CheckRun{name status conclusion startedAt isRequired(pullRequestNumber:%(n)d)
+   checkSuite{workflowRun{event workflow{name}}}}
+  ... on StatusContext{context state createdAt isRequired(pullRequestNumber:%(n)d)}}}}}}}"""
+
+
+def gh_env(cfg):
+    env = dict(os.environ)
+    user = cfg.get("gh_user")
+    if user:
+        try:
+            r = subprocess.run(["gh", "auth", "token", "-u", user], capture_output=True, text=True, timeout=15)
+        except (OSError, subprocess.SubprocessError):
+            r = None
+        if not r or r.returncode != 0 or not r.stdout.strip():
+            raise GitHubError(f"no GitHub login for {user} on this computer")
+        env["GH_TOKEN"] = r.stdout.strip()
+        env.pop("GITHUB_TOKEN", None)
+    return env
+
+
+def query(cfg, env, repo, numbers, label=None):
+    """({number: facts or None when there is no such PR}, default branch, [unplanned candidates])."""
+    parts = [f"p{n}: pullRequest(number:{n}){{{PR_FIELDS % {'n': n}}}}" for n in numbers]
+    if label:
+        parts.append("merge_ready: pullRequests(states:OPEN,first:100,labels:[$label]){nodes{number title url}}")
+    q = (f"query($owner:String!,$r:String!{',$label:String!' if label else ''}){{repository(owner:$owner,name:$r)"
+         f"{{defaultBranchRef{{name}} {' '.join(parts)}}}}}")
+    args = ["gh", "api", "graphql", "-f", f"query={q}", "-f", f"owner={cfg['org']}", "-f", f"r={repo}"]
+    if label:
+        args += ["-f", f"label={label}"]
+    try:
+        r = subprocess.run(args, capture_output=True, text=True, timeout=40, env=env)
+        d = json.loads(r.stdout)
+        data = d["data"]["repository"]
+        # a number that isn't a PR is an answer; any other error means the reply can't be trusted
+        bad = [e for e in d.get("errors") or []
+               if not (e.get("type") == "NOT_FOUND" and re.fullmatch(r"p\d+", str((e.get("path") or ["", ""])[-1])))]
+        if bad or data is None or (r.returncode != 0 and not d.get("errors")):
+            raise ValueError
+        return ({n: (facts(data[f"p{n}"]) if data[f"p{n}"] else None) for n in numbers},
+                (data.get("defaultBranchRef") or {}).get("name"), (data.get("merge_ready") or {}).get("nodes") or [])
+    except subprocess.TimeoutExpired:
+        raise GitHubError(f"GitHub didn't answer in time for {repo}")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError):
+        raise GitHubError(f"couldn't read {repo} from GitHub")
+
+
+def facts(n):
+    """What the rules need from one PR, small enough to store."""
+    commit = n["commits"]["nodes"][0]["commit"]
+    roll = (commit.get("statusCheckRollup") or {}).get("contexts") or {"nodes": [], "pageInfo": {}}
+    latest = {}
+    for c in roll["nodes"]:   # a rerun replaces the earlier run of the same check, as `gh pr checks` counts them
+        if c["__typename"] == "CheckRun":
+            run = (c.get("checkSuite") or {}).get("workflowRun") or {}
+            k, at = (c["name"], (run.get("workflow") or {}).get("name"), run.get("event")), c.get("startedAt") or "~"
+            good = c.get("conclusion") in ("SUCCESS", "NEUTRAL", "SKIPPED")
+            state = "pending" if c.get("status") != "COMPLETED" else "pass" if good else "fail"
+            name = c["name"]
+        else:
+            name, at = c["context"], c.get("createdAt") or ""
+            k = (name, None, None)
+            state = {"SUCCESS": "pass", "PENDING": "pending", "EXPECTED": "pending"}.get(c["state"], "fail")
+        if k not in latest or at >= latest[k][0]:
+            latest[k] = (at, {"name": name, "state": state, "required": bool(c.get("isRequired"))})
+    base = n.get("baseRef") or {}
+    required = set((base.get("branchProtectionRule") or {}).get("requiredStatusCheckContexts") or [])
+    for rule in (base.get("rules") or {}).get("nodes") or []:
+        required |= {c["context"] for c in (rule.get("parameters") or {}).get("requiredStatusChecks") or []}
+    author = (n.get("author") or {}).get("login")
+    return {"title": n["title"], "url": n["url"], "state": n["state"], "draft": n["isDraft"], "head": n["headRefOid"],
+            "base": n["baseRefName"], "mergeable": n["mergeable"], "merge_state": n["mergeStateStatus"],
+            "decision": n.get("reviewDecision"), "labels": [x["name"] for x in n["labels"]["nodes"]],
+            "approved": [(r.get("commit") or {}).get("oid") for r in n["latestOpinionatedReviews"]["nodes"]
+                         if r["state"] == "APPROVED" and (r.get("author") or {}).get("__typename") == "User"
+                         and r["author"]["login"] != author],
+            "checks": [v[1] for v in latest.values()], "checks_commit": commit["oid"],
+            "checks_cut": bool((roll.get("pageInfo") or {}).get("hasNextPage")), "required": sorted(required)}
+
+
+def fetch(cfg, keys, unplanned=False):
+    """{"prs": {key: facts|None}, "default": {repo: branch}, "merge_ready": [...]} from GitHub, read now."""
+    env = gh_env(cfg)
+    by_repo = {r: [] for r in repos_of(cfg)} if unplanned else {}
+    for k in sorted(set(keys)):
+        repo, n = split(k)
+        by_repo.setdefault(repo, []).append(n)
+    jobs = []
+    for repo, ns in by_repo.items():
+        chunks = [ns[i:i + CHUNK] for i in range(0, len(ns), CHUNK)] or [[]]
+        label = cfg["label_merge_ready"] if unplanned and repo in repos_of(cfg) else None
+        jobs += [(repo, c, label if i == 0 else None) for i, c in enumerate(chunks)]
+    out = {"prs": {}, "default": {}, "merge_ready": []}
+    with concurrent.futures.ThreadPoolExecutor(6) as ex:
+        for (repo, _, _), (prs, default, ready) in zip(jobs, ex.map(lambda j: query(cfg, env, *j), jobs)):
+            out["prs"].update({key(repo, n): f for n, f in prs.items()})
+            out["default"][repo] = default
+            out["merge_ready"] += [{"repo": repo, "number": r["number"], "url": r["url"], "title": r["title"]} for r in ready]
+    return out
+
+
+def unsettled(f):
+    return bool(f) and f["state"] == "OPEN" and "UNKNOWN" in (f["mergeable"], f["merge_state"])
+
+
+def plan_keys(groups):
+    return [key(p["repo"], p["number"]) for g in groups for p in g["prs"]]
+
+
+def refresh(cfg):
+    """Read GitHub for the whole plan and store it. A failure is stored too, so it stays visible."""
+    with locked(cfg, "check"):
+        plan, old = read_json(path_of(cfg, "plan")), read_json(path_of(cfg, "check")) or {}
+        now = time.time()
+        if not old.get("error") and 0 <= now - (old.get("checked_at") or 0) < REUSE_SEC \
+                and old.get("plan_rev") == (plan or {}).get("rev"):
+            return
+        groups = (plan or {}).get("groups") or []
+        keys = plan_keys(groups) + [w for g in groups for p in g["prs"] for w in p["waits_on"]]
+        try:
+            got = fetch(cfg, keys, unplanned=True)
+            for _ in range(3):   # GitHub works mergeability out on the first request
+                again = [k for k, f in got["prs"].items() if unsettled(f)]
+                if not again:
+                    break
+                time.sleep(min(POLL_SEC, 3))
+                got["prs"].update(fetch(cfg, again)["prs"])
+            new = dict(got, checked_at=int(now), plan_rev=(plan or {}).get("rev"), error=None)
+        except GitHubError as e:
+            new = dict(old, error=str(e), failed_at=int(now))
+        write_json(path_of(cfg, "check"), new)
+
+
+# ---------- the rules ----------
+
+def names(xs):
+    return ", ".join(xs[:5]) + (f", and {len(xs) - 5} more" if len(xs) > 5 else "")
+
+
+def review_done(cfg, p, f):
+    labeled = cfg["label_merge_ready"] in f["labels"] and cfg["label_ux_skipped"] not in f["labels"]
+    return labeled or (p["reviewed_commit"] is not None and p["reviewed_commit"] in f["approved"])
+
+
+def check_reasons(f):
+    """(reasons it waits, a note that doesn't block, whether time alone may fix it)."""
+    if f["checks_commit"] != f["head"]:
+        return ["GitHub hasn't listed the checks for its latest commit yet"], None, True
+    if f["checks_cut"]:
+        return ["it has more checks than this command reads, so look at them on GitHub"], None, False
+    req = [c for c in f["checks"] if c["required"] or c["name"] in f["required"]]
+    missing = sorted(set(f["required"]) - {c["name"] for c in req})
+    must = req if f["required"] or req else f["checks"]
+    kind = "required check" if f["required"] or req else "check"
+    fail = sorted({c["name"] for c in must if c["state"] == "fail"})
+    pend = sorted({c["name"] for c in must if c["state"] == "pending"})
+    why = []
+    if fail:
+        why.append(f"failing {kind}{'s' if len(fail) > 1 else ''}: {names(fail)}")
+    if missing:
+        why.append(f"required check{'s' if len(missing) > 1 else ''} that hasn't reported: {names(missing)}"
+                   if len(missing) == 1 else f"required checks that haven't reported: {names(missing)}")
+    if pend:
+        why.append(f"still running: {names(pend)}")
+    if not must and not missing:
+        why.append("no checks have run on it")
+    other = sorted({c["name"] for c in f["checks"] if c not in must and c["state"] == "fail"})
+    return why, (f"Failing, but not required: {names(other)}" if other else None), bool(pend) and not fail and not missing
+
+
+def judge(cfg, p, f, default, dep_facts, group_wait, batch=()):
+    """(state, reason, note, settling). batch: keys that merge earlier in the same batch, which count as merged
+    for waits_on. settling: only GitHub's own delay stands in the way."""
+    if p["hold"]:
+        return "hold", p["hold"], None, False
+    if f is None:
+        return "waiting", "GitHub has no PR with this number", None, False
+    why, slow = [], []
+    want = p["target_branch"] or default
+    if f["draft"]:
+        why.append("it's still a draft")
+    if not want:
+        why.append("the repo's default branch is unknown")
+    elif f["base"] != want:
+        why.append(f"it merges into {f['base']}, not {want}")
+    if p["reviewed_commit"] is None:
+        why.append("the plan has no reviewed commit for it yet")
+    elif f["head"] != p["reviewed_commit"]:
+        why.append(f"it has new commits since the review ({p['reviewed_commit'][:8]} reviewed, {f['head'][:8]} now)")
+    for w in p["waits_on"]:
+        d = dep_facts.get(w)
+        if w in batch or (d and d["state"] == "MERGED"):
+            continue
+        why.append(f"it waits on {w}, which was closed without merging" if d and d["state"] == "CLOSED"
+                   else f"it waits on {w}")
+    if group_wait:
+        why.append(group_wait)
+    if f["decision"] == "CHANGES_REQUESTED":
+        why.append("a reviewer asked for changes")
+    if cfg["label_qc_escalated"] in f["labels"]:
+        why.append(f"it's labeled {cfg['label_qc_escalated']}")
+    if p["review_first"] and not review_done(cfg, p, f):
+        why.append("it needs your review first" + (f": {p['review_why']}" if p["review_why"] else ""))
+    conflict = f["mergeable"] == "CONFLICTING" or f["merge_state"] == "DIRTY"
+    if conflict:
+        why.append(f"it conflicts with {f['base']}")
+    checks, note, pending = check_reasons(f)
+    (slow if pending else why).extend(checks)
+    if not conflict and unsettled(f):
+        slow.append("GitHub is still working out whether it merges cleanly")
+    elif f["merge_state"] == "BEHIND":
+        why.append(f"it must be updated with {f['base']} first")
+    elif f["merge_state"] == "BLOCKED" and not why and not checks:
+        if f["decision"] == "REVIEW_REQUIRED":
+            why.append("GitHub requires an approving review")
+        else:
+            slow.append("GitHub is blocking it although its required checks pass. A label edit after the checks can "
+                        "cause this; closing and reopening the PR starts fresh checks")
+    if why or slow:
+        text = "; ".join(why + slow)
+        only_unknown = not why and not checks and unsettled(f)
+        return ("unknown" if only_unknown else "waiting"), text[0].upper() + text[1:], note, not why
+    return "ready", None, note, False
+
+
+def group_waits(groups, prs):
+    """Per group, why after_previous still holds it back, or None."""
+    out = []
+    for i, g in enumerate(groups):
+        why = None
+        if g["after_previous"] and i:
+            prev = groups[i - 1]
+            left = [p for p in prev["prs"] if not p["hold"]
+                    and (prs.get(key(p["repo"], p["number"])) or {}).get("state") not in ("MERGED", "CLOSED")]
+            if left:
+                why = f"group {i} (\"{prev['title']}\") has to merge first"
+            elif not prev.get("passed"):
+                why = f"the check after group {i} (\"{prev['title']}\") hasn't been marked as passed"
+        out.append(why)
+    return out
+
+
+def command_for(cfg, items):
+    """The one line the human pastes. Only checked words go in: names, numbers, commit ids, and this file's path."""
+    me = os.path.realpath(__file__)
+    words = [cfg["project"], cfg["org"]] + ([cfg["gh_user"]] if cfg.get("gh_user") else []) + [p["repo"] for p in items]
+    if not PATH_RE.fullmatch(me) or not all(WORD_RE.fullmatch(w) for w in words) \
+            or not all(SHA_RE.fullmatch(p["reviewed_commit"]) and p["method"] in METHODS and type(p["number"]) is int for p in items):
+        return None
+    login = f"T=$(gh auth token -u {cfg['gh_user']}) || exit 1; export GH_TOKEN=$T; unset GITHUB_TOKEN; " if cfg.get("gh_user") else ""
+    steps = " && ".join(f"m {p['repo']} {p['number']} {p['reviewed_commit']} {p['method']}" for p in items)
+    return (f"bash -c '{login}export GH_PROMPT_DISABLED=1; "
+            f"m() {{ {me} check --project {cfg['project']} \"$1\" \"$2\" \"$3\" \"$4\"; r=$?; "
+            f"[ $r = {ALREADY_MERGED} ] && return 0; [ $r = 0 ] || return 1; "
+            f"gh pr merge \"$2\" -R \"{cfg['org']}/$1\" \"--$4\" --match-head-commit \"$3\" && echo \"Merged $1#$2\"; }}; "
+            f"if {steps}; then echo \"Done: this batch is merged.\"; "
+            f"else echo \"STOPPED: nothing after this point was merged.\" >&2; exit 1; fi'")
+
+
+def view(cfg):
+    """One project in the agreed JSON shape, from the stored plan and the last check. No GitHub calls."""
+    plan, chk = read_json(path_of(cfg, "plan")), read_json(path_of(cfg, "check")) or {}
+    groups, prs, defaults = (plan or {}).get("groups") or [], chk.get("prs") or {}, chk.get("default") or {}
+    err, waits = chk.get("error"), group_waits(groups, prs)
+    stale = bool(plan) and chk.get("plan_rev") != plan["rev"]
+    items, ready = [], {}
+    for gi, g in enumerate(groups):
+        batch = ready.setdefault(gi, [])
+        for p in g["prs"]:
+            k = key(p["repo"], p["number"])
+            f = prs.get(k)
+            if f and f["state"] in ("MERGED", "CLOSED"):
+                continue
+            default = defaults.get(p["repo"])
+            if err and not p["hold"]:
+                state, reason, note = "unknown", f"The last GitHub check failed: {err}", None
+            elif k not in prs and not p["hold"]:
+                state, reason, note = "unknown", "Not checked on GitHub since the plan changed", None
+            else:
+                state, reason, note, _ = judge(cfg, p, f, default, prs, waits[gi], batch)
+            if state == "ready":
+                batch.append(k)
+            items.append({"repo": p["repo"], "number": p["number"], "title": (f or {}).get("title"),
+                          "url": (f or {}).get("url") or f"https://github.com/{cfg['org']}/{p['repo']}/pull/{p['number']}",
+                          "group": gi + 1, "summary": p["summary"], "state": state, "reason": reason, "note": note,
+                          "review_first": p["review_first"], "review_why": p["review_why"],
+                          "review_where": p["review_where"], "review_url": p["review_url"],
+                          "review_done": bool(f) and not err and review_done(cfg, p, f),
+                          "waits_on": [dict(zip(("repo", "number"), split(w)),
+                                            done=(prs.get(w) or {}).get("state") == "MERGED") for w in p["waits_on"]],
+                          "method": p["method"], "reviewed_commit": p["reviewed_commit"],
+                          "head_commit": None if err else (f or {}).get("head"),
+                          "target_branch": p["target_branch"] or default,
+                          "current_target": None if err else (f or {}).get("base")})
+    batch = none_why = None
+    first = next((gi for gi in sorted(ready) if ready[gi]), None)
+    if err:
+        none_why = f"The last GitHub check failed: {err}"
+    elif not items:
+        none_why = "Nothing is left to merge" if plan else "This project has no merge plan yet"
+    elif not chk.get("checked_at"):
+        none_why = "GitHub hasn't been checked yet"
+    elif stale:
+        none_why = "The plan changed after the last GitHub check"
+    elif first is None:
+        none_why = "No PR is ready to merge"
+    else:
+        chosen = [p for p in groups[first]["prs"] if key(p["repo"], p["number"]) in ready[first]]
+        cmd = command_for(cfg, chosen)
+        if cmd:
+            batch = {"group": first + 1, "command": cmd,
+                     "items": [{"repo": p["repo"], "number": p["number"]} for p in chosen]}
+        else:
+            none_why = "A name in this project's settings isn't safe to put in a command"
+    planned = set(plan_keys(groups))
+    return {"project": cfg["project"], "updated_at": (plan or {}).get("updated_at"), "updated_by": (plan or {}).get("updated_by"),
+            "checked_at": chk.get("checked_at"), "check_error": err,
+            "groups": [{"id": i, "title": g["title"], "note": g["note"], "after_previous": g["after_previous"],
+                        "check_passed": bool(g.get("passed")), "check_passed_by": (g.get("passed") or {}).get("by"),
+                        "check_passed_at": (g.get("passed") or {}).get("at")} for i, g in enumerate(groups, 1)],
+            "items": items, "batch": batch, "batch_none_why": none_why,
+            "unplanned": [r for r in chk.get("merge_ready") or [] if key(r["repo"], r["number"]) not in planned]}
+
+
+def md(s):
+    """Text from a plan or a PR title, safe inside a Markdown table cell."""
+    return re.sub(r"([\\`*_\[\]<>|])", r"\\\1", re.sub(r"\s+", " ", s or ""))
+
+
+def stamp(t):
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(t)) if t else "never"
+
+
+def markdown(v):
+    out = [f"# Merge next: {v['project']}", "",
+           f"Plan updated {stamp(v['updated_at'])} by {md(v['updated_by']) or 'nobody yet'}. GitHub checked {stamp(v['checked_at'])}."]
+    if v["check_error"]:
+        out += ["", f"**The last GitHub check failed:** {md(v['check_error'])}"]
+    for g in v["groups"]:
+        rows = [i for i in v["items"] if i["group"] == g["id"]]
+        out += ["", f"## Group {g['id']}: {md(g['title'])}"]
+        if g["note"]:
+            out += ["", md(g["note"])]
+        if g["check_passed"]:
+            out += ["", f"Combined check passed {stamp(g['check_passed_at'])} ({md(g['check_passed_by'])})."]
+        if not rows:
+            out += ["", "All merged or closed."]
+            continue
+        out += ["", "| PR | What it does | State | Into | Method |", "|---|---|---|---|---|"]
+        for i in rows:
+            why = "; ".join(x for x in (i["reason"], i["note"]) if x)
+            out.append(f"| [{i['repo']}#{i['number']}]({i['url']}) | {md(i['summary'])} | {i['state']}"
+                       f"{': ' + md(why) if why else ''} | {md(i['target_branch']) or '?'} | {i['method']} |")
+    if v["unplanned"]:
+        out += ["", "## Ready for Merge, but not in the plan", ""]
+        out += [f"- [{u['repo']}#{u['number']}]({u['url']}): {md(u['title'])}" for u in v["unplanned"]]
+    out += ["", "## Next batch", ""]
+    if v["batch"]:
+        out += [f"Group {v['batch']['group']}: " + ", ".join(key(i["repo"], i["number"]) for i in v["batch"]["items"])
+                + ". Paste this; it rechecks each PR and stops at the first problem.", "", "```bash", v["batch"]["command"], "```"]
+    else:
+        out.append(f"{md(v['batch_none_why'])}.")
+    return "\n".join(out)
+
+
+# ---------- commands ----------
+
+def cmd_set(cfg, a):
+    try:
+        raw = json.load(open(a.file, encoding="utf-8") if a.file and a.file != "-" else sys.stdin)
+    except (OSError, ValueError) as e:
+        raise PlanError(f"can't read the plan as JSON: {e}")
+    groups, by = validate(cfg, raw), text_field({"by": a.by}, "by", "--by", 120, True)
+    with locked(cfg, "plan"):
+        old = read_json(path_of(cfg, "plan")) or {}
+        marks = {json.dumps(group_shape(g)): g["passed"] for g in old.get("groups") or [] if g.get("passed")}
+        for g in groups:
+            g["passed"] = marks.get(json.dumps(group_shape(g)))
+        n = sum(len(g["prs"]) for g in groups)
+        if not a.dry_run:
+            write_json(path_of(cfg, "plan"), {"schema": 1, "rev": time.time_ns(), "updated_at": int(time.time()),
+                                              "updated_by": by, "groups": groups})
+    print(f"merge-plan: {cfg['project']}: {n} PRs in {len(groups)} groups {'are valid; nothing stored' if a.dry_run else 'stored'}")
+    return 0
+
+
+def stored(cfg):
+    plan = read_json(path_of(cfg, "plan"))
+    if not plan:
+        raise PlanError(f"{cfg['project']} has no merge plan")
+    return plan
+
+
+def cmd_export(cfg):
+    print(json.dumps({"groups": [{k: v for k, v in g.items() if k != "passed"} for g in stored(cfg)["groups"]]}, indent=1))
+    return 0
+
+
+def cmd_passed(cfg, a):
+    if len(a.args) != 1 or not a.args[0].isdigit():
+        raise PlanError("passed takes one group number")
+    gi, by = int(a.args[0]), text_field({"by": a.by}, "by", "--by", 120, True)
+    with locked(cfg, "plan"):
+        plan = stored(cfg)
+        if not 1 <= gi <= len(plan["groups"]):
+            raise PlanError(f"there is no group {gi}")
+        g = plan["groups"][gi - 1]
+        want = [key(p["repo"], p["number"]) for p in g["prs"] if not p["hold"]]
+        got = fetch(cfg, want)["prs"]
+        left = [k for k in want if not got.get(k) or got[k]["state"] == "OPEN"]
+        if left:
+            raise PlanError(f"group {gi} isn't merged yet: {names(left)}")
+        g["passed"] = {"by": by, "at": int(time.time())}
+        plan["rev"] = time.time_ns()
+        write_json(path_of(cfg, "plan"), plan)
+    print(f"merge-plan: {cfg['project']}: the check after group {gi} is marked as passed by {by}")
+    return 0
+
+
+def cmd_check(cfg, a):
+    """The recheck just before one merge: live, against the plan as it is now, with a limited wait for GitHub."""
+    if len(a.args) != 4 or not a.args[1].isdigit() or not SHA_RE.fullmatch(a.args[2]) or a.args[3] not in METHODS:
+        raise PlanError("check takes <repo> <number> <40-character commit> <merge|squash|rebase>")
+    repo, n, sha, method = a.args[0], int(a.args[1]), a.args[2], a.args[3]
+    k, end, told, errors = key(repo, n), time.monotonic() + WAIT_SEC, False, 0
+
+    def stop(msg):
+        print(f"merge-plan: {k} won't be merged: {msg}", file=sys.stderr)
+        return REFUSED
+    while True:
+        groups = stored(cfg)["groups"]   # reread each time: a hold set while waiting counts
+        at = next(((i, p) for i, g in enumerate(groups) for p in g["prs"] if (p["repo"], p["number"]) == (repo, n)), None)
+        if not at:
+            return stop("it's no longer in the plan")
+        gi, p = at
+        if p["reviewed_commit"] != sha or p["method"] != method:
+            return stop("the plan changed since this command was printed; get a new one")
+        need = [k] + p["waits_on"]
+        if groups[gi]["after_previous"] and gi:
+            need += plan_keys([groups[gi - 1]])
+        try:
+            got, errors = fetch(cfg, need), 0
+        except GitHubError as e:   # one failed read isn't an answer; three in a row, or the time limit, is a stop
+            errors += 1
+            if errors >= 3 or time.monotonic() + POLL_SEC > end:
+                return stop(str(e))
+            time.sleep(POLL_SEC)
+            continue
+        f = got["prs"].get(k)
+        if f and f["state"] == "MERGED":
+            print(f"{k} is already merged")
+            return ALREADY_MERGED
+        if f and f["state"] == "CLOSED":
+            return stop("it was closed without merging")
+        state, reason, _, settling = judge(cfg, p, f, got["default"].get(repo), got["prs"], group_waits(groups, got["prs"])[gi])
+        if state == "ready":
+            return 0
+        if not settling:
+            return stop(reason)
+        if time.monotonic() + POLL_SEC > end:
+            return stop(f"{reason} (waited {int(WAIT_SEC)} seconds)")
+        if not told:
+            print(f"{k}: waiting for GitHub. {reason}", file=sys.stderr)
+            told = True
+        time.sleep(POLL_SEC)
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="merge-plan", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("action", nargs="?", default="show", choices=("show", "set", "export", "passed", "check"))
+    ap.add_argument("args", nargs="*")
+    ap.add_argument("--project")
+    ap.add_argument("--json", action="store_true")
+    ap.add_argument("--refresh", action="store_true")
+    ap.add_argument("--by")
+    ap.add_argument("--file")
+    ap.add_argument("--dry-run", action="store_true")
+    a = ap.parse_intermixed_args()
+    if a.args and a.action not in ("passed", "check"):
+        ap.error(f"unexpected argument: {a.args[0]}")
+    if a.action == "show" and a.json and not a.project:
+        out, bad = [], 0
+        for name in pdo_config.projects():
+            cfg, err = pdo_config.try_load(name)
+            try:
+                if err:
+                    raise PlanError(err)
+                if a.refresh and read_json(path_of(cfg, "plan")):
+                    refresh(cfg)
+                v = view(cfg)
+            except PlanError as e:
+                print(f"merge-plan: {name}: {e}", file=sys.stderr)
+                bad = 1
+                continue
+            if v["updated_at"] or v["unplanned"]:
+                out.append(v)
+        print(json.dumps({"schema": 1, "projects": out}))
+        return bad
+    cfg = pdo_config.load(a.project, "merge-plan")
+    try:
+        if a.action == "set":
+            return cmd_set(cfg, a)
+        if a.action == "export":
+            return cmd_export(cfg)
+        if a.action == "passed":
+            return cmd_passed(cfg, a)
+        if a.action == "check":
+            return cmd_check(cfg, a)
+        if a.refresh:
+            refresh(cfg)
+        v = view(cfg)
+        print(json.dumps({"schema": 1, "projects": [v]}) if a.json else markdown(v))
+        return 0
+    except (PlanError, GitHubError) as e:
+        print(f"merge-plan: {e}", file=sys.stderr)
+        return REFUSED if a.action == "check" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

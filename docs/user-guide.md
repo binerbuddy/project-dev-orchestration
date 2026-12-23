@@ -188,6 +188,8 @@ start yourself (not dispatched) finds the engine through `pdo` on PATH, else thr
 | `sysreport` | one-call live status (read-only) |
 | `queue [--all]` | the ranked queue (and exclusions with reasons) |
 | `floor [P1..P4\|clear]` | show or set the spawn floor |
+| `merge-plan [--json] [--refresh]` | what to merge next, in order, with each PR's live state and the one-line command for the next safe batch; it never merges, you paste the command |
+| `merge-plan set\|export\|passed` | Repo Managers: store the plan, print it to edit, and mark the combined check after a group as passed |
 | `loops [rearm]` | every `/loop` session, with those that stopped; `rearm` sends each stopped one its `/loop` command again, once (run it after a restart) |
 | `loops pause\|resume "<tab>"` | a loop stopped on purpose: not reported, and not re-armed |
 | `fleet --teams` | every open agent with its role and loop: the list for a shutdown or all-clear message |

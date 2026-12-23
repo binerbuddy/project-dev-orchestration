@@ -2651,5 +2651,161 @@ has "fleet --teams: a configured tab that isn't open is named" "$(jq -r '.teams[
 lp env SMOKE_HERDR_FAIL=1 "$BIN/fleet" --teams >/dev/null 2>&1; eq "fleet --teams: no herdr is an error, not an empty list" "$?" 1
 kill "$LPID" 2>/dev/null
 
+# merge-plan: the plan, the rules, and the printed command, run for real against a fake GitHub
+MP="$T/mp"; mkdir -p "$MP/bin" "$MP/state"
+cat >"$MP/bin/gh" <<'EOF'
+#!/usr/bin/env python3
+# a GitHub with the PRs in $MP_DB (GraphQL-shaped); `pr merge` merges there, as the real one would
+import fcntl, json, os, re, sys
+a, db = sys.argv[1:], os.environ["MP_DB"]
+lock = open(db + ".lock", "w"); fcntl.flock(lock, fcntl.LOCK_EX)  # merge-plan reads in parallel
+open(db + ".log", "a").write((os.environ.get("GH_TOKEN") or "none") + " " + " ".join(x if len(x) < 200 else "<query>" for x in a) + "\n")
+if a[:2] == ["auth", "token"]: print("tok-" + a[3]); sys.exit()
+d = json.load(open(db))
+if a[:2] == ["api", "graphql"]:
+    if d.get("down", 0) > 0:
+        d["down"] -= 1; json.dump(d, open(db, "w")); print("HTTP 502", file=sys.stderr); sys.exit(1)
+    q = next(x for x in a if x.startswith("query=")); repo = next(x[2:] for x in a if x.startswith("r="))
+    out, errs = {"defaultBranchRef": {"name": "main"}}, []
+    for n in re.findall(r"p(\d+): pullRequest\(number:(\d+)\)", q):
+        pr = d["prs"].get(f"{repo}#{n[0]}"); out["p" + n[0]] = pr
+        if not pr: errs.append({"type": "NOT_FOUND", "path": ["repository", "p" + n[0]]})
+        elif pr.get("settle"):  # UNKNOWN for the next reads, as after a merge
+            pr["settle"] -= 1; out["p" + n[0]] = {**pr, "mergeable": "UNKNOWN", "mergeStateStatus": "UNKNOWN"}
+    if "merge_ready" in q:
+        out["merge_ready"] = {"nodes": [{"number": p["number"], "title": p["title"], "url": p["url"]} for k, p in d["prs"].items()
+            if k.startswith(repo + "#") and p["state"] == "OPEN" and any(l["name"] == "Ready for Merge" for l in p["labels"]["nodes"])]}
+    json.dump(d, open(db, "w"))
+    print(json.dumps({"data": {"repository": out}, **({"errors": errs} if errs else {})})); sys.exit(1 if errs else 0)
+if a[:2] == ["pr", "merge"]:
+    k = a[4].split("/")[1] + "#" + a[2]; p = d["prs"][k]
+    if a[a.index("--match-head-commit") + 1] != p["headRefOid"]: print("head moved", file=sys.stderr); sys.exit(1)
+    p["state"] = "MERGED"
+    for o in d["prs"].values():
+        if o["state"] == "OPEN": o["settle"] = max(1, o.get("settle", 0))
+        for c in d.get("after", {}).get(k, []):
+            if f"{a[4].split('/')[1]}#{o['number']}" == c[0]: o.update(c[1])
+    json.dump(d, open(db, "w")); sys.exit()
+sys.exit("fake gh: unhandled " + " ".join(a))
+EOF
+chmod +x "$MP/bin/gh"
+cat >"$MP/db.py" <<'EOF'
+import json, sys
+sha = lambda n: f"{n:040x}"
+def chk(name, st="SUCCESS", req=False): return {"__typename": "CheckRun", "name": name, "status": "IN_PROGRESS" if st is None else "COMPLETED", "conclusion": st, "startedAt": "2026-01-01T00:00:00Z", "isRequired": req, "checkSuite": None}
+def pr(n, checks=None, **k):
+    head = k.get("headRefOid", sha(n)); req = k.pop("required", []); labels = k.pop("labels", []); approve = k.pop("approve", [])
+    return {"number": n, "title": "t'; touch $HOME/pwned; `id` $(id) " + str(n), "url": f"https://example.com/{n}", "state": "OPEN", "isDraft": False, "headRefOid": head, "baseRefName": "main",
+            "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "reviewDecision": None, "author": {"login": "maker"}, "labels": {"nodes": [{"name": x} for x in labels]},
+            "latestOpinionatedReviews": {"nodes": [{"state": "APPROVED", "author": {"__typename": t, "login": l}, "commit": {"oid": c}} for t, l, c in approve]},
+            "baseRef": {"branchProtectionRule": None, "rules": {"nodes": [{"parameters": {"requiredStatusChecks": [{"context": c} for c in req]}}]}},
+            "commits": {"nodes": [{"commit": {"oid": head, "statusCheckRollup": {"contexts": {"pageInfo": {"hasNextPage": False}, "nodes": [chk("build")] if checks is None else checks}}}}]}, **k}
+EOF
+mp() { env PATH="$MP/bin:$PATH" MP_DB="$MP/db.json" PDO_STATE_DIR="$MP/state" GH_USER=octo MERGE_PLAN_POLL_SEC=0.1 MERGE_PLAN_WAIT_SEC="${MW:-3}" "$@"; }
+mpdb() { python3 -c "import sys; sys.path.insert(0, '$MP'); from db import *
+prs = {}
+def add(p, repo='widget'): prs[f\"{repo}#{p['number']}\"] = p
+extra = {}
+$1
+json.dump({'prs': prs, **extra}, open('$MP/db.json', 'w'))"; rm -f "$MP/state/acme-merge-check.json"; }
+plan() { python3 -c "import sys, json; sys.path.insert(0, '$MP'); from db import sha
+P = lambda n, **k: {'repo': 'widget', 'number': n, 'summary': f'does {n}', 'reviewed_commit': sha(n), **k}
+G = lambda title, *prs, **k: {'title': title, 'prs': list(prs), **k}
+print(json.dumps({'groups': [$1]}))" | mp "$BIN/merge-plan" set --project acme --by "Repo Manager (acme)" "${@:2}" 2>&1; }
+mj() { mp "$BIN/merge-plan" --json --project acme "$@" | jq -c '.projects[0]'; }
+st() { jq -r '[.items[]|"\(.number)=\(.state)"]|join(",")' <<<"$1"; }
+why() { jq -r --argjson n "$2" '.items[]|select(.number==$n).reason' <<<"$1"; }
+
+eq "merge-plan: no plan, nothing listed" "$(mp "$BIN/merge-plan" --json | jq -c .projects)" "[]"
+has "merge-plan set: stored" "$(plan "G('One', P(1))")" "1 PRs in 1 groups stored"
+for bad in "G('x', P(1), P(1))|twice" "G('x', P(1, reviewed_commit='abc'))|40-character" "G('x', P(1, method='force'))|method must be" "G('x', P(1, waits_on=['widget#1']))|waits on itself" \
+  "G('x', P(1, waits_on=['widget#2']), P(2))|comes later" "G('x', P(1, repo='nope'))|isn't one of" "G('x', P(1, target_branch='a b'))|branch name" "G('x', P(1, review_url='javascript:alert(1)'))|http or https" \
+  "G('x', P(1, holds='x'))|unknown field" "G('x', P(1, summary='a\\nb'))|one line" "G('x', P(True))|PR number" "G('x', P(1, waits_on=['w;id#1']))|repo#number" "G('x')|at least one"; do
+  has "merge-plan set refuses: ${bad##*|}" "$(plan "${bad%|*}")" "${bad##*|}"
+done
+eq "merge-plan set: a refused plan leaves the stored one" "$(mp "$BIN/merge-plan" export --project acme | jq -c '[.groups[].prs[].number]')" "[1]"
+rm -f "$MP/state/"*
+
+# every reason a PR waits
+mpdb "add(pr(1)); add(pr(2, isDraft=True)); add(pr(3, headRefOid=sha(99))); add(pr(4, baseRefName='feat/1')); add(pr(5, mergeable='CONFLICTING', mergeStateStatus='DIRTY'))
+add(pr(6, [chk('build', 'FAILURE')])); add(pr(7, [chk('build', None)])); add(pr(8, [])); add(pr(9, [chk('build'), chk('lint', 'FAILURE')], required=['build', 'spec']))
+add(pr(10, [chk('build', req=True), chk('lint', 'FAILURE')], required=['build'], mergeStateStatus='UNSTABLE')); add(pr(11, reviewDecision='CHANGES_REQUESTED')); add(pr(12, labels=['QC escalated']))
+add(pr(13, state='MERGED')); add(pr(14, state='CLOSED')); add(pr(15, mergeStateStatus='BLOCKED')); add(pr(16, mergeStateStatus='BEHIND')); add(pr(40, labels=['Ready for Merge'])); add(pr(17, settle=50))
+add(pr(18, baseRefName='feat/x')); add(pr(21))"
+plan "G('All', *[P(n) for n in range(1, 18)], P(18, target_branch='feat/x'), P(19), P(20, hold='waits for the release'), P(21, reviewed_commit=None))" >/dev/null
+V="$(mj)"; eq "merge-plan: before any check, unknown and no batch" "$(jq -c '[([.items[].state]|unique), .batch, .batch_none_why]' <<<"$V")" "[[\"hold\",\"unknown\"],null,\"GitHub hasn't been checked yet\"]"
+V="$(mj --refresh)"
+eq "merge-plan: each PR's state; merged and closed ones drop off" "$(st "$V")" \
+  "1=ready,2=waiting,3=waiting,4=waiting,5=waiting,6=waiting,7=waiting,8=waiting,9=waiting,10=ready,11=waiting,12=waiting,15=waiting,16=waiting,17=unknown,18=ready,19=waiting,20=hold,21=waiting"
+i=0; for w in "2|draft" "3|new commits since the review" "4|merges into feat/1, not main" "5|conflicts with main" "6|Failing check: build" "7|Still running: build" "8|o checks have run" "9|hasn't reported: spec" "11|asked for changes" \
+  "12|labeled QC escalated" "15|blocking it although" "16|must be updated with main" "17|still working out" "19|no PR with this number" "20|waits for the release" "21|no reviewed commit"; do
+  [[ "$(why "$V" "${w%%|*}")" == *"${w#*|}"* ]] && i=$((i + 1)) || bad "merge-plan reason ${w}" "$(why "$V" "${w%%|*}")"; done; eq "merge-plan: every reason is in plain words" "$i" 16
+has "merge-plan: a failing check that isn't required is a note" "$(jq -r '.items[]|select(.number==10).note' <<<"$V")" "not required: lint"
+eq "merge-plan: Ready for Merge but unplanned" "$(jq -c '[.unplanned[].number]' <<<"$V")" "[40]"
+eq "merge-plan: both branches are shown" "$(jq -c '.items[]|select(.number==4)|[.target_branch,.current_target]' <<<"$V")" '["main","feat/1"]'
+C="$(jq -r .batch.command <<<"$V")"
+eq "merge-plan: the batch is the ready PRs, in order" "$(jq -c '[.batch.items[].number]' <<<"$V")" "[1,10,18]"
+check "merge-plan: no title or plan text in the command" bash -c '[[ "$1" != *pwned* && "$1" != *does* && "$1" != *$'"'\n'"'* ]]' _ "$C"
+: >"$MP/db.json.log"; mj >/dev/null; mj --refresh >/dev/null; eq "merge-plan: --json makes no GitHub calls, and --refresh reuses a check under a minute old" "$(grep -c graphql "$MP/db.json.log")" 0
+has "merge-plan: Markdown keeps a title from breaking the table" "$(mp "$BIN/merge-plan" --project acme)" '\`id\`'
+
+# reviews
+mpdb "add(pr(1)); add(pr(2, labels=['Ready for Merge'])); add(pr(3, labels=['Ready for Merge', 'UX testing skipped'])); add(pr(4, approve=[('User', 'boss', sha(4))])); add(pr(5, approve=[('User', 'boss', sha(1))])); add(pr(6, approve=[('User', 'maker', sha(6)), ('Bot', 'b', sha(6))]))"
+plan "G('R', *[P(n, review_first=True, review_why='changes a form', review_where='the review tab', review_url='https://example.com/r') for n in range(1, 7)])" >/dev/null; V="$(mj --refresh)"
+eq "merge-plan: review_first is met by the label (not with UX skipped) or another person's approval of the reviewed commit" "$(st "$V")" "1=waiting,2=ready,3=waiting,4=ready,5=waiting,6=waiting"
+eq "merge-plan: where to review" "$(jq -c '.items[0]|[.review_where,.review_url,.review_done]' <<<"$V")" '["the review tab","https://example.com/r",false]'
+
+# the command, run: order, the account, GitHub's delay after a merge, a rerun
+mpdb "add(pr(1)); add(pr(2)); add(pr(3)); add(pr(4))"
+plan "G('A', P(1), P(2, method='squash', waits_on=['widget#1']), P(3, waits_on=['widget#9'])), G('B', P(4), after_previous=True)" >/dev/null; V="$(mj --refresh)"
+eq "merge-plan: waits_on is met by an earlier PR in the same batch only" "$(st "$V")" "1=ready,2=ready,3=waiting,4=waiting"
+has "merge-plan: a later group waits for the one before" "$(why "$V" 4)" 'roup 1 ("A") has to merge first'
+C="$(jq -r .batch.command <<<"$V")"; : >"$MP/db.json.log"
+out="$(cd / && mp env -u GH_USER GITHUB_TOKEN=other bash -c "$C" 2>&1)"; eq "merge-plan command: merges the batch from any folder" "$? $(tail -1 <<<"$out")" "0 Done: this batch is merged."
+eq "merge-plan command: in order, pinned, with each method, as the project's account" "$(grep 'pr merge' "$MP/db.json.log" | tr '\n' ';')" \
+  "tok-octo pr merge 1 -R acme/widget --merge --match-head-commit $(printf %040x 1);tok-octo pr merge 2 -R acme/widget --squash --match-head-commit $(printf %040x 2);"
+has "merge-plan command: waits while GitHub works mergeability out" "$out" "waiting for GitHub"
+out="$(mp bash -c "$C" 2>&1)"; eq "merge-plan command: a rerun skips what is merged" "$? $(grep -c 'already merged' <<<"$out")" "0 2"
+eq "merge-plan passed: refused while a PR of the group is open" "$(mp "$BIN/merge-plan" passed 1 --by RM --project acme 2>&1)" "merge-plan: group 1 isn't merged yet: widget#3"
+python3 -c "import json; d = json.load(open('$MP/db.json')); d['prs']['widget#3']['state'] = 'MERGED'; json.dump(d, open('$MP/db.json', 'w'))"; rm -f "$MP/state/acme-merge-check.json"
+has "merge-plan: merged isn't enough for after_previous" "$(why "$(mj --refresh)" 4)" "hasn't been marked as passed"
+mp "$BIN/merge-plan" passed 1 --by "Repo Manager (acme)" --project acme >/dev/null
+has "merge-plan: the plan changed, so no batch from the old check" "$(mj | jq -r .batch_none_why)" "changed after the last GitHub check"
+V="$(mj --refresh)"; eq "merge-plan passed: the next group opens" "$(st "$V") $(jq -c '.groups[0]|[.check_passed,.check_passed_by]' <<<"$V")" '4=ready [true,"Repo Manager (acme)"]'
+mp "$BIN/merge-plan" export --project acme | mp "$BIN/merge-plan" set --by RM --project acme >/dev/null
+eq "merge-plan set: an unchanged group keeps its passed mark" "$(mj | jq -c '.groups[0].check_passed')" true
+
+# the command stops: each change after it was printed
+stops() { local name="$1" change="$2" want="$3" out
+  mpdb "add(pr(1)); add(pr(2)); add(pr(3))"; rm -f "$MP/state/acme-merge-plan.json"; plan "G('A', P(1), P(2), P(3))" >/dev/null
+  C="$(mj --refresh | jq -r .batch.command)"
+  python3 -c "import sys, json; sys.path.insert(0, '$MP'); from db import *
+d = json.load(open('$MP/db.json')); p = d['prs']['widget#2']
+$change
+json.dump(d, open('$MP/db.json', 'w'))"; [[ -z "${4:-}" ]] || plan "$4" >/dev/null
+  out="$(MW="${MW:-1}" mp bash -c "$C" 2>&1)"
+  eq "merge-plan command stops: $name" "$? $(jq -c '[.prs[]|select(.state=="MERGED").number]' "$MP/db.json") $(grep -c "$want" <<<"$out") $(grep -c 'STOPPED' <<<"$out")" "1 [1] 1 1"; }
+stops "a new commit" "p['headRefOid'] = sha(77)" "new commits since the review"
+stops "another branch, after the merge before it" "d['after'] = {'widget#1': [['widget#2', {'baseRefName': 'feat/9'}]]}" "merges into feat/9, not main"
+stops "a conflict caused by the merge before it" "d['after'] = {'widget#1': [['widget#2', {'mergeable': 'CONFLICTING', 'mergeStateStatus': 'DIRTY'}]]}" "conflicts with main"
+stops "a failed check" "p['commits']['nodes'][0]['commit']['statusCheckRollup']['contexts']['nodes'] = [chk('build', 'FAILURE')]" "Failing check: build"
+stops "checks still running at the time limit" "p['commits']['nodes'][0]['commit']['statusCheckRollup']['contexts']['nodes'] = [chk('build', None)]" "Still running: build (waited"
+stops "mergeability never settles" "p['settle'] = 999" "still working out whether it merges cleanly (waited"
+stops "a hold set in the plan" "" "client asked to wait" "G('A', P(1), P(2, hold='client asked to wait'), P(3))"
+stops "taken out of the plan" "" "no longer in the plan" "G('A', P(1), P(3))"
+stops "another merge method" "" "plan changed since this command" "G('A', P(1), P(2, method='squash'), P(3))"
+mpdb "add(pr(1)); add(pr(2))"; rm -f "$MP/state/acme-merge-plan.json"; plan "G('A', P(1), P(2))" >/dev/null; C="$(mj --refresh | jq -r .batch.command)"
+python3 -c "import json; d = json.load(open('$MP/db.json')); d['down'] = 1; json.dump(d, open('$MP/db.json', 'w'))"
+mp bash -c "$C" >/dev/null 2>&1; eq "merge-plan command: one failed read is retried" "$?" 0
+
+# GitHub can't be read: unknown, never ready, until a check succeeds
+mpdb "add(pr(1)); add(pr(2)); extra['down'] = 1"; V="$(mj --refresh)"
+eq "merge-plan: a failed check gives unknown, no batch, and the error" "$(st "$V") $(jq -c '[.batch, .check_error]' <<<"$V")" "1=unknown,2=unknown [null,\"couldn't read widget from GitHub\"]"
+eq "merge-plan: ... and stays that way without --refresh" "$(mj | jq -c '[.batch, (.check_error != null)]')" "[null,true]"
+eq "merge-plan: the next good check clears it" "$(mj --refresh | jq -c '[(.batch.items|length), .check_error]')" "[2,null]"
+echo '{' >"$MP/state/acme-merge-plan.json"; mp "$BIN/merge-plan" --json --project acme >/dev/null 2>&1; eq "merge-plan: a damaged plan is an error, not an empty one" "$?" 1
+check "merge-plan never merges: gh pr merge appears only in the text it prints" bash -c '[[ "$(grep -c "\"pr\", \"merge\"\|\[\"gh\", \"pr\"" "$0")" == 0 ]]' "$BIN/merge-plan"
+check "merge-plan: nothing ran from a title" test ! -e "$HOME/pwned"
+
 echo "smoke: $PASS passed, $FAIL failed"
 [[ $FAIL -eq 0 ]]

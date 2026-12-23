@@ -70,6 +70,11 @@ the CEO.
   post it first, then update the gate, else the gate shows as `maybe_stale`. Its first line must be signed ("From
   <your name>: ...") or start with "Gate correction", or the watcher can't tell it from an agent's routine comment;
   end it with `<!-- pdo:agent -->`.
+- **The merge order goes in `pdo merge-plan`,** not in a note of your own: `pdo merge-plan export` prints the plan, `set --by
+  "<your name>"` stores your edit (`pdo merge-plan --help` has the fields), and `passed <group#>` records that the combined
+  check after a group passed. Pin each PR to the commit that was reviewed, never simply to its latest one, and update the
+  pin after a re-review. Put real ordering in `waits_on` or `after_previous`: a batch passes over PRs that wait. Only the
+  human runs the merge command.
 - Refer to agents by name (`Orchestrator (<p>)`, `widget-245 export sort`-style labels), never
   by a bare herdr id.
 - Ask the human before anything that can't be undone or reaches outside this project.

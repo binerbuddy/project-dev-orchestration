@@ -324,6 +324,16 @@ watcher).
   for its interval plus an hour while not working (the orchestrator's watcher snapshot, the QC Agent's and Design
   Lead's heartbeat files, each against the loop's own transcript, whichever is newer). `pdo fleet` puts each first
   in the waiting list as `loop down: <workspace>: <reason>` with the fix; sysreport prints them. Read-only.
+- **Merge plan (2026-12-23).** `bin/merge-plan` keeps one ordered plan per project (`$PDO_STATE_DIR/<project>-merge-plan.json`,
+  written only by `set` and `passed`) and the last GitHub check beside it. A PR is `ready` only when GitHub was read and it is
+  open, not a draft, at the reviewed commit, merging into the planned branch, free of conflicts, with its required checks
+  passed (with none required: every check, and at least one), reviewed where the plan asks, and with its `waits_on` merged;
+  otherwise `waiting`, `hold` or `unknown`, with the reason. A failed read is stored, so no old command comes back.
+  Nothing in the engine merges: the human pastes the printed line, which calls `gh pr merge --match-head-commit` itself and
+  runs `merge-plan check` before each PR, because one merge changes the next. That recheck waits up to 2 minutes while
+  GitHub works mergeability out or checks run, then stops. Only names, numbers, commit ids and the method, each matched
+  against a strict pattern, reach the command; titles and plan text never do. `after_previous` needs the group before it
+  merged and marked `passed`.
 - **Loop records (2026-12-23).** Wakeups live only in the session, so a restart drops every loop, and Claude Code ends a
   loop at its maximum duration; two leads sat silent for hours after a reboot. `bin/pdo_loops.py` reads each open session's
   own `ScheduleWakeup` calls (incrementally; `loops.json` in the install-wide state dir), which hold the last tick, the
