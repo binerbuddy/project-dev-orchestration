@@ -4,7 +4,7 @@
 Usage: gate enter <repo> <issue#> --kind ux|decision --name "<what is decided>" --question "<q> | <opt> | <opt (Recommended)>"...
                   BRIEF [--desk] [--project P]
        gate ask <repo> <issue#> --question "<q> | <opt> | ..."... [--replace] [BRIEF] [--project P]
-       gate brief <repo> <issue#> BRIEF [--project P]
+       gate brief <repo> <issue#> BRIEF [--name "<what is decided>"] [--question "<q> | <opt> | ..."]... [--project P]
        gate desk <repo> <issue#> [--project P]
        gate clear <repo> <issue#> [--note TEXT] [--no-resume] [--if-revision REV] [--force] [--project P]
   BRIEF: --context "<2-3 plain sentences>" --option "<label>::<consequence>" (2 or more)
@@ -47,7 +47,9 @@ no open gate it attaches the brief to the agent's pending question instead (a pa
 paused.brief), checked as a decision; else, when the issue carries a gate label with no `gate enter`
 record (a label-only gate, which fleet lists in ux_gates), to $PDO_STATE_DIR/gate-briefs/<repo>-<n>.json,
 checked by the label's kind; else to a live agent's question (question_brief, kept until a newer
-question); with none of these, it is refused (exit 3). Fields already recorded stay unless given again (--option replaces the
+question); with none of these, it is refused (exit 3). A label-only gate has no record of what is decided, so
+there --name and --question add it (a later --question replaces the list); fleet shows them, and the issue's
+title when there is no name. On any other gate, change the questions with `gate ask`. Fields already recorded stay unless given again (--option replaces the
 list).
 
 --type T (enter): the question's type for the routing map (security, ux, product, branding, ...; a UX
@@ -62,7 +64,8 @@ clear: removes the label from the issue and the PR and records cleared_at. A pau
 session is gone can't be resumed, so clear refuses it (exit 3): restart the work through the project's
 Repo Manager; --force removes the label anyway. A paused agent is
 resumed by the orchestrator (the watcher sees the label go: reply_arrived); --note is passed to
-it as the human's answer. --no-resume closes a gate that is already answered or no longer needed without
+it as the human's answer. A --note needs a paused agent to receive it: with a live agent (answer in its tab,
+then clear without a note), or none at all, clear refuses (exit 3) and changes nothing. --no-resume closes a gate that is already answered or no longer needed without
 bringing its agent back: the pause moves to metadata paused_closed, so it leaves the waiting, resume and
 restart lists and stays hibernated (`pdo resume-agent` still can); no --force needed when its session is gone.
 --if-revision REV clears only while the gate is open and still at that revision; else nothing changes, the
@@ -271,9 +274,13 @@ def main():
                 on, kind = "question", "decision"
             else:
                 die(f"{a.repo}#{a.number} has no open gate, gate label or pending question to brief", 3)
+        if (a.name or questions) and on != "label gate":
+            die("--name and --question are for a gate that has only its label; change this one's questions with gate ask")
+        if a.name and GENERIC.match(a.name.strip()):
+            die(f"--name '{a.name}' doesn't say what is being decided (e.g. \"storage layout and sync model\")")
         if on == "label gate":
-            old = (read_json(label_file) or {}).get("brief")
-            brief = build_brief(a, old)
+            old = pdo_config.label_gate(cfg["state_dir"], a.repo, a.number)
+            brief = build_brief(a, old.get("brief"))
         elif holder is None:
             brief = build_brief(a, meta.get("question_brief") or {})
         else:
@@ -281,7 +288,9 @@ def main():
         require_brief(brief, kind)
         if on == "label gate":
             os.makedirs(os.path.dirname(label_file), exist_ok=True)
-            write_meta(label_file, {"repo": a.repo, "number": a.number, "kind": kind, "brief": brief, "at": int(time.time())})
+            rec = {"repo": a.repo, "number": a.number, "kind": kind, "name": (a.name or "").strip() or old.get("name"),
+                   "questions": questions or old.get("questions") or [], "brief": brief, "at": int(time.time())}
+            write_meta(label_file, rec)
         elif holder is None:
             meta["question_brief"] = dict(brief, at=int(time.time()))
             write_meta(meta_file, meta)
@@ -294,9 +303,9 @@ def main():
         gone = pdo_config.transcript_missing(meta)
         if gone:
             print(f"gate: warning: {a.repo}#{a.number}'s saved session is gone; clearing or answering can't resume it", file=sys.stderr)
-        print(json.dumps({"brief": "recorded", "on": on, "kind": kind, "name": gate.get("name") if on == "gate" else None,
+        print(json.dumps({"brief": "recorded", "on": on, "kind": kind, "name": gate.get("name") if on == "gate" else rec["name"] if on == "label gate" else None,
                           "transcript_missing": gone,
-                          "revision": pdo_config.label_gate_revision({"kind": kind, "brief": brief}) if on == "label gate"
+                          "revision": pdo_config.label_gate_revision(rec) if on == "label gate"
                           else pdo_config.question_revision(meta),
                           "next": "nothing re-entered: no label, comment or notification; pdo questions --json shows it"
                                   + ("; the saved session is gone, so restart the work rather than clear the gate" if gone else "")}))
@@ -363,16 +372,23 @@ def main():
                                      "resumed when the human clears it.")}))
         return
 
+    label_rec = pdo_config.label_gate(cfg["state_dir"], a.repo, a.number)
     if a.if_revision:
-        label_file = os.path.join(cfg["state_dir"], "gate-briefs", f"{a.repo}-{a.number}.json")
-        now = pdo_config.question_revision(meta) if pdo_config.gate_open(meta) else \
-            None if (meta.get("gate") or {}).get("since") else pdo_config.label_gate_revision(read_json(label_file))
+        now = pdo_config.question_revision(meta) if pdo_config.gate_open(meta) else pdo_config.label_gate_revision(label_rec)
         pz = meta.get("paused") or {}
         done = bool(pz.get("answer") or pz.get("reply")) and not a.no_resume  # answered: only closing it is left
         if done or now != a.if_revision:
             print(json.dumps({"gate": "answered" if done else "changed" if now else "not open", "revision": now}))
             die(f"{a.repo}#{a.number}: " + ("already answered" if done else f"the gate changed (now {now}): show it again"
                                            if now else "no open gate") + "; nothing was changed", pdo_config.CHANGED)
+    if a.note and not (meta.get("hibernated_at") and (meta.get("paused") or a.no_resume)):
+        live = os.path.exists(meta_file) and not meta.get("hibernated_at")
+        die(f"{a.repo}#{a.number}: " + (f"its agent isn't paused, so the note can't be delivered: answer in its tab \"{meta.get('name')}\", "
+                                       "then clear without --note" if live else
+                                       f"its agent is hibernated but not waiting for an answer: send it with pdo answer {a.repo} {a.number} "
+                                       "\"<text>\", then clear without --note" if meta.get("hibernated_at") else
+                                       "no agent is there to receive the note: post the answer as a comment on the issue, then clear without --note")
+            + "; nothing was changed", 3)
     if pdo_config.transcript_missing(meta) and not (a.force or a.no_resume):
         die(f"{a.repo}#{a.number}'s saved session is gone, so clearing can't resume it (it would only hold a memory "
             "slot): restart the work through the project's Repo Manager, or close the gate for good with --no-resume "
@@ -384,6 +400,8 @@ def main():
             gh(kind, "edit", str(n), "-R", slug, "--remove-label", LABELS[k][0])
     if gate:
         gate["cleared_at"] = int(time.time())
+    if label_rec:
+        write_meta(os.path.join(cfg["state_dir"], "gate-briefs", f"{a.repo}-{a.number}.json"), dict(label_rec, cleared_at=int(time.time())))
     if a.no_resume:
         if gate and a.note:
             gate["note"] = a.note

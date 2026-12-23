@@ -804,6 +804,7 @@ eq "fleet: queue depth" "$(jq -c '.projects[0].queue | [.eligible, .urgent]' <<<
 has "fleet: a project with no queue is reported, not fatal" "$(jq -r '.projects[1].queue.error' <<<"$out" 2>/dev/null)" "every repo is self-managed"
 eq "fleet: PRs vs cap" "$(jq -c '.projects[0].prs | [.open, .awaiting_human, .cap]' <<<"$out" 2>/dev/null)" '[2,2,10]'
 eq "fleet: a label-only gate carries its brief and what it lacks" "$(jq -c '.projects[0].ux_gates[] | select(.number == 6) | [.brief.context, .brief_missing, .transcript_missing]' <<<"$out" 2>/dev/null)" '["The prototype is up.",[],false]'
+eq "fleet: a label-only gate with no name goes by the issue's title" "$(jq -c '.projects[0].ux_gates[] | select(.number == 6) | [.name, .questions, .link, .accepts_note]' <<<"$out" 2>/dev/null)" '["a prototype",[],"https://example.com/p#c",false]'
 eq "fleet: ux_gates carry a revision and the stale mark" "$(jq -c '.projects[0].ux_gates[] | select(.number == 6) | [(.revision | test("^[0-9a-f]{12}$")), .maybe_stale, .maybe_stale_url]' <<<"$out" 2>/dev/null)" '[true,false,null]'
 eq "fleet: waiting on you ranked by impact" "$(jq -c '[.waiting_on_you[].why]' <<<"$out" 2>/dev/null)" '["merge (QC passed)","UX gate","question","QC","intake inbox"]'
 eq "fleet: rate limits per GH_USER identity" "$(jq -c '[.system.gh[] | "\(.user)=\(.graphql.remaining)"]' <<<"$out" 2>/dev/null)" '["(active gh account)=4000","gbot=4000"]'
@@ -1788,6 +1789,30 @@ for close in (False, True):
 PY
 )" "gate cleared | gate cleared | False
 None | None | False"
+# gate clear --note: only a paused agent can receive it; a live one's answer goes in its tab
+echo '{"repo":"widget","number":85,"name":"widget-85 live","session_id":"s85","gate":{"kind":"decision","name":"layout","since":50}}' >"$GQ/widget-85.json"
+before="$(cat "$GQ/widget-85.json")"; : >"$SMOKE_LOG"
+out="$("$BIN/gate" clear widget 85 --note "Q1=1" "${GP[@]}" 2>&1)"; rc=$?
+eq "gate clear --note: refused on a live agent (exit 3), nothing changed" "$rc $([[ "$before" == "$(cat "$GQ/widget-85.json")" ]] && echo same) $(grep -c 'remove-label' "$SMOKE_LOG")" "3 same 0"
+has "gate clear --note: ... saying where to answer" "$out" 'answer in its tab "widget-85 live", then clear without --note'
+eq "gate clear: without a note a live agent's gate clears" "$("$BIN/gate" clear widget 85 "${GP[@]}" | jq -r .gate)" cleared
+# a gate that has only its label: gate brief records what is decided
+eq "gate brief --name --question: recorded for a label-only gate" "$("$BIN/gate" brief widget 79 --context "The map is up." --link "https://example.com/m#1" --name "map colors" --question "Which? | Warm (Recommended) | Cool" "${GP[@]}" 2>/dev/null | jq -r .name) $(jq -c '[.name, .questions[0].question]' "$T/state/gate-briefs/widget-79.json")" 'map colors ["map colors","Which?"]'
+echo '{"repo":"widget","number":79,"name":"widget-79 map","session_id":"s85","hibernated_at":100,"paused":{"reason":"ux-gate","since":100}}' >"$GQ/widget-79.json"
+export CLAUDE_CONFIG_DIR="$CC"  # where s85's saved session is
+an() { python3 -c 'import sys, json; sys.path.insert(0, sys.argv[1]); import pdo_config as c; print(c.accepts_note(json.load(open(sys.argv[2]))))' "$BIN" "$GQ/widget-79.json"; }
+eq "gate clear --note: reaches an agent paused at a label-only gate; accepts_note says so before, not after" "$(an) $("$BIN/gate" clear widget 79 --note "Warm" "${GP[@]}" 2>/dev/null | jq -r .gate) $(gmeta 79 .paused.answer) $(an)" 'True cleared "Warm" False'
+unset CLAUDE_CONFIG_DIR
+eq "gate clear --note: accepts_note is false once the session is gone" "$(jq -c 'del(.paused.answer)' "$GQ/widget-79.json" >"$T/w79" && cp "$T/w79" "$GQ/widget-79.json"; an)" False
+rm -f "$GQ/widget-79.json"
+"$BIN/gate" brief widget 79 --context "The map is up." --link "https://example.com/m#1" --name "map colors" --question "Which? | Warm (Recommended) | Cool" "${GP[@]}" >/dev/null 2>&1
+lrev() { python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import pdo_config as c; print(c.label_gate_revision(c.label_gate(sys.argv[2], "widget", 79)))' "$BIN" "$T/state"; }
+l1="$(lrev)"; "$BIN/gate" brief widget 79 --context "Look again." "${GP[@]}" >/dev/null 2>&1; l2="$(lrev)"
+eq "gate brief: a later one keeps the name and questions, with a new revision" "$(jq -c '[.name, (.questions | length)]' "$T/state/gate-briefs/widget-79.json") $([[ "$l1" != "$l2" ]] && echo new)" '["map colors",1] new'
+check "gate brief: a generic --name is refused" bash -c '! "$0" brief widget 79 --name "design decisions" --project acme 2>/dev/null' "$BIN/gate"
+echo '{"repo":"widget","number":86,"name":"widget-86 x","session_id":"s85","gate":{"kind":"decision","name":"rows","since":50}}' >"$GQ/widget-86.json"
+check "gate brief: --question is refused on a gate with its own record" bash -c '! "$0" brief widget 86 --question "a? | b | c" --project acme 2>/dev/null' "$BIN/gate"
+eq "gate clear: a label-only gate takes no note, checks its revision, and closes its record" "$("$BIN/gate" clear widget 79 --note x "${GP[@]}" >/dev/null 2>&1; echo $?) $("$BIN/gate" clear widget 79 --if-revision "$l1" "${GP[@]}" >/dev/null 2>&1; echo $?) $("$BIN/gate" clear widget 79 --if-revision "$l2" "${GP[@]}" 2>/dev/null | jq -r .gate) $(lrev)" "3 6 cleared None"
 rm -f "$GQ"/widget-8[5-9].json
 rm -f "$T/state/agents/widget-79.json" "$T/state/agents/widget-80.json" "$T/state/agents/widget-81.json"
 bash -c 'exec -a fake/bin/watch sleep 300' & SLP=$!

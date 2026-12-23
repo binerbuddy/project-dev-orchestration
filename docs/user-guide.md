@@ -122,7 +122,8 @@ such as `--note "Q1=1; Q2=?"`: replace each `?` with an option number or your ow
 - **A paused question:** `pdo answer <repo> <n> "<text>"`.
 - **A gate** (`awaiting-ux-gate` or `awaiting-decision`, on the issue and its PR): its comment names what
   is being decided, links what to look at and lists its questions. Clear it with
-  `pdo gate clear <repo> <n> --note "Q1=2; Q2=1"`, by removing the label, or in the tab. Agents can't open a
+  `pdo gate clear <repo> <n> --note "Q1=2; Q2=1"`, by removing the label, or in the tab. While its agent
+  is live, answer in the tab: a `--note` would not reach it, so `gate clear` refuses one. Agents can't open a
   gate without its questions (`gate enter --question`) and a decision brief: a few sentences of context, two or
   more options with what each leads to, a recommendation, and a link to the exact comment or doc section (a UX
   gate needs only the context and link). `gate ask` adds questions, and `--replace` swaps them; `pdo gate brief`

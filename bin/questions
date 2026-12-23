@@ -35,7 +35,8 @@ Claude Code session is gone, so clearing or answering can't resume it: restart t
 (12 hex characters that change whenever the gate's or question's text, options, brief or link change; pass it back
 as `gate clear --if-revision` or `answer --if-revision`; null when there is nothing to guard); maybe_stale (true when
 a manager or lead commented on an open gate after its questions or brief last changed), with maybe_stale_url (that
-comment) and maybe_stale_at (epoch seconds), null otherwise.
+comment) and maybe_stale_at (epoch seconds), null otherwise; accepts_note (gates only, else null: true when
+`gate clear --note` will reach the paused agent; false on a live one, which is answered in its tab).
 Standing agents (orchestrator, QC, manager) with a question on screen are listed too. Nothing is
 written; a missing herdr only drops the live half.
 
@@ -180,7 +181,7 @@ def collect(only=None, slots=None, now=None, only_repo=None):
                             "gate": {"kind": gate.get("kind"), "name": gate.get("name")},
                             "screen": "", "desk": desk(meta), "brief": gate.get("brief"),
                             "transcript_missing": pdo_config.transcript_missing(meta),
-                            "revision": pdo_config.question_revision(meta),
+                            "revision": pdo_config.question_revision(meta), "accepts_note": pdo_config.accepts_note(meta),
                             **pdo_config.gate_stale(meta, polled_agents.get(f"{repo}#{num}")),
                             "answer": (f'at the desk: pdo resume-agent {repo} {num} --prompt "The human is at the desk." --project {p}, '
                                        f'then answer in its tab "{meta.get("name")}"') if desk(meta) else
@@ -230,6 +231,7 @@ def collect(only=None, slots=None, now=None, only_repo=None):
         r.setdefault("transcript_missing", False)
         r.setdefault("live_state", None)
         r.setdefault("revision", None)
+        r.setdefault("accepts_note", False if r.get("gate") else None)
         for k, v in pdo_config.gate_stale(None).items():
             r.setdefault(k, v)
         if len(r["questions"]) > 1:

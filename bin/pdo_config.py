@@ -387,9 +387,20 @@ def _revision(*parts):
     return hashlib.sha1(json.dumps(parts, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:12]
 
 
+def label_gate(state_dir, repo, number):
+    """What `gate brief` recorded for a label-only gate ({kind, name, questions, brief}), or {} without a record
+    or once `gate clear` closed it (a label added again later starts with no brief)."""
+    try:
+        rec = json.load(open(os.path.join(state_dir, "gate-briefs", f"{repo}-{number}.json"), encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return rec if isinstance(rec, dict) and not rec.get("cleared_at") else {}
+
+
 def label_gate_revision(rec):
-    """The revision of a label-only gate's brief (gate-briefs/<repo>-<n>.json), or None without one."""
-    return _revision("label", rec.get("kind"), rec["brief"]) if (rec or {}).get("brief") else None
+    """The revision of a label-only gate's record (label_gate), or None without a brief."""
+    return _revision("label", rec.get("kind"), rec.get("name"), rec.get("questions") or [], rec["brief"]) \
+        if (rec or {}).get("brief") else None
 
 
 def question_revision(meta, pending=None):
@@ -421,6 +432,13 @@ def gate_answered(meta, seen=None, polled_at=0):
     if meta.get("hibernated_at") and (pz.get("reply") or pz.get("answer")):
         return True
     return (seen or {}).get("gate_label") is False and (polled_at or 0) > g["since"]
+
+
+def accepts_note(meta):
+    """`gate clear --note` will reach its agent: paused with its session saved, and not answered yet. Holds for
+    a gate that has only its label too."""
+    pz = (meta or {}).get("paused") or {}
+    return bool(pz and meta.get("hibernated_at") and not (pz.get("answer") or pz.get("reply")) and not transcript_missing(meta))
 
 
 def gate_stale(meta, seen=None):

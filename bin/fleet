@@ -11,9 +11,11 @@ Enumerates every project env along PDO_CONFIG_DIRS and reports, per project: its
 and REPO_MANAGER for SELF_MANAGED_REPOS) and how to reach it; active, hibernated, stalled and
 standing agents (agent metadata in the state dir, herdr's workspace/agent lists, the watcher's last
 saved snapshot); what waits on the human (ready-for-QC and QC-complete PRs, awaiting-ux-gate issues (ux_gates,
-each with its decision brief and brief_missing, from `gate enter` or `gate brief`, and transcript_missing:
+each with its name (the issue's title when none was given), questions, decision brief and brief_missing, from
+`gate enter` or `gate brief`, and transcript_missing:
 a paused agent whose saved session is gone; revision, maybe_stale, maybe_stale_url and maybe_stale_at as in
-`pdo questions --json`: pass revision to `gate clear --if-revision`),
+`pdo questions --json`: pass revision to `gate clear --if-revision`; accepts_note: true when `gate clear --note`
+will reach its paused agent, else the note is refused or can't be delivered),
 agents with a question pending, the intake inbox, and standing loops that are down: an auth error in
 the latest reply or no tick past the loop's interval, via pdo_herdr.loops_down); the queue's eligible count; open PRs awaiting
 the human against the PR cap. System constraints: weekly and 5-hour usage (USAGE_CACHE), free memory
@@ -458,17 +460,18 @@ def project_view(cfg, workspaces, agents_by_ws, herdr_ok, gh_facts, run_queue, s
                 awaiting_by_repo[repo] += 1
         for g in f["gates"]:  # the agent's `pdo gate enter` record names the gate and what to look at
             gm = (read_json(os.path.join(state, "agents", f"{repo}-{g['number']}.json"), {}) or {})
-            gg = gm.get("gate") or {}
             # its decision brief: the `gate enter` record's, else one `gate brief` attached to a label-only gate
-            label_only = read_json(os.path.join(state, "gate-briefs", f"{repo}-{g['number']}.json"), {}) or {}
-            brief = (gg.get("brief") if pdo_config.gate_open(gm) else None) or label_only.get("brief")
-            gates.append(dict(g, repo=repo, name=gg.get("name"), link=gg.get("link"),
+            label_only = pdo_config.label_gate(state, repo, g["number"])
+            rec = pdo_config.gate_open(gm) or label_only  # a cleared gate's record says nothing about a label put back
+            brief = rec.get("brief") or label_only.get("brief")
+            gates.append(dict(g, repo=repo, name=rec.get("name") or g["title"], questions=rec.get("questions") or [],
+                              link=rec.get("link") or (brief or {}).get("link"),
                               paused=bool(gm.get("paused") and gm.get("hibernated_at")), brief=brief or None,
-                              transcript_missing=pdo_config.transcript_missing(gm),
+                              transcript_missing=pdo_config.transcript_missing(gm), accepts_note=pdo_config.accepts_note(gm),
                               revision=pdo_config.question_revision(gm) if pdo_config.gate_open(gm)
-                              else None if gg.get("since") else pdo_config.label_gate_revision(label_only),
+                              else pdo_config.label_gate_revision(label_only),
                               **pdo_config.gate_stale(gm, snap_agents.get(f"{repo}#{g['number']}")),
-                              brief_missing=pdo_config.brief_missing(brief or {"link": gg.get("link")}, g.get("kind"))))
+                              brief_missing=pdo_config.brief_missing(brief or {"link": rec.get("link")}, g.get("kind"))))
     try:
         cap = int(open(os.path.join(state, f"{p}-pr-cap"), encoding="utf-8").read().strip())
     except (OSError, ValueError):
@@ -953,7 +956,7 @@ def waiting_list(views, inboxes, loops=()):
         for x in v["ux_gates"]:
             out.append({"rank": 1, "why": ("UX gate" if x.get("kind", "ux") == "ux" else "decision gate")
                         + (" (paused)" if x.get("paused") else ""), "project": p, "item": f"{x['repo']}#{x['number']}",
-                        "title": (f"{x['name']}: " if x.get("name") else "") + x["title"], "url": x.get("link") or x["url"]})
+                        "title": (f"{x['name']}: " if x.get("name") and x["name"] != x["title"] else "") + x["title"], "url": x.get("link") or x["url"]})
         for x in v["agents"].get("paused", []):
             if x["reason"] in ("ux-gate", "decision") or x["replied"]:
                 continue  # gates are listed above; a replied agent is the orchestrator's to resume

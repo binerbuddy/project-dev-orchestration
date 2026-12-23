@@ -313,7 +313,10 @@ watcher).
   `revision` hashes what the human is asked (`pdo_config.question_revision`); `gate clear --if-revision` and
   `answer --if-revision` refuse (exit 6) when it changed or the question is already answered. Reads and writes of an
   agent's metadata in gate, answer and the watcher's replies hold a lock (`<state dir>/locks/`). `gate clear
-  --no-resume` closes a gate and leaves its agent hibernated (`paused` moves to `paused_closed`).
+  --no-resume` closes a gate and leaves its agent hibernated (`paused` moves to `paused_closed`). `gate clear
+  --note` refuses (exit 3) unless a paused agent will receive the note: on a live agent it used to be dropped. A
+  label-only gate gets its name and questions from `gate brief --name --question`, never guessed from comments
+  (fleet falls back to the issue's title), and clearing one closes its gate-briefs record (`cleared_at`).
 - **Loops that are down (2026-11-12).** A standing loop can look healthy (`[done]`) while every tick fails: an
   expired login makes each /loop wakeup print "Login expired" in 0 s (a QC Agent sat that way for 2 days with 13
   PRs waiting). `pdo_herdr.loops_down` flags a standing tab (orchestrator, QC Agent, Design Lead, intake, manager,
