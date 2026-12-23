@@ -8,6 +8,7 @@ Usage: mem-gate reserve --project P [--repo R] [--agent NAME]   check; on yes re
        mem-gate run --mb N [--agent LABEL] [--slot NAME] [--wait S] [--floor-mb F] -- <cmd...>
                                                                  a heavy job: wait for room, run, release
        mem-gate status [--json]                                  what is free and reserved now
+       mem-gate floor [MB | clear]                               show, set or drop this machine's own floor
 
 A new agent needs its repo's AGENT_MB_BY_REPO, else its project's AGENT_MB or RESOURCE_PROFILE MB
 (light 400, medium 900, heavy 1800), but takes minutes to grow into it, so a plain MemAvailable reading
@@ -19,6 +20,9 @@ project and watcher, whatever its state dir) and counts every start of the last 
 
 On yes it records the reservation and exits 0; on no it prints the numbers and exits 4, and nothing is
 recorded. The floor and the hold time are the project's (config.env sets them install-wide).
+
+This machine's own floor (floor MB) replaces the project's for every start and job, except a job's explicit
+--floor-mb, until `floor clear`. It survives a reboot, and a job already waiting follows a change within 2 s.
 
 External jobs (--mb): a process outside the engine, e.g. a CI runner's job-started hook, reserves its
 own MB under the same lock and formula, so agents and jobs see each other. Its floor is --floor-mb,
@@ -66,6 +70,42 @@ def gate_dir():
               if os.environ.get("XDG_RUNTIME_DIR") else f"/tmp/pdo-gate-{os.getuid()}")
     os.makedirs(d, mode=0o700, exist_ok=True)
     return d
+
+
+def floor_file():
+    """Where this machine's own floor is kept: with an explicit or shared gate dir, there; else in the state
+    home (the default gate dir is in a tmpfs, which a reboot empties)."""
+    if os.environ.get("PDO_GATE_DIR") or os.path.isdir(SHARED_DIR):
+        return os.path.join(gate_dir(), "floor-set.json")
+    base = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
+    return os.path.join(base, "project-dev-orchestration", "mem-gate-floor.json")
+
+
+def set_floor():
+    """This machine's own floor in MB, or None."""
+    v = read_json(floor_file(), {})
+    v = v.get("floor_mb") if isinstance(v, dict) else None
+    return v if isinstance(v, int) and v > 0 else None
+
+
+def floor_cmd(value):
+    path = floor_file()
+    if value is None:
+        print(set_floor() or "none")
+    elif value == "clear":
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+        print("mem-gate: this machine's floor cleared; the projects' own floors apply")
+    elif value.isdigit() and 512 <= int(value) <= 1048576:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        write_json(path, {"floor_mb": int(value), "at": int(time.time())})
+        print(f"mem-gate: floor set to {int(value)} MB for this machine (undo: pdo mem-gate floor clear)")
+    else:
+        print(f"mem-gate: floor takes MB (512 or more) or clear, got '{value}'", file=sys.stderr)
+        return 2
+    return 0
 
 
 def write_json(path, data):
@@ -135,7 +175,8 @@ def tree_rss_mb(root):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("action", choices=("reserve", "release", "status", "run"))
+    ap.add_argument("action", choices=("reserve", "release", "status", "run", "floor"))
+    ap.add_argument("value", nargs="?", help="floor: MB or clear")
     ap.add_argument("--project")
     ap.add_argument("--repo")
     ap.add_argument("--agent", default="")
@@ -149,6 +190,10 @@ def main():
     cut = argv.index("--") if "--" in argv else len(argv)  # run: everything after -- is the job
     a = ap.parse_args(argv[:cut])
     a.cmd = argv[cut + 1:]
+    if a.action == "floor":
+        return floor_cmd(a.value)
+    if a.value is not None:
+        ap.error(f"unexpected argument: {a.value}")
     if a.action == "run":
         if a.mb is None or not a.cmd:
             ap.error("run needs --mb N and -- <command...>")
@@ -178,7 +223,7 @@ def main():
     gated = a.action in ("reserve", "run")
     deadline = time.time() + max(a.wait, 0)
     while True:
-        rc = decide(a, cfg, d, path, need if gated else 0, floor if gated else 0,
+        rc = decide(a, cfg, d, path, need if gated else 0, (a.floor_mb or set_floor() or floor) if gated else 0,
                     hold if gated else 0, quiet=time.time() + 2 <= deadline)
         if rc != REFUSED or time.time() + 2 > deadline:
             break
@@ -257,10 +302,11 @@ def decide(a, cfg, d, path, need, floor, hold, quiet):
         avail = mem_available_mb()
         reserved = sum(r.get("mb", 0) for r in res)
         if a.action == "status":
-            out = {"gate_dir": d, "avail_mb": avail, "reserved_mb": reserved, "reservations": res}
+            own = set_floor()
+            out = {"gate_dir": d, "avail_mb": avail, "reserved_mb": reserved, "reservations": res, "set_floor_mb": own}
             print(json.dumps(out) if a.json else f"MemAvailable {avail} MB, reserved {reserved} MB by "
                   + (", ".join(f"{r['agent'] or r['project']} {r['mb']} MB" + (" (running)" if r.get("pid") else "")
-                               for r in res) or "nothing"))
+                               for r in res) or "nothing") + (f"; this machine's floor {own} MB" if own else ""))
             return 0
         if a.action == "release":
             kept = [r for r in res if r.get("agent") != a.agent]
@@ -293,7 +339,8 @@ def decide(a, cfg, d, path, need, floor, hold, quiet):
         write_json(path, res)
         if cfg is not None:  # external jobs default to the engine's floor
             try:
-                write_json(os.path.join(d, "floor.json"), {"floor_mb": floor, "at": now})
+                # the project's own floor, not set_floor()'s, so clearing that one leaves nothing behind
+                write_json(os.path.join(d, "floor.json"), {"floor_mb": int(cfg.get("spawn_mem_floor_mb") or 3072), "at": now})
             except OSError:
                 pass
         if a.action != "run":

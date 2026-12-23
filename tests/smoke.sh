@@ -1481,6 +1481,22 @@ eq "mem-gate run: the job's stdout and exit code" "$(rg run --mb 100 -- sh -c 'e
 rc=3"
 has "mem-gate run: reports the job's peak" "$(rg run --mb 100 --agent job:x -- true 2>&1)" "mem-gate run: job:x peak "
 eq "mem-gate run: released when the job ends" "$(rg status --json | jq -c .reservations)" "[]"
+# this machine's own floor
+FG="$T/floor-gate"; fgate() { PDO_GATE_DIR="$FG" PDO_MEM_AVAIL_MB="${MA:-8000}" "$BIN/mem-gate" "$@"; }
+eq "mem-gate floor: unset" "$(fgate floor)" none
+eq "mem-gate floor: before, the job fits the default floor" "$(fgate reserve --mb 3000 --agent f1 | jq -c '[.ok,.floor_mb]'; fgate release --agent f1 >/dev/null)" '[true,3072]'
+eq "mem-gate floor: set" "$(fgate floor 6144 >/dev/null; fgate floor)" 6144
+eq "mem-gate floor: refuses a job that would leave less" "$(fgate reserve --mb 3000 --agent f2 2>/dev/null | jq -c '[.ok,.floor_mb]')" '[false,6144]'
+eq "mem-gate floor: allows one that leaves enough" "$(MA=9200 fgate reserve --mb 3000 --agent f3 | jq -c '[.ok,.left_mb]'; fgate release --agent f3 >/dev/null)" '[true,6200]'
+eq "mem-gate floor: binds an agent start too" "$(fgate reserve --project acme --agent f4 2>/dev/null | jq -c '.floor_mb'; fgate release --agent f4 >/dev/null)" 6144
+eq "mem-gate floor: an explicit --floor-mb wins" "$(fgate reserve --mb 3000 --agent f5 --floor-mb 1000 | jq -c '[.ok,.floor_mb]'; fgate release --agent f5 >/dev/null)" '[true,1000]'
+eq "mem-gate floor: a waiting job gives up at its limit" "$(fgate run --mb 3000 --wait 3 -- echo ran 2>/dev/null; echo "rc=$?")" "rc=4"
+eq "mem-gate floor: status shows it" "$(fgate status | grep -c "floor 6144 MB")" 1
+for bad in 0 100 x -5; do fgate floor "$bad" >/dev/null 2>&1; eq "mem-gate floor: '$bad' refused" "$?" 2; done
+eq "mem-gate floor: a waiting job follows the undo" "$( (sleep 3; fgate floor clear >/dev/null) & fgate run --mb 3000 --wait 30 -- echo ran 2>/dev/null; wait)" ran
+eq "mem-gate floor: cleared" "$(fgate floor)" none
+eq "mem-gate floor: kept in the state home, not the tmpfs gate dir" "$(env -u PDO_GATE_DIR XDG_STATE_HOME="$T/fstate" XDG_RUNTIME_DIR="$T/frun" "$BIN/mem-gate" floor 5000 >/dev/null; jq .floor_mb "$T/fstate/project-dev-orchestration/mem-gate-floor.json")" 5000
+fgate status extra >/dev/null 2>&1; eq "mem-gate: a stray argument is refused" "$?" 2
 eq "mem-gate run: refused below the floor, and the job never runs" "$(MA=100 rg run --mb 100 --wait 0 -- echo ran 2>/dev/null; echo "rc=$?")" "rc=4"
 rg run --mb 100 --slot heavy --agent job:a -- sleep 3 2>/dev/null & sleep 1
 eq "mem-gate run: held while it runs, with its slot" "$(rg status --json | jq -c '[.reservations[] | [.agent, .slot]]')" '[["job:a","heavy"]]'

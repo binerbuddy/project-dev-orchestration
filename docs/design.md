@@ -334,6 +334,8 @@ watcher).
   - **Temporary limits.** `pdo slots N [--repo R]` lays another limit over the env's `MAX_ACTIVE` or
     `MAX_ACTIVE_BY_REPO` (`$PDO_STATE_DIR/<project>-slots`); a running watcher follows it at its next poll.
     `pdo slots clear --all` returns every project to its env. Lowering stops new starts only; running agents finish.
+  - **The machine's own floor.** `pdo mem-gate floor <MB>` replaces every project's `SPAWN_MEM_FLOOR_MB` on this
+    machine (a job's explicit `--floor-mb` still wins) and survives a reboot; `pdo mem-gate floor clear` undoes it.
   - **External jobs (2026-11-11).** A process outside the engine, e.g. a CI runner's job-started hook running as
     its own Unix user, reserves through the same gate: `mem-gate reserve --mb N --agent <label> [--hold-min M]
     [--wait S]`, and `release --agent <label>` when the job ends. That mode needs only python3's stdlib, so a copy
