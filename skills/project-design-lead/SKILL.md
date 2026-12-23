@@ -121,7 +121,13 @@ Questions reach you two ways:
        --design-lead`. It closes the menu and types the answer, and it refuses permission and tool
        prompts and a person's unsent text (exit 3). On exit 3, escalate it with your recommendation;
      - a paused gate: `pdo gate clear <r> <n> --note "<your name>, for the human: <answer>" --project <p>`.
-       For a UX gate, look at the prototype (the gate's link) before you sign it off.
+       For a UX gate, look at the prototype (the gate's link) before you sign it off. Add `--no-resume` when the
+       answer parks or drops the work, so its agent stays hibernated.
+     - a gate whose question is wrong or out of date: change it with `pdo gate ask <r> <n> --replace --question
+       "..."` and `pdo gate brief <r> <n> ...`. **Never correct or close a gate with a comment or a label edit
+       alone:** the human answers from the recorded gate, which a comment doesn't change. Post any explaining
+       comment first, then update the gate, else it shows as `maybe_stale`. Its first line must be signed ("From
+       <your name>: ...") or start with "Gate correction"; end it with `<!-- pdo:agent -->`.
 2. **Log every decision** in `log`, newest first, as one entry:
    ```
    ## <date> <repo>#<n>: <question in a few words>

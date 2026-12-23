@@ -108,7 +108,7 @@ the queue status, the P-labels and the QC labels.
 - **Gates (UX sign-off, design decisions):** push, then `pdo gate enter <repo> <n> --kind ux|decision --name "<what is
   decided>" --question "<question> | <option> | <option (Recommended)>" [--question ...]` plus a decision brief: `--context "<2-3 plain sentences: what this is and why it matters now>" --option "<label>::<what happens if chosen>"` (two or more) `--recommend "<one option's label>::<why, in one line>" --link <the exact comment or doc section, not the bare issue>` (a UX gate needs only `--context` and `--link`; `pdo gate brief` adds or fixes one without re-entering) (no engine: add
   `awaiting-ux-gate` / `awaiting-decision` to the issue and its PR by hand), then ask the same questions with your
-  question UI (never a bare "reviewed it? / Not yet"); once answered, `pdo gate clear <repo> <n>` and continue. An agent waiting on the human (a gate, a question menu, likely-fixed /
+  question UI (never a bare "reviewed it? / Not yet"); once answered, `pdo gate clear <repo> <n>` and continue. To change what an open gate asks, use `pdo gate ask --replace` and `pdo gate brief`, never a comment alone. An agent waiting on the human (a gate, a question menu, likely-fixed /
   on-hold, open blockers) is paused, after an hour for a question or gate (QUESTION_GRACE_MIN; `gate enter --desk`
   never pauses) and 10 idle minutes otherwise, and resumed first when the human replies: in the tab before then, by a comment on the issue or PR, by removing the gate label, or via `pdo answer`.
 - **Pin gh and git, never switch the account.** If the project env sets `GH_USER`, use

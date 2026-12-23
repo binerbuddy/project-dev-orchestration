@@ -129,7 +129,11 @@ such as `--note "Q1=1; Q2=?"`: replace each `?` with an option number or your ow
   adds or fixes a brief without re-entering the gate, also on a paused question with no gate or a gate that has
   only its label (fleet's `ux_gates` rows carry it). `pdo questions`
   shows the brief and names what a brief lacks, and flags a paused agent whose saved session is gone
-  ("saved session gone"): clearing it can't resume it, so restart that work instead.
+  ("saved session gone"): clearing it can't resume it, so restart that work instead. It also says when a gate
+  may be out of date (a manager or lead commented after its last update), with a link to that comment.
+  `gate clear --no-resume` closes a gate and leaves its agent paused for good, for one already answered or no longer
+  needed. `--if-revision <rev>` (also on `pdo answer`) makes an answer count only if the question is still the one
+  you were shown; tools that answer for you should pass it.
 - **A desk gate** (`gate enter --desk`, or `pdo gate desk <repo> <n>` on an open one) needs you at the tab,
   approving each step there. It is never paused; `pdo questions` shows "answer at the desk".
 

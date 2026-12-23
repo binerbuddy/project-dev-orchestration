@@ -62,6 +62,14 @@ the CEO.
   the human instead.
 - Never close a manager's home (`herdr workspace close`): close an agent's tab
   (`pdo herdr-agent close "<name>"`) and only when its own lifecycle says so.
+- **Change or close a gate only with the engine, never with a comment or a label edit alone.** The human answers
+  from the recorded gate, which a comment doesn't change. Its questions: `pdo gate ask <r> <n> --replace --question
+  "..."`; its context, options, recommendation or link: `pdo gate brief <r> <n> ...` (usually both). Closing it:
+  `pdo gate clear <r> <n> --note "<answer>"`, which resumes a paused agent, or `--no-resume` when the gate is already
+  answered or no longer needed and its agent should stay hibernated. A comment that explains the change is fine:
+  post it first, then update the gate, else the gate shows as `maybe_stale`. Its first line must be signed ("From
+  <your name>: ...") or start with "Gate correction", or the watcher can't tell it from an agent's routine comment;
+  end it with `<!-- pdo:agent -->`.
 - Refer to agents by name (`Orchestrator (<p>)`, `widget-245 export sort`-style labels), never
   by a bare herdr id.
 - Ask the human before anything that can't be undone or reaches outside this project.

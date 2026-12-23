@@ -15,6 +15,8 @@ there is none), and how to answer:
   - paused at a gate: `pdo gate clear <repo> <n> --note "<text>" --project P`;
   - a desk gate (`gate enter --desk`: the human must be at the tab): "answer at the desk", in its tab
     (resumed first with `pdo resume-agent` if it was paused before it was marked).
+A paused gate that already has its reply (an answer, a comment, or its label removed), or whose label the
+watcher's last poll found gone, isn't listed, even while its saved gate is still open.
 JSON fields per row: project; repo and issue (null for a standing agent); issue_url (always the
 GitHub issue); url (what to look at: a gate's link, else the issue) and url_kind (issue, comment,
 pr, doc or artifact); state (live, paused, held) and live_state (live rows: "menu on screen" or
@@ -29,7 +31,11 @@ command (the raw command); brief (the decision brief, {context, options [{label,
 {label, why}, link}, from `gate enter`/`gate brief`; null when none was written) and brief_missing (the
 fields it still lacks: context, options, recommendation and link for a decision or a plain question,
 context and link for a UX gate; [] when complete); transcript_missing (true when a paused agent's saved
-Claude Code session is gone, so clearing or answering can't resume it: restart the work instead).
+Claude Code session is gone, so clearing or answering can't resume it: restart the work instead); revision
+(12 hex characters that change whenever the gate's or question's text, options, brief or link change; pass it back
+as `gate clear --if-revision` or `answer --if-revision`; null when there is nothing to guard); maybe_stale (true when
+a manager or lead commented on an open gate after its questions or brief last changed), with maybe_stale_url (that
+comment) and maybe_stale_at (epoch seconds), null otherwise.
 Standing agents (orchestrator, QC, manager) with a question on screen are listed too. Nothing is
 written; a missing herdr only drops the live half.
 
@@ -121,7 +127,9 @@ def collect(only=None, slots=None, now=None, only_repo=None):
             continue
         repos = set(cfg.get("repo_root") or {}) - pdo_config.managed_elsewhere(cfg)
         state = cfg["state_dir"]
-        snap = (read_json(os.path.join(state, f"{p}-watch.json"), {}) or {}).get("agents", {})
+        polled = read_json(os.path.join(state, f"{p}-watch.json"), {}) or {}
+        snap, polled_at = polled.get("agents", {}), polled.get("polled_at") or 0
+        polled_agents = dict(polled.get("self_managed_agents") or {}, **snap)
         standing = {f"Orchestrator ({p})", f"Human Review ({p})", f"QC Agent ({p})", cfg.get("manager") or ""} - {""}
         org = cfg.get("org")
         for s in slots:
@@ -144,9 +152,11 @@ def collect(only=None, slots=None, now=None, only_repo=None):
                         "questions": (q or {}).get("questions") or [], "screen": "" if q else screen_tail(s.get("pane_id")),
                         "desk": desk(meta), "answer": ("at the desk: " if desk(meta) else "") + f'in its tab "{label}"',
                         "brief": qbrief(meta, since)})
+            if key:
+                out[-1].update(pdo_config.gate_stale(meta, polled_agents.get(key)), revision=pdo_config.question_revision(meta, q))
             g = (meta or {}).get("gate") or {}
             out[-1]["live_state"] = "menu on screen" if s.get("status") == "blocked" else "idle at its prompt"
-            if g.get("since") and not g.get("cleared_at"):
+            if g.get("since") and not g.get("cleared_at") and not pdo_config.gate_answered(meta, polled_agents.get(key), polled_at):
                 out[-1]["gate"] = {"kind": g.get("kind"), "name": g.get("name")}
                 out[-1]["url"] = g.get("link") or out[-1]["url"]
                 out[-1]["questions"] = g.get("questions") or out[-1]["questions"]
@@ -157,6 +167,8 @@ def collect(only=None, slots=None, now=None, only_repo=None):
             pz = meta.get("paused") or {}
             repo, num = meta.get("repo"), meta.get("number")
             gate = meta.get("gate") or {}
+            if pdo_config.gate_answered(meta, polled_agents.get(f"{repo}#{num}"), polled_at):
+                continue  # answered, its label gone: the orchestrator's or its manager's to finish
             if (repo in repos and gate.get("since") and not gate.get("cleared_at") and meta.get("hibernated_at")
                     and not meta.get("done_tracking") and meta.get("name") not in seen):
                 seen.add(meta.get("name"))
@@ -168,6 +180,8 @@ def collect(only=None, slots=None, now=None, only_repo=None):
                             "gate": {"kind": gate.get("kind"), "name": gate.get("name")},
                             "screen": "", "desk": desk(meta), "brief": gate.get("brief"),
                             "transcript_missing": pdo_config.transcript_missing(meta),
+                            "revision": pdo_config.question_revision(meta),
+                            **pdo_config.gate_stale(meta, polled_agents.get(f"{repo}#{num}")),
                             "answer": (f'at the desk: pdo resume-agent {repo} {num} --prompt "The human is at the desk." --project {p}, '
                                        f'then answer in its tab "{meta.get("name")}"') if desk(meta) else
                                       f'pdo gate clear {repo} {num} --note "<text>" --project {p}'})
@@ -183,7 +197,7 @@ def collect(only=None, slots=None, now=None, only_repo=None):
                         "url": f"https://github.com/{org}/{repo}/issues/{num}",
                         "questions": (q or {}).get("questions") or [],
                         "screen": "" if q else "\n".join((pz.get("detail") or "").strip().splitlines()[-8:]),
-                        "brief": pz.get("brief"), "transcript_missing": pdo_config.transcript_missing(meta), "answer": f'pdo answer {repo} {num} "<text>" --project {p}'})
+                        "brief": pz.get("brief"), "revision": pdo_config.question_revision(meta, q), "transcript_missing": pdo_config.transcript_missing(meta), "answer": f'pdo answer {repo} {num} "<text>" --project {p}'})
         held = {}  # questions held for this project's workers by any lead (its own Design Lead, a category lead)
         for lc in leads + ([cfg] if cfg.get("design_lead") and cfg["project"] not in {c["project"] for c in leads} else []):
             for key, h in (pdo_config.design_lead_state(lc).get("held") or {}).items():
@@ -215,6 +229,9 @@ def collect(only=None, slots=None, now=None, only_repo=None):
         r.setdefault("desk", False)
         r.setdefault("transcript_missing", False)
         r.setdefault("live_state", None)
+        r.setdefault("revision", None)
+        for k, v in pdo_config.gate_stale(None).items():
+            r.setdefault(k, v)
         if len(r["questions"]) > 1:
             r["answer_format"] = "Q<n>=<option number or your own words>, one per question, separated by '; '"
             fill = "; ".join(f"Q{i}={pick or '?'}" for i, pick in enumerate(
@@ -251,6 +268,8 @@ def text(rows):
             lines.append("  saved session gone: clearing or answering can't resume it; restart the work through the Repo Manager")
         if r.get("gate"):
             lines.append(f"  gate ({r['gate']['kind']}): {r['gate']['name']}" + ("  [answer at the desk]" if r.get("desk") else ""))
+        if r.get("maybe_stale"):
+            lines.append(f"  may be out of date: a manager or lead commented after its last update: {r['maybe_stale_url']}")
         if r.get("url") and r["url"] != r.get("issue_url"):
             lines.append(f"  look at ({r['url_kind']}): {r['url']}")
         if r.get("route_why"):

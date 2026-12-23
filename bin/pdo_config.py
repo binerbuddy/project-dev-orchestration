@@ -362,6 +362,75 @@ def transcript_missing(meta, config_dir=None):
     return not (sid and glob.glob(os.path.join(root, "projects", "*", f"{sid}.jsonl")))
 
 
+CHANGED = 6  # exit code of `gate clear` / `answer` --if-revision: the question changed, or is already answered
+
+
+def meta_lock(state_dir, repo, number):
+    """Hold the agent's metadata lock (<state dir>/locks/) until the returned file is closed: a read, a check
+    and a write of agents/<repo>-<n>.json as one step (bin/gate, bin/answer, bin/watch's own writes)."""
+    import fcntl
+    d = os.path.join(state_dir, "locks")
+    os.makedirs(d, exist_ok=True)
+    f = open(os.path.join(d, f"agent-{repo}-{number}.lock"), "w", encoding="utf-8")
+    fcntl.flock(f, fcntl.LOCK_EX)
+    return f
+
+
+def gate_open(meta):
+    """The agent's recorded gate (bin/gate enter) while nothing has cleared it, else None."""
+    g = (meta or {}).get("gate") or {}
+    return g if g.get("since") and not g.get("cleared_at") else None
+
+
+def _revision(*parts):
+    import hashlib
+    return hashlib.sha1(json.dumps(parts, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:12]
+
+
+def label_gate_revision(rec):
+    """The revision of a label-only gate's brief (gate-briefs/<repo>-<n>.json), or None without one."""
+    return _revision("label", rec.get("kind"), rec["brief"]) if (rec or {}).get("brief") else None
+
+
+def question_revision(meta, pending=None):
+    """What the human is being asked right now, as 12 hex characters that change when the questions, the brief
+    or the link change (and when a new gate or question replaces it). The open gate's, else the paused or live
+    question's; None when nothing is asked. pending: pending_question()'s result, when already read."""
+    meta = meta or {}
+    g = gate_open(meta)
+    if g:
+        return _revision("gate", g.get("since"), g.get("kind"), g.get("name"), g.get("link"),
+                         g.get("questions") or [], g.get("brief"))
+    q = pending or pending_question(meta.get("session_id")) or {}
+    pz = meta.get("paused") or {}
+    if pz.get("reason") == "question" and meta.get("hibernated_at"):
+        return _revision("paused", pz.get("since"), q.get("questions") or pz.get("detail"), pz.get("brief"))
+    if not q or meta.get("hibernated_at"):
+        return None
+    b = meta.get("question_brief") or None
+    return _revision("live", q.get("asked_at"), q.get("questions"),
+                     b if b and (b.get("at") or 0) >= (q.get("asked_at") or 0) else None)
+
+
+def gate_answered(meta, seen=None, polled_at=0):
+    """Its open gate no longer waits on the human: a paused agent has its reply (an answer, a comment, or the
+    label removed), or the watcher's last poll (seen: its snapshot row; polled_at) found the gate label gone."""
+    g, pz = gate_open(meta), (meta or {}).get("paused") or {}
+    if not g:
+        return False
+    if meta.get("hibernated_at") and (pz.get("reply") or pz.get("answer")):
+        return True
+    return (seen or {}).get("gate_label") is False and (polled_at or 0) > g["since"]
+
+
+def gate_stale(meta, seen=None):
+    """{maybe_stale, maybe_stale_url, maybe_stale_at}: a manager or lead commented (the watcher's gate_note)
+    after the open gate's questions or brief last changed, so the card may not show the latest wording."""
+    g, n = gate_open(meta), (seen or {}).get("gate_note") or {}
+    late = bool(g and n.get("url") and (n.get("at") or 0) > (g.get("updated_at") or g["since"]))
+    return {"maybe_stale": late, "maybe_stale_url": n["url"] if late else None, "maybe_stale_at": n["at"] if late else None}
+
+
 _CFG_CACHE = {}
 
 

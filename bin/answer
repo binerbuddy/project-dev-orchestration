@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """answer — give an agent the human's reply (a manager relaying it, or the human from a terminal).
 
-Usage: answer <repo> <issue#> "<text>" [--project P] [--design-lead]
+Usage: answer <repo> <issue#> "<text>" [--project P] [--design-lead] [--if-revision REV]
 
 A paused agent (bin/hibernate --pause): the reply is recorded (metadata paused.answer); the
 watcher reports reply_arrived and the orchestrator resumes it, ahead of all queue work, with the
@@ -13,6 +13,10 @@ intent doc is approved: bin/design-lead), and the agent is told who answered. Wi
 DESIGN_LEAD_LIVE_ANSWER=1 it may also answer a question menu on a live agent's screen: only an
 AskUserQuestion the agent's transcript shows unanswered, never a permission or tool prompt, and never
 over a person's unsent text. It presses Esc to close the menu, then types the answer.
+
+--if-revision REV: answer only while the agent still asks what the row with that "revision" showed (pdo
+questions --json); if the question changed or a paused one is already answered, nothing is recorded or
+typed, the current revision is printed and the exit code is 6.
 """
 import argparse
 import json
@@ -65,13 +69,23 @@ def main():
     ap.add_argument("text")
     ap.add_argument("--project")
     ap.add_argument("--design-lead", action="store_true")
+    ap.add_argument("--if-revision")
     a = ap.parse_args()
     cfg = pdo_config.load(a.project, "answer")
     meta_file = os.path.join(cfg["state_dir"], "agents", f"{a.repo}-{a.number}.json")
     if not os.path.exists(meta_file):
         print(f"answer: no agent metadata for {a.repo}#{a.number}", file=sys.stderr)
         sys.exit(1)
+    lock = pdo_config.meta_lock(cfg["state_dir"], a.repo, a.number)
     meta = json.load(open(meta_file, encoding="utf-8"))
+    if a.if_revision:
+        now, pz = pdo_config.question_revision(meta), meta.get("paused") or {}
+        done = bool(meta.get("hibernated_at") and (pz.get("answer") or pz.get("reply")))
+        if done or now != a.if_revision:
+            print(json.dumps({"answer": "answered" if done else "changed" if now else "nothing asked", "revision": now}))
+            print(f"answer: {a.repo}#{a.number}: " + ("already answered" if done else f"the question changed (now {now})"
+                  if now else "it asks nothing now") + "; nothing was sent", file=sys.stderr)
+            sys.exit(pdo_config.CHANGED)
     who = "The human"
     if a.design_lead:
         dl = cfg.get("design_lead")
@@ -87,6 +101,7 @@ def main():
         os.replace(meta_file + ".tmp", meta_file)
         print(json.dumps({"answer": "recorded", "next": "the orchestrator resumes it on its next tick, first in line"}))
         return
+    lock.close()
     if a.design_lead:
         dismiss_menu(cfg, meta, a.repo, a.number)
     r = subprocess.run([os.path.join(pdo_config.BIN, "resume-agent"), a.repo, str(a.number), "--project", cfg["project"],

@@ -66,6 +66,9 @@ and close.
   Design Leads) and is recorded as a dated decision in STATUS.md and on the epic issue.
 - **Mark what you post.** Every comment you post on an issue or PR ends with `<!-- pdo:agent -->`, so no
   watcher takes it for the human's reply.
+- **Change or close a gate only with `pdo gate ask --replace`, `pdo gate brief` and `pdo gate clear`,** never with a
+  comment or a label edit alone: the human answers from the recorded gate. A comment correcting one is signed on
+  its first line ("From <your name>: ...") or starts with "Gate correction".
 - **Never**: hosting, security or credential changes, money, or anything outward-facing without the
   human's explicit yes; merging PRs; closing another repo's issues.
 

@@ -804,6 +804,7 @@ eq "fleet: queue depth" "$(jq -c '.projects[0].queue | [.eligible, .urgent]' <<<
 has "fleet: a project with no queue is reported, not fatal" "$(jq -r '.projects[1].queue.error' <<<"$out" 2>/dev/null)" "every repo is self-managed"
 eq "fleet: PRs vs cap" "$(jq -c '.projects[0].prs | [.open, .awaiting_human, .cap]' <<<"$out" 2>/dev/null)" '[2,2,10]'
 eq "fleet: a label-only gate carries its brief and what it lacks" "$(jq -c '.projects[0].ux_gates[] | select(.number == 6) | [.brief.context, .brief_missing, .transcript_missing]' <<<"$out" 2>/dev/null)" '["The prototype is up.",[],false]'
+eq "fleet: ux_gates carry a revision and the stale mark" "$(jq -c '.projects[0].ux_gates[] | select(.number == 6) | [(.revision | test("^[0-9a-f]{12}$")), .maybe_stale, .maybe_stale_url]' <<<"$out" 2>/dev/null)" '[true,false,null]'
 eq "fleet: waiting on you ranked by impact" "$(jq -c '[.waiting_on_you[].why]' <<<"$out" 2>/dev/null)" '["merge (QC passed)","UX gate","question","QC","intake inbox"]'
 eq "fleet: rate limits per GH_USER identity" "$(jq -c '[.system.gh[] | "\(.user)=\(.graphql.remaining)"]' <<<"$out" 2>/dev/null)" '["(active gh account)=4000","gbot=4000"]'
 eq "fleet: agent count" "$(jq -c '.system.agents | [.herdr_total, .claude, .project_active, .self_managed_active]' <<<"$out" 2>/dev/null)" '[3,3,1,1]'
@@ -1652,6 +1653,142 @@ PY
 eq "gate brief: warns when the saved session is gone" "$(CLAUDE_CONFIG_DIR="$CC" "$BIN/gate" brief widget 82 --context "Again." --project acme 2>/dev/null | jq -c .transcript_missing) $(CLAUDE_CONFIG_DIR="$CC" "$BIN/gate" brief widget 83 --context "Again." --project acme 2>/dev/null | jq -c .transcript_missing)" "true false"
 eq "gate clear: refused (exit 3) when the saved session is gone; --force clears anyway" "$(CLAUDE_CONFIG_DIR="$CC" "$BIN/gate" clear widget 82 --project acme 2>&1 >/dev/null | grep -c 'Repo Manager') $(CLAUDE_CONFIG_DIR="$CC" "$BIN/gate" clear widget 82 --project acme >/dev/null 2>&1; echo $?) $(CLAUDE_CONFIG_DIR="$CC" "$BIN/gate" clear widget 82 --force --project acme 2>/dev/null | jq -r .gate)" "1 3 cleared"
 rm -f "$T/state/agents/widget-82.json" "$T/state/agents/widget-83.json" "$T/state/agents/widget-84.json"
+# gate revisions, stale marks, and closing an answered gate without resuming its agent
+GQ="$T/state/agents"; GP=(--project acme)
+gmeta() { jq -c "$2" "$GQ/widget-$1.json"; }
+qrev() { python3 -c 'import sys, json; sys.path.insert(0, sys.argv[1]); import pdo_config as c; print(c.question_revision(json.load(open(sys.argv[2]))))' "$BIN" "$GQ/widget-$1.json"; }
+echo '{"repo":"widget","number":85,"name":"widget-85 layout","session_id":"s85","hibernated_at":100,"gate":{"kind":"decision","name":"layout","link":"https://example.com/x#1","since":50,"questions":[{"question":"Old?","options":[{"label":"A"},{"label":"B"}]}]},"paused":{"reason":"decision","since":100}}' >"$GQ/widget-85.json"; : >"$CC/projects/-w/s85.jsonl"
+export CLAUDE_CONFIG_DIR="$CC"
+r1="$("$BIN/gate" brief widget 85 "${BR[@]}" "${GP[@]}" 2>/dev/null | jq -r .revision)"
+r2="$("$BIN/gate" ask widget 85 --replace --question "New? | A | B" "${GP[@]}" | jq -r .revision)"
+r3="$("$BIN/gate" brief widget 85 --context "Other words." "${GP[@]}" | jq -r .revision)"
+eq "gate revision: 12 hex characters, new for each change to the questions or brief" "$(printf '%s\n' "$r1" "$r2" "$r3" | grep -cE '^[0-9a-f]{12}$') $(printf '%s\n' "$r1" "$r2" "$r3" | sort -u | wc -l)" "3 3"
+"$BIN/gate" desk widget 85 "${GP[@]}" >/dev/null
+eq "gate revision: marking the desk doesn't change it" "$(qrev 85)" "$r3"
+before="$(cat "$GQ/widget-85.json")"; : >"$SMOKE_LOG"
+out="$("$BIN/gate" clear widget 85 --note "Q1=1" --if-revision "$r2" "${GP[@]}" 2>/dev/null)"; rc=$?
+eq "gate clear --if-revision: an older revision is refused (exit 6) with the current one" "$rc $(jq -r '[.gate, .revision] | join(" ")' <<<"$out")" "6 changed $r3"
+eq "gate clear --if-revision: ... with nothing changed, no label touched" "$([[ "$before" == "$(cat "$GQ/widget-85.json")" ]] && echo same) $(grep -c 'remove-label' "$SMOKE_LOG")" "same 0"
+# two clicks at the same moment: exactly one answer is taken
+"$BIN/gate" clear widget 85 --note a --if-revision "$r3" "${GP[@]}" >/dev/null 2>&1 & P1=$!
+"$BIN/gate" clear widget 85 --note b --if-revision "$r3" "${GP[@]}" >/dev/null 2>&1 & P2=$!
+wait $P1; a1=$?; wait $P2; a2=$?
+eq "gate clear --if-revision: the current one clears, two at once only once" "$(printf '%s\n' $a1 $a2 | sort | paste -sd' ') $(gmeta 85 '(.gate.cleared_at > 0) and (.paused.answer | . == "a" or . == "b")')" "0 6 true"
+check "gate: --if-revision and --no-resume only go with clear" bash -c '! "$0" ask widget 85 --question "a? | b | c" --if-revision x --project acme 2>/dev/null' "$BIN/gate"
+# --no-resume: closed for good, even with the session gone; no reply left for the orchestrator to act on
+echo '{"repo":"widget","number":87,"name":"widget-87 answered","session_id":"gone","hibernated_at":100,"gate":{"kind":"decision","name":"scope","link":"https://example.com/x#1","since":50},"paused":{"reason":"decision","since":100,"reply":{"kind":"gate cleared","at":200}}}' >"$GQ/widget-87.json"
+eq "gate clear --no-resume: closes it with the session gone, no --force" "$("$BIN/gate" clear widget 87 --no-resume --note "parked" --if-revision "$(qrev 87)" "${GP[@]}" | jq -c '[.gate, .paused, .hibernated]') $(gmeta 87 '[.paused, .paused_closed.reason, .paused_closed.note, .paused_closed.reply.kind, (.gate.cleared_at > 0), .hibernated_at]')" '["closed",false,true] [null,"decision","parked","gate cleared",true,100]'
+echo '{"repo":"widget","number":88,"name":"widget-88 blocked","session_id":"s85","hibernated_at":100,"gate":{"kind":"decision","name":"scope","since":50},"paused":{"reason":"blocked","since":100}}' >"$GQ/widget-88.json"
+"$BIN/gate" clear widget 88 --no-resume "${GP[@]}" >/dev/null
+eq "gate clear --no-resume: a pause for another reason stays" "$(gmeta 88 .paused.reason)" '"blocked"'
+# pdo answer --if-revision, on a paused question
+cp "$CC/projects/-w/s-live.jsonl" "$CC/projects/-w/s89.jsonl"
+echo '{"repo":"widget","number":89,"name":"widget-89 asks","session_id":"s89","hibernated_at":100,"paused":{"reason":"question","since":100}}' >"$GQ/widget-89.json"
+q1="$(qrev 89)"; "$BIN/gate" brief widget 89 "${BR[@]}" --link "https://example.com/d#s" "${GP[@]}" >/dev/null
+out="$("$BIN/answer" widget 89 "Accept" --if-revision "$q1" "${GP[@]}" 2>/dev/null)"; rc=$?
+eq "answer --if-revision: a changed question is refused (exit 6), nothing recorded" "$rc $(jq -r .revision <<<"$out" | grep -cx "$(qrev 89)") $(gmeta 89 .paused.answer)" "6 1 null"
+eq "answer --if-revision: the current one is recorded; a repeat is refused" "$("$BIN/answer" widget 89 "Accept" --if-revision "$(qrev 89)" "${GP[@]}" | jq -r .answer) $("$BIN/answer" widget 89 "Other" --if-revision "$(qrev 89)" "${GP[@]}" 2>/dev/null | jq -r .answer) $(gmeta 89 .paused.answer)" 'recorded answered "Accept"'
+unset CLAUDE_CONFIG_DIR
+
+eq "watch: only a manager's or lead's comment on a changed issue makes a gate note" "$(python3 - "$BIN/watch" <<'PY'
+import importlib.machinery, importlib.util, json, sys
+spec = importlib.util.spec_from_loader("watch", importlib.machinery.SourceFileLoader("watch", sys.argv[1]))
+w = importlib.util.module_from_spec(spec); spec.loader.exec_module(w)
+w.CFG.update(manager="Harbor Desk", gh_user="bot")
+yes = ["**Gate correction (#7):** Q2 is out of date.", "Gate corrected (Repo Manager (acme), 2026-01-02): wrong label",
+       "From Repo Manager (acme): use option B", "**Coordination (Repo Manager (acme)):** wait", "**Design Lead (acme) answer to the gate**",
+       "**Product/UX Lead, for the human** (intent doc)", "Note for the design (from the Repo Manager): changed",
+       "<!-- pdo:agent -->\n**Harbor Desk**: the wording changed"]
+no = ["**Design decision gate: layout**. The agent has stopped and waits for you.", "**UX gate: map**. The agent has stopped",
+      "Claimed by widget-7 map (manager: Repo Manager (acme)). Coordinate through that manager.", "Agent QC findings (round 1)",
+      "Pushed the fix; the Design Lead asked for it.", "Per Design Lead (acme), option B is built.", "Looks good to me", "", None]
+print([bool(w.lead_comment(b)) for b in yes], [bool(w.lead_comment(b)) for b in no])
+print([w.agent_comment(b) for b in yes[:2]])  # a correction is never taken for the human's reply
+calls = []
+def comments(*rows):
+    def run(args, timeout=60):
+        calls.append(args[2]); return json.dumps([dict(zip(("url", "body", "at", "by", "assoc"), r)) for r in rows])
+    return run
+meta = {"gate": {"since": 1767225600}}  # 2026-01-01T00:00:00Z
+late, early = "2026-01-02T00:00:00Z", "2025-12-31T00:00:00Z"
+note = lambda issue_at, pr_at=None, old=None: w.gate_note("o", "r", 7, meta, {"updated_at": issue_at}, {"number": 9, "updated_at": pr_at} if pr_at else None, old or {})
+w.run = comments(("u1", yes[0], late, "bot", "NONE"), ("u2", no[0], "2026-01-03T00:00:00Z", "bot", "NONE"))
+print(note(early)[0], len(calls))                     # nothing changed since the gate: no call
+n, key = note(late); print(n["url"], len(calls))      # one call
+print(note(late, old={"gate_note": n, "gate_note_key": key})[0]["url"], len(calls))  # same state: no call
+note(late, late); print(len(calls))                   # the PR changed too: both are read
+w.run = comments(("u3", yes[0], late, "stranger", "NONE")); print(note(late)[0])     # an outsider's comment never counts
+w.run = lambda *a, **k: json.dumps([{"url": "u4", "body": yes[0], "at": late, "by": "app[bot]", "bot": True, "assoc": "NONE"}])
+print(note(late)[0]["url"])                           # an agent posting as the repo's GitHub App does
+w.run = lambda *a, **k: ""; print(note(late, old={"gate_note": n}) == (n, None))      # a failed read keeps the last, retried next poll
+print(w.gate_note("o", "r", 7, {"gate": {"since": 1, "cleared_at": 2}}, {"updated_at": late}, None, {}))
+PY
+)" "[True, True, True, True, True, True, True, True] [False, False, False, False, False, False, False, False, False]
+[True, True]
+None 0
+u1 1
+u1 1
+3
+None
+u4
+True
+(None, None)"
+
+eq "questions: answered or label-less gates aren't listed; a later manager comment marks one maybe_stale" "$(python3 - "$BIN" "$T/gsq" <<'PY'
+import importlib.machinery, importlib.util, json, os, sys
+spec = importlib.util.spec_from_loader("questions", importlib.machinery.SourceFileLoader("questions", sys.argv[1] + "/questions"))
+q = importlib.util.module_from_spec(spec); spec.loader.exec_module(q)
+state = sys.argv[2]; os.makedirs(state + "/agents")
+q.pdo_config.projects = lambda: ["acme"]
+q.pdo_config.try_load = lambda p: ({"project": p, "org": "o", "repo_root": {"widget": "/x"}, "state_dir": state}, None)
+q.pdo_config.managed_elsewhere = lambda cfg: set()
+q.pdo_config.pending_question = lambda sid, config_dir=None: None
+snap = {}
+def agent(n, paused=None, row=None, **gate):
+    m = {"repo": "widget", "number": n, "name": f"widget-{n} x", "hibernated_at": 100, "paused": dict({"reason": "decision", "since": 100}, **(paused or {})),
+         "gate": dict({"kind": "decision", "name": f"g{n}", "since": 50, "questions": []}, **gate)}
+    json.dump(m, open(f"{state}/agents/widget-{n}.json", "w")); snap[f"widget#{n}"] = row or {}
+note = {"url": "https://example.com/c#1", "at": 80}
+agent(1, row={"gate_label": True})
+agent(2, paused={"reply": {"kind": "gate cleared", "at": 1}})            # label removed, recorded by the watcher
+agent(3, paused={"answer": "Q1=1"})                                       # answered, not resumed yet
+agent(4, row={"gate_label": False})                                       # the last poll found no label
+agent(5, row={"gate_label": None})                                        # the lookup failed: still listed
+agent(6, row={"gate_label": True, "gate_note": note})                     # a manager commented later
+agent(7, row={"gate_label": True, "gate_note": note}, updated_at=90)      # ... and the gate was then updated
+agent(8, row={"gate_label": False}, since=300)                            # entered after the last poll
+json.dump({"polled_at": 200, "agents": snap}, open(state + "/acme-watch.json", "w"))
+rows = sorted(q.collect(slots=[], now=400), key=lambda r: r["issue"])
+print([(r["issue"], r["maybe_stale"], r["maybe_stale_url"], r["maybe_stale_at"], len(r["revision"])) for r in rows])
+print([ln.strip() for ln in q.text(rows).splitlines() if "out of date" in ln])
+live = [{"name": "widget-4 x", "status": "blocked", "agent": {"agent": "claude"}, "pane_id": None}]
+m = json.load(open(state + "/agents/widget-4.json")); m["hibernated_at"] = m["paused"] = None; json.dump(m, open(state + "/agents/widget-4.json", "w"))
+print([(r["issue"], r.get("gate")) for r in q.collect(slots=live, now=400) if r["issue"] == 4])  # its menu is still up, but not as a gate
+PY
+)" "[(1, False, None, None, 12), (5, False, None, None, 12), (6, True, 'https://example.com/c#1', 80, 12), (7, False, None, None, 12), (8, False, None, None, 12)]
+['may be out of date: a manager or lead commented after its last update: https://example.com/c#1']
+[(4, None)]"
+
+eq "watch: a gate closed while a poll runs isn't undone by the poll's older copy" "$(python3 - "$BIN/watch" "$T/ums" <<'PY'
+import importlib.machinery, importlib.util, json, os, sys
+spec = importlib.util.spec_from_loader("watch", importlib.machinery.SourceFileLoader("watch", sys.argv[1]))
+w = importlib.util.module_from_spec(spec); spec.loader.exec_module(w)
+w.STATE_DIR = sys.argv[2]; os.makedirs(w.STATE_DIR + "/agents"); w.PR_INDEX = {}
+w.foreign_claim = lambda m: False
+f = w.STATE_DIR + "/agents/widget-1.json"
+def put(**kw): json.dump(dict({"repo": "widget", "number": 1, "hibernated_at": 100, "paused": {"reason": "decision", "since": 100}}, **kw), open(f, "w"))
+def run(args, timeout=60):
+    if close: put(paused=None, paused_closed={"reason": "decision"})  # `gate clear --no-resume` lands mid-poll
+    return '{"state": "open", "labels": []}'
+w.run = run
+kind = lambda m: ((m.get("paused") or {}).get("reply") or {}).get("kind")
+for close in (False, True):
+    put(); row = w.hibernated_agents("o", {"widget"}, set())["widget#1"]
+    print(kind(row), "|", kind(json.load(open(f))), "|", row["gate_label"])
+PY
+)" "gate cleared | gate cleared | False
+None | None | False"
+rm -f "$GQ"/widget-8[5-9].json
 rm -f "$T/state/agents/widget-79.json" "$T/state/agents/widget-80.json" "$T/state/agents/widget-81.json"
 bash -c 'exec -a fake/bin/watch sleep 300' & SLP=$!
 ASD="$("$BIN/project-env" --project acme PDO_STATE_DIR)"; echo '{"pid":'$SLP'}' >"$ASD/acme-watch.lock"

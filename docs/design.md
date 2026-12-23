@@ -303,6 +303,17 @@ watcher).
   Manager, and `resume-agent` refuses it (exit 5) unless `--fresh`. `questions --json` gives each row `brief`
   (or null), `brief_missing` and `transcript_missing` (a paused agent whose saved session is gone can't be resumed
   by clearing its gate).
+  Stale gates (2026-12-23): a human answered an outdated card, because a manager had corrected the question in a
+  comment only, and answered gates stayed listed, because their label was removed but the saved gate stayed open.
+  `bin/questions` now drops a paused gate that has its reply, and any gate whose label the last poll found gone
+  (`gate_label` on the snapshot's agent rows; unknown keeps it listed). `maybe_stale`, `maybe_stale_url` and
+  `maybe_stale_at` (questions rows, fleet's ux_gates) mark an open gate a manager or lead commented on after
+  `gate.updated_at`. The watcher goes by the first line (`lead_comment`:
+  a signature, or "Gate correction"), and reads comments only when the issue's or PR's `updated_at` moved.
+  `revision` hashes what the human is asked (`pdo_config.question_revision`); `gate clear --if-revision` and
+  `answer --if-revision` refuse (exit 6) when it changed or the question is already answered. Reads and writes of an
+  agent's metadata in gate, answer and the watcher's replies hold a lock (`<state dir>/locks/`). `gate clear
+  --no-resume` closes a gate and leaves its agent hibernated (`paused` moves to `paused_closed`).
 - **Loops that are down (2026-11-12).** A standing loop can look healthy (`[done]`) while every tick fails: an
   expired login makes each /loop wakeup print "Login expired" in 0 s (a QC Agent sat that way for 2 days with 13
   PRs waiting). `pdo_herdr.loops_down` flags a standing tab (orchestrator, QC Agent, Design Lead, intake, manager,

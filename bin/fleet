@@ -12,7 +12,8 @@ and REPO_MANAGER for SELF_MANAGED_REPOS) and how to reach it; active, hibernated
 standing agents (agent metadata in the state dir, herdr's workspace/agent lists, the watcher's last
 saved snapshot); what waits on the human (ready-for-QC and QC-complete PRs, awaiting-ux-gate issues (ux_gates,
 each with its decision brief and brief_missing, from `gate enter` or `gate brief`, and transcript_missing:
-a paused agent whose saved session is gone),
+a paused agent whose saved session is gone; revision, maybe_stale, maybe_stale_url and maybe_stale_at as in
+`pdo questions --json`: pass revision to `gate clear --if-revision`),
 agents with a question pending, the intake inbox, and standing loops that are down: an auth error in
 the latest reply or no tick past the loop's interval, via pdo_herdr.loops_down); the queue's eligible count; open PRs awaiting
 the human against the PR cap. System constraints: weekly and 5-hour usage (USAGE_CACHE), free memory
@@ -432,6 +433,8 @@ def project_view(cfg, workspaces, agents_by_ws, herdr_ok, gh_facts, run_queue, s
 
     # PR index by (repo, branch), and what waits on the human
     pr_by_branch, qc_ready, qc_done, gates, open_total, awaiting = {}, [], [], [], 0, 0
+    snap = read_json(os.path.join(state, f"{p}-watch.json"), {}) or {}
+    snap_agents = dict(snap.get("self_managed_agents") or {}, **(snap.get("agents") or {}))
     merge_ready, escalated = [], []
     awaiting_by_repo = {r: 0 for r in sorted(managed)}  # the PR cap applies per repo
     for repo in sorted(repos):
@@ -457,11 +460,14 @@ def project_view(cfg, workspaces, agents_by_ws, herdr_ok, gh_facts, run_queue, s
             gm = (read_json(os.path.join(state, "agents", f"{repo}-{g['number']}.json"), {}) or {})
             gg = gm.get("gate") or {}
             # its decision brief: the `gate enter` record's, else one `gate brief` attached to a label-only gate
-            brief = (gg.get("brief") if gg.get("since") and not gg.get("cleared_at") else None) or \
-                ((read_json(os.path.join(state, "gate-briefs", f"{repo}-{g['number']}.json"), {}) or {}).get("brief"))
+            label_only = read_json(os.path.join(state, "gate-briefs", f"{repo}-{g['number']}.json"), {}) or {}
+            brief = (gg.get("brief") if pdo_config.gate_open(gm) else None) or label_only.get("brief")
             gates.append(dict(g, repo=repo, name=gg.get("name"), link=gg.get("link"),
                               paused=bool(gm.get("paused") and gm.get("hibernated_at")), brief=brief or None,
                               transcript_missing=pdo_config.transcript_missing(gm),
+                              revision=pdo_config.question_revision(gm) if pdo_config.gate_open(gm)
+                              else None if gg.get("since") else pdo_config.label_gate_revision(label_only),
+                              **pdo_config.gate_stale(gm, snap_agents.get(f"{repo}#{g['number']}")),
                               brief_missing=pdo_config.brief_missing(brief or {"link": gg.get("link")}, g.get("kind"))))
     try:
         cap = int(open(os.path.join(state, f"{p}-pr-cap"), encoding="utf-8").read().strip())
@@ -469,8 +475,6 @@ def project_view(cfg, workspaces, agents_by_ws, herdr_ok, gh_facts, run_queue, s
         cap = PR_CAP_DEFAULT
 
     # agents: live places (tabs or old-layout workspaces) labelled <Repo>-<n> <brief>, then hibernated metadata
-    snap = read_json(os.path.join(state, f"{p}-watch.json"), {}) or {}
-    snap_agents = dict(snap.get("self_managed_agents") or {}, **(snap.get("agents") or {}))
     snap_age = None
     try:
         snap_age = int((time.time() - os.path.getmtime(os.path.join(state, f"{p}-watch.json"))) / 60)

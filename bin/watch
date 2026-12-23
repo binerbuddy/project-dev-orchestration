@@ -83,11 +83,17 @@ tab) never pauses. A paused agent's
 reply (gate or parked label removed, last blocker closed, a trusted comment since the pause,
 bin/answer) fires reply_arrived once and puts it in resume_queue, served before the queue.
 
+Gates: each agent row carries gate_label (whether the issue carries a gate label; null when unknown) and
+gate_note {url, at}: the latest comment a manager or lead wrote on its issue or PR since the open gate last
+changed. pdo questions and pdo fleet turn them into "no longer waiting" and maybe_stale. The comments are
+read only when the issue or PR changed since the last poll.
+
 Claims: unless --peek, finished agents (closed out, or hibernated and then merged/closed) whose
 issue still carries the managed-by claim label get it removed with bin/claim --release (quiet
 events 'claim_released' / 'claim_release_failed').
 """
 import argparse
+import calendar
 import hashlib
 import json
 import os
@@ -233,6 +239,58 @@ def restore_agent_names(everyone=False):
                 print(f"watch: warning: agent name {r['name']} for \"{r['label']}\" not set: {r['why']}", file=sys.stderr)
 
 
+ISSUE_JQ = "{state, labels: [.labels[].name], updated_at}"
+GATE_CORRECTION = re.compile(r"^[\s#*>_]*gate correct(ion|ed)\b", re.I)
+_LEAD = r"(?!(?:Per|As|For|To|Ask|Asked|Waiting|See)\b)(?:Repo Manager|CEO|(?:[A-Z][\w./-]* ){0,3}Lead)\b"
+# a manager's or lead's comment by its first line: signed at the start ("From Repo Manager (x): ...") or in
+# parentheses ("Coordination (Repo Manager (x)): ..."). Everyone posts with the same GitHub login.
+LEAD_SIGNED = re.compile(rf"^[\s#*>_]*(?:From\s+(?:the\s+)?)?{_LEAD}|\((?:from\s+)?(?:the\s+)?{_LEAD}")
+ROUTINE = re.compile(r"^[\s#*>_]*(Claimed by|UX gate|Design decision gate|Agent QC|QC feedback|Review triage)\b", re.I)
+
+
+def lead_comment(body):
+    """A manager or lead wrote this comment (or it corrects a gate), going by its first line; never the
+    gate's own comment, a claim, or QC and review rounds."""
+    first = next((ln for ln in (body or "").splitlines() if ln.strip() and not ln.strip().startswith("<!--")), "")[:300]
+    names = {CFG.get("manager"), (CFG.get("design_lead") or {}).get("name"), *(CFG.get("repo_manager") or {}).values()} - {None, ""}
+    return bool(first and not ROUTINE.search(first)
+                and (GATE_CORRECTION.search(first) or LEAD_SIGNED.search(first)
+                     or re.match(r"^[\s#*>_]*(?:From\s+)?(?:" + "|".join(map(re.escape, sorted(names))) + ")", first) and names))
+
+
+def epoch(iso):
+    try:
+        return calendar.timegm(time.strptime(iso or "", "%Y-%m-%dT%H:%M:%SZ"))
+    except ValueError:
+        return 0
+
+
+def gate_note(org, repo, num, meta, issue, pr, old):
+    """(gate_note, gate_note_key) for an agent's open gate: the latest lead_comment on its issue or PR since
+    the gate last changed. Costs no call while neither has changed since the gate did, or since the last poll."""
+    g = pdo_config.gate_open(meta)
+    if not g:
+        return None, None
+    since = g.get("updated_at") or g["since"]
+    changed = {num: issue.get("updated_at"), (pr or {}).get("number"): (pr or {}).get("updated_at")}
+    changed = {n: at for n, at in changed.items() if n and epoch(at) > since}
+    key = json.dumps([since, sorted(changed.items())])
+    if not changed or key == old.get("gate_note_key"):
+        return (old.get("gate_note") if changed else None), key
+    login, found = CFG.get("gh_user") or "", []  # an agent may post as a GitHub App the repo installed (a bot)
+    for n in changed:
+        raw = run(["gh", "api", f"repos/{org}/{repo}/issues/{n}/comments?since={time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(since))}"
+                   "&per_page=100", "--jq", "[.[] | {url: .html_url, body: .body[:600], at: .updated_at, "
+                   "by: .user.login, bot: (.user.type == \"Bot\"), assoc: .author_association}]"])
+        try:
+            found += [c for c in json.loads(raw) if epoch(c["at"]) > since and lead_comment(c["body"])
+                      and (c["assoc"] in TRUSTED or c.get("bot") or (login and c["by"] == login))]
+        except (ValueError, KeyError, TypeError):
+            return old.get("gate_note"), None  # the read failed: try again next poll
+    last = max(found, key=lambda c: epoch(c["at"]), default=None)
+    return ({"url": last["url"], "at": epoch(last["at"])} if last else None), key
+
+
 def agents(org, repos, prev):
     out = {}
     held = set((pdo_config.design_lead_state(CFG).get("held") or {}) if CFG.get("design_lead") else ())
@@ -266,7 +324,7 @@ def agents(org, repos, prev):
         status = a.get("agent_status") or ("gone" if not pane else w.get("status") or "unknown")
         question = any(q in tail for q in QUESTION_MARKERS) or status == "blocked"
         issue = json.loads(run(["gh", "api", f"repos/{org}/{repo}/issues/{num}", "--jq",
-                                "{state, labels: [.labels[].name]}"]) or "{}")
+                                ISSUE_JQ]) or "{}")
         issue_labels = {l.lower() for l in issue.get("labels", [])}
         likely_fixed = "likely-fixed" in issue_labels
         meta = spawn_meta(repo, num)
@@ -303,17 +361,32 @@ def agents(org, repos, prev):
             "pause_refused": old.get("pause_refused") if old.get("digest") == digest else None,
         }
         a = out[key]
+        a["gate_label"] = bool(set(GATE_LABELS.values()) & issue_labels) if issue.get("state") else None
+        a["gate_note"], a["gate_note_key"] = gate_note(org, repo, num, meta, issue, pr, old)
         a["design_lead_held"] = key in held  # handed to the Design Lead by peer message (bin/design-lead ask)
         if a["design_lead_held"]:
             a["stalled"] = False
         if status in ("idle", "done"):
             a["git_hold"] = pdo_config.git_hold(a["worktree"], pr.get("head_sha") if pr and pr["state"] == "OPEN" else None)
         classify(a)
-    out.update(hibernated_agents(org, repos, set(out)))
+    out.update(hibernated_agents(org, repos, set(out), prev))
     return out
 
 
-def hibernated_agents(org, repos, seen):
+def update_meta(path, change):
+    """Re-read an agent's metadata under its lock, apply change(meta) and save it unless that returns False:
+    a poll takes seconds, and bin/gate or bin/answer may have written it meanwhile. Returns what is on disk."""
+    repo, num = os.path.basename(path)[:-len(".json")].rsplit("-", 1)
+    with pdo_config.meta_lock(STATE_DIR, repo, num):
+        meta = json.load(open(path, encoding="utf-8"))
+        if change(meta) is not False:
+            with open(path + ".tmp", "w", encoding="utf-8") as fh:
+                json.dump(meta, fh, indent=1)
+            os.replace(path + ".tmp", path)
+    return meta
+
+
+def hibernated_agents(org, repos, seen, prev=None):
     """Agents released by bin/hibernate: no workspace, but their PR/issue are still tracked so
     qc_complete / pr_merged fire and they stay listed under QC in waiting_on_you."""
     out = {}
@@ -328,16 +401,14 @@ def hibernated_agents(org, repos, seen):
             continue
         pr = dict(PR_INDEX[(repo, meta["branch"])]) if (repo, meta.get("branch")) in PR_INDEX else None
         issue = json.loads(run(["gh", "api", f"repos/{org}/{repo}/issues/{num}", "--jq",
-                                "{state, labels: [.labels[].name]}"]) or "{}")
+                                ISSUE_JQ]) or "{}")
         issue_ok = bool(issue.get("state"))  # the lookup failed: no labels known, so none "removed"
         ilabels = {l.lower() for l in issue.get("labels", [])}
         if (pr and pr["state"] in ("MERGED", "CLOSED")) or (issue.get("state") == "closed" and not (pr and pr["state"] == "OPEN")):
             # reported once more (so pr_merged can fire), then dropped from tracking for good
-            meta["done_tracking"] = True
-            mf = os.path.join(STATE_DIR, "agents", f)
-            with open(mf + ".tmp", "w", encoding="utf-8") as fh:
-                json.dump(meta, fh, indent=1)
-            os.replace(mf + ".tmp", mf)
+            meta = update_meta(os.path.join(STATE_DIR, "agents", f), lambda m: m.update(done_tracking=True) if m.get("hibernated_at") else False)
+            if not meta.get("hibernated_at"):
+                continue  # resumed meanwhile
         paused = meta.get("paused")
         if paused and not meta.get("done_tracking") and issue_ok:
             old = paused.get("reply")
@@ -351,15 +422,19 @@ def hibernated_agents(org, repos, seen):
             else:
                 reply = old
             if reply != old:
-                if reply:
-                    paused["reply"] = reply
-                else:
-                    paused.pop("reply", None)
-                    paused["false_reply"] = {"kind": old.get("kind"), "url": old.get("url"), "at": int(time.time())}
-                mf = os.path.join(STATE_DIR, "agents", f)
-                with open(mf + ".tmp", "w", encoding="utf-8") as fh:
-                    json.dump(meta, fh, indent=1)
-                os.replace(mf + ".tmp", mf)
+                def record(m, was=json.dumps(paused, sort_keys=True), reply=reply, old=old):
+                    pz = m.get("paused")
+                    if json.dumps(pz, sort_keys=True) != was:
+                        return False  # answered, closed or resumed since it was read: that wins
+                    if reply:
+                        pz["reply"] = reply
+                    else:
+                        pz.pop("reply", None)
+                        pz["false_reply"] = {"kind": old.get("kind"), "url": old.get("url"), "at": int(time.time())}
+                meta = update_meta(os.path.join(STATE_DIR, "agents", f), record)
+                paused = meta.get("paused")
+                if not meta.get("hibernated_at"):
+                    continue  # resumed meanwhile: the next poll finds its tab
         out[key] = {
             "repo": repo, "number": num, "brief": (meta.get("name") or "").split(" ", 1)[-1],
             "workspace": meta.get("name"), "workspace_id": None, "pane_id": None,
@@ -374,7 +449,9 @@ def hibernated_agents(org, repos, seen):
             "changed_at": meta["hibernated_at"], "session_id": meta.get("session_id"), "hibernated": True,
             "idle_reason": f"paused: {paused['reason']}" if paused else "hibernated", "paused": paused,
             "decision_gate": "awaiting-decision" in ilabels, "gate": meta.get("gate"),
+            "gate_label": bool(set(GATE_LABELS.values()) & ilabels) if issue_ok else None,
         }
+        out[key]["gate_note"], out[key]["gate_note_key"] = gate_note(org, repo, num, meta, issue, pr, (prev or {}).get(key, {}))
     return out
 
 
@@ -416,7 +493,7 @@ AGENT_MARK = "<!-- pdo:agent -->"
 AGENT_TEXT = re.compile(
     r"<!--\s*pdo[:\s]|^\s*\*\*(UX gate|Design decision gate)\b|The agent has stopped and waits for you|"
     r"To let it continue: reply here|^\s*\*\*Open (design )?decisions\b|listed here so they can be answered|"
-    r"I've copied (the|its) questions|^\s*(Agent QC findings|QC feedback) \(round \d+\)|^\s*From [^\n:]{1,80}:",
+    r"I've copied (the|its) questions|^[\s#*>_]*Gate correct(ion|ed)\b|^\s*(Agent QC findings|QC feedback) \(round \d+\)|^\s*From [^\n:]{1,80}:",
     re.I | re.M)
 
 
@@ -826,7 +903,7 @@ PRS_Q = """query($o:String!,$r:String!){rateLimit{remaining} repository(owner:$o
   open: pullRequests(states:OPEN,first:100){nodes{...f
     reviews(states:CHANGES_REQUESTED,last:5){nodes{databaseId url body submittedAt authorAssociation author{login}}}}}
   done: pullRequests(states:[MERGED,CLOSED],first:40,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{...f}}}}
-fragment f on PullRequest{number state isDraft url headRefName headRefOid baseRefName mergeable labels(first:30){nodes{name}}}"""
+fragment f on PullRequest{number state isDraft url headRefName headRefOid baseRefName mergeable updatedAt labels(first:30){nodes{name}}}"""
 
 
 def load_pr_index(org, repos):
@@ -852,7 +929,7 @@ def load_pr_index(org, repos):
             idx[(repo, n["headRefName"])] = {
                 "number": n["number"], "state": n["state"], "draft": n["isDraft"], "url": n["url"],
                 "labels": [l["name"] for l in n["labels"]["nodes"]], "mergeable": n.get("mergeable"),
-                "base": n.get("baseRefName"), "head_sha": n.get("headRefOid")}
+                "base": n.get("baseRefName"), "head_sha": n.get("headRefOid"), "updated_at": n.get("updatedAt")}
         for n in d["open"]["nodes"]:
             revs = (n.get("reviews") or {}).get("nodes") or []
             if revs:

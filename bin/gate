@@ -6,7 +6,7 @@ Usage: gate enter <repo> <issue#> --kind ux|decision --name "<what is decided>" 
        gate ask <repo> <issue#> --question "<q> | <opt> | ..."... [--replace] [BRIEF] [--project P]
        gate brief <repo> <issue#> BRIEF [--project P]
        gate desk <repo> <issue#> [--project P]
-       gate clear <repo> <issue#> [--note TEXT] [--force] [--project P]
+       gate clear <repo> <issue#> [--note TEXT] [--no-resume] [--if-revision REV] [--force] [--project P]
   BRIEF: --context "<2-3 plain sentences>" --option "<label>::<consequence>" (2 or more)
          --recommend "<an option's label>::<why, one line>" --link <deep link>, or --brief-file F (JSON)
 
@@ -27,7 +27,9 @@ answer from the digest: `gate clear --note "Q1=2; Q2=1"`. A bare "reviewed it? g
 not a question; a UX sign-off asks "Approve <what> as shown? | Approve (Recommended) | Changes needed".
 --name says what is being decided (e.g. "storage layout and sync model"); a generic name such as
 "design decisions" is refused. `gate ask` adds questions to a gate already open (after the ones it
-has; --replace drops those first).
+has; --replace drops those first). To change what an open gate asks, use `gate ask --replace` and `gate brief`,
+never a comment or a label edit alone: the human answers from the recorded gate, which a comment doesn't change.
+Each change gives the gate a new "revision" (printed here, and on its pdo questions and pdo fleet rows).
 
 The decision brief (required by enter, and by ask on a gate that has none yet) tells the human what is being
 asked without opening the issue. It is recorded as metadata gate.brief {context, options [{label, consequence}],
@@ -60,7 +62,11 @@ clear: removes the label from the issue and the PR and records cleared_at. A pau
 session is gone can't be resumed, so clear refuses it (exit 3): restart the work through the project's
 Repo Manager; --force removes the label anyway. A paused agent is
 resumed by the orchestrator (the watcher sees the label go: reply_arrived); --note is passed to
-it as the human's answer. The human can also clear a gate by removing the label or replying in
+it as the human's answer. --no-resume closes a gate that is already answered or no longer needed without
+bringing its agent back: the pause moves to metadata paused_closed, so it leaves the waiting, resume and
+restart lists and stays hibernated (`pdo resume-agent` still can); no --force needed when its session is gone.
+--if-revision REV clears only while the gate is open and still at that revision; else nothing changes, the
+current revision is printed and the exit code is 6. The human can also clear a gate by removing the label or replying in
 the agent's tab before it pauses.
 """
 import argparse
@@ -207,6 +213,8 @@ def main():
     ap.add_argument("--question", action="append", default=[])
     ap.add_argument("--replace", action="store_true")
     ap.add_argument("--force", action="store_true")
+    ap.add_argument("--no-resume", action="store_true")
+    ap.add_argument("--if-revision")
     ap.add_argument("--context")
     ap.add_argument("--option", action="append", default=[])
     ap.add_argument("--recommend")
@@ -214,9 +222,12 @@ def main():
     ap.add_argument("--type")
     ap.add_argument("--project")
     a = ap.parse_args()
+    if (a.no_resume or a.if_revision) and a.action != "clear":
+        die("--no-resume and --if-revision go with clear")
     cfg = pdo_config.load(a.project, "gate")
     slug = f"{cfg['org']}/{a.repo}"
     meta_file = os.path.join(cfg["state_dir"], "agents", f"{a.repo}-{a.number}.json")
+    lock = pdo_config.meta_lock(cfg["state_dir"], a.repo, a.number)  # noqa: F841 - held until exit
     meta = json.load(open(meta_file, encoding="utf-8")) if os.path.exists(meta_file) else {"repo": a.repo, "number": a.number}
     pr = json.loads(gh("pr", "list", "-R", slug, "--head", meta.get("branch") or "-", "--state", "open",
                        "--json", "number,url", "--limit", "1") or "[]") if meta.get("branch") and a.action in ("enter", "clear") else []
@@ -235,8 +246,10 @@ def main():
         gate["questions"] = ([] if a.replace else gate.get("questions") or []) + questions
         gate["brief"] = brief
         gate["link"] = brief.get("link") or gate.get("link")
+        gate["updated_at"] = int(time.time())
         write_meta(meta_file, meta)
-        print(json.dumps({"gate": "asked", "name": gate.get("name"), "added": len(questions), "questions": len(gate["questions"])}))
+        print(json.dumps({"gate": "asked", "name": gate.get("name"), "added": len(questions), "questions": len(gate["questions"]),
+                          "revision": pdo_config.question_revision(meta)}))
         return
     if a.action == "brief":
         gate, pz = meta.get("gate") or {}, meta.get("paused") or {}
@@ -276,12 +289,15 @@ def main():
             holder["brief"] = brief
             if on == "gate":
                 gate["link"] = brief.get("link") or gate.get("link")
+                gate["updated_at"] = int(time.time())
             write_meta(meta_file, meta)
         gone = pdo_config.transcript_missing(meta)
         if gone:
             print(f"gate: warning: {a.repo}#{a.number}'s saved session is gone; clearing or answering can't resume it", file=sys.stderr)
         print(json.dumps({"brief": "recorded", "on": on, "kind": kind, "name": gate.get("name") if on == "gate" else None,
                           "transcript_missing": gone,
+                          "revision": pdo_config.label_gate_revision({"kind": kind, "brief": brief}) if on == "label gate"
+                          else pdo_config.question_revision(meta),
                           "next": "nothing re-entered: no label, comment or notification; pdo questions --json shows it"
                                   + ("; the saved session is gone, so restart the work rather than clear the gate" if gone else "")}))
         return
@@ -332,7 +348,7 @@ def main():
             write_meta(meta_file, meta)
         chain = pdo_config.route_chain(cfg["project"], a.repo, qtype)
         owner = next((h for h in chain if h["kind"] == "fallback" or (h["active"] and h["address"])), chain[-1])
-        print(json.dumps({"gate": "entered", "label": label, "on": [f"{k} #{n}" for k, n in targets],
+        print(json.dumps({"gate": "entered", "revision": pdo_config.question_revision(meta), "label": label, "on": [f"{k} #{n}" for k, n in targets],
                           "notified": bool(meta["gate"]["notified_at"]),
                           "owner": {k: owner[k] for k in ("kind", "name", "project", "address")},
                           "route": ("" if owner["kind"] == "fallback" else
@@ -347,9 +363,20 @@ def main():
                                      "resumed when the human clears it.")}))
         return
 
-    if pdo_config.transcript_missing(meta) and not a.force:
+    if a.if_revision:
+        label_file = os.path.join(cfg["state_dir"], "gate-briefs", f"{a.repo}-{a.number}.json")
+        now = pdo_config.question_revision(meta) if pdo_config.gate_open(meta) else \
+            None if (meta.get("gate") or {}).get("since") else pdo_config.label_gate_revision(read_json(label_file))
+        pz = meta.get("paused") or {}
+        done = bool(pz.get("answer") or pz.get("reply")) and not a.no_resume  # answered: only closing it is left
+        if done or now != a.if_revision:
+            print(json.dumps({"gate": "answered" if done else "changed" if now else "not open", "revision": now}))
+            die(f"{a.repo}#{a.number}: " + ("already answered" if done else f"the gate changed (now {now}): show it again"
+                                           if now else "no open gate") + "; nothing was changed", pdo_config.CHANGED)
+    if pdo_config.transcript_missing(meta) and not (a.force or a.no_resume):
         die(f"{a.repo}#{a.number}'s saved session is gone, so clearing can't resume it (it would only hold a memory "
-            "slot): restart the work through the project's Repo Manager (--force removes the label anyway)", 3)
+            "slot): restart the work through the project's Repo Manager, or close the gate for good with --no-resume "
+            "(--force clears it and leaves it listed for a restart)", 3)
     gate = meta.get("gate") or {}
     kinds = [gate["kind"]] if gate.get("kind") in LABELS else list(LABELS)
     for k in kinds:
@@ -357,6 +384,19 @@ def main():
             gh(kind, "edit", str(n), "-R", slug, "--remove-label", LABELS[k][0])
     if gate:
         gate["cleared_at"] = int(time.time())
+    if a.no_resume:
+        if gate and a.note:
+            gate["note"] = a.note
+        pz = meta.get("paused") or {}
+        if pz.get("reason") in ("ux-gate", "decision"):
+            meta["paused_closed"] = dict(pz, note=a.note, closed_at=int(time.time()))
+            meta["paused"] = None
+        if os.path.exists(meta_file):
+            write_meta(meta_file, meta)
+        print(json.dumps({"gate": "closed", "paused": bool(meta.get("paused")), "hibernated": bool(meta.get("hibernated_at")),
+                          "next": "its agent stays hibernated; `pdo resume-agent` brings it back if the work is wanted again"
+                          if meta.get("hibernated_at") else "its agent is live: tell it in its tab what was decided"}))
+        return
     if a.note and meta.get("paused"):
         meta["paused"].update(answer=a.note, answered_at=int(time.time()))
     if os.path.exists(meta_file):
