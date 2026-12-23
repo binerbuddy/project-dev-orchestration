@@ -2,7 +2,7 @@
 # start-orchestrator — open the "Orchestrator (<project>)" herdr tab (tab 1 of the project's home workspace) running
 # `/loop <ORCHESTRATE_SKILL>` (default ${PDO_SKILL_PREFIX}project-orchestrate) in CONTROL_DIR.
 #
-# Usage: start-orchestrator [--project P] [--model opus] [--drain]
+# Usage: start-orchestrator [--project P] [--model M] [--drain]
 set -euo pipefail
 HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 die() { echo "start-orchestrator: $*" >&2; exit 1; }
@@ -22,7 +22,7 @@ pdo_resolve_project "$PROJECT"
 # shellcheck source=/dev/null
 HERE="$PDO_ENV_DIR" source "$PDO_ENV_FILE"; pdo_finalize
 pdo_require_full_team
-MODEL="${MODEL:-$DEFAULT_MODEL}"
+MODEL="${MODEL:-$LOOP_MODEL}"
 NAME="Orchestrator ($PROJECT)"
 # Reuse the workspace after a crash or kill: relaunch only if no Claude is alive in it.
 # All orchestrator state is external (herdr, GitHub, $PDO_STATE_DIR), so a fresh session

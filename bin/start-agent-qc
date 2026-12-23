@@ -5,7 +5,7 @@
 # AGENT_QC_REPOS, one at a time, on AGENT_QC_PORTS, before any human sees it. Off unless the
 # project sets AGENT_QC_PORTS. It doesn't use a command-agent slot.
 #
-# Usage: start-agent-qc [--project P] [--model opus]
+# Usage: start-agent-qc [--project P] [--model M]  (default LOOP_MODEL)
 # Already running: says so. The workspace survived but its loop ended: restarts the loop.
 set -euo pipefail
 HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
@@ -27,7 +27,7 @@ pdo_resolve_project "$PROJECT"
 HERE="$PDO_ENV_DIR" source "$PDO_ENV_FILE"; pdo_finalize
 pdo_require_full_team
 [[ -n "$AGENT_QC_PORTS" ]] || { echo "agent QC is off (no AGENT_QC_PORTS)"; exit 0; }
-MODEL="${MODEL:-$DEFAULT_MODEL}"
+MODEL="${MODEL:-$LOOP_MODEL}"
 NAME="QC Agent ($PROJECT)" AGENT="qc-agent-$PROJECT"
 LOOP="/loop $AGENT_QC_SKILL project=$PROJECT"
 pdo_standing "$NAME" "$(pdo_team_home)" || die "could not open a herdr tab for \"$NAME\""

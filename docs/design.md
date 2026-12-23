@@ -559,6 +559,7 @@ token itself isn't stopped. `/project-pr-review` falls back to a PR comment when
 | `FLEET_ADVICE` | `ignore` | `honour`: queue and watch apply fresh `fleet-advice.json` |
 | `ROUTE_SKILL` | (required for spawn) | `declare -A`: route → first-prompt skill |
 | `DEFAULT_MODEL` | `opus` | model alias for launched agents |
+| `LOOP_MODEL` | `claude-sonnet-5-5` | model for the standing loops (Orchestrator and QC Agent), to save weekly usage; to revert, set it to `opus` |
 | `BRIEF_TEMPLATE` | see Spawning | dispatch brief template |
 | `PRIMARY_REPO` | (none) | bare `#n` means this repo; default `--repo` for qc, shots, pr-agent, fixtures |
 | `GH_USER` | (none) | pin gh and git to this login: launched agents (`with-gh-user`) and every engine script (`pdo_finalize`, `pdo_config.load`), unless `GH_TOKEN`/`GITHUB_TOKEN` is already set; unset = no pin |

@@ -176,6 +176,8 @@ pdo_finalize() {
   CONTROL_DIR="${CONTROL_DIR:-$PDO_ENV_DIR}"   # where the standing agents (orchestrator, QC, intake) run
   AGENT_CLI="${AGENT_CLI:-claude}"
   DEFAULT_MODEL="${DEFAULT_MODEL:-opus}"
+  # the standing polling loops (Orchestrator, QC Agent); every other role stays on DEFAULT_MODEL
+  LOOP_MODEL="${LOOP_MODEL:-claude-sonnet-5-5}"
   PRIMARY_REPO="${PRIMARY_REPO:-}"
   GH_USER="${GH_USER:-}"
   pdo_pin_project_gh
