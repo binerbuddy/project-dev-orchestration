@@ -86,6 +86,10 @@ fixture replays, scripts), and item 4 means parallel API calls. The notes give t
 (e.g. specs, harnesses, replaying fixtures against the head and the base builds and diffing the
 outputs) and replace the browser parts below.
 
+**Test suites.** Run builds and test suites exactly as the repo's notes and profile give them, wrapper and caps
+included (a `pdo mem-gate run --mb N --slot <slot> -- …` wrapper, `--maxWorkers=2`): they share the machine's memory
+with every other agent. Never drop a cap, and never run a full suite outside its slot; a single spec is fine.
+
 1. **The PR's QC checklist**, every item, in the browser as a human would (headless: with the
    command the item names).
 2. **Browser checks** (Playwright or the project's headless driver from the notes): visual (layout,
