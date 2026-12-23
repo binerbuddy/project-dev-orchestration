@@ -8,7 +8,8 @@
 # Creates a dedicated git worktree under WORKTREE_PARENT[<repo>] (the bare root, or "<clone>-worktrees"
 # next to a plain clone), so each agent has its own cwd and OMC state; then
 # writes a dispatch brief, opens a herdr tab named "<Repo>-<n> <brief>" in its home (the project's workspace, or a self-managed repo's), and
-# starts the agent (AGENT_CLI, default claude) there with Remote Control on and the route's lifecycle skill as the
+# starts the agent (AGENT_CLI, default claude) there without Remote Control (COMMAND_AGENT_REMOTE_CONTROL=1 turns
+# it on; its questions go through the leads) and with the route's lifecycle skill as the
 # first prompt. On success, claims the issue (bin/claim: managed-by label, claim comment, board In Progress).
 # A claim that keeps failing exits 6: the agent runs and is tracked, but the issue still has to be claimed.
 # An issue with open native "blocked by" issues exits 5 (not a spawn failure: no 24h skip), so the
@@ -237,7 +238,7 @@ HOME_WS="$(pdo_home_of "$REPO")"
 pdo_place "$HOME_WS" "$NAME" "$WORKTREE" || die "could not open a herdr tab for $NAME in \"$HOME_WS\""
 WS_ID="$PLACE_WS" TAB_ID="$PLACE_TAB" PANE_ID="$PLACE_PANE"
 
-set +e; launch_agent "$PANE_ID" "$WORKTREE" "$NAME" "$MODEL" "$PROMPT"; rc=$?; set -e
+set +e; PDO_REMOTE_CONTROL="$COMMAND_AGENT_REMOTE_CONTROL" launch_agent "$PANE_ID" "$WORKTREE" "$NAME" "$MODEL" "$PROMPT"; rc=$?; set -e
 if [[ $rc -eq 2 ]]; then trap - EXIT; die "agent is blocked on an unexpected prompt; left tab \"$NAME\" open for a human"; fi
 [[ $rc -eq 0 ]] || die "agent did not become ready"
 herdr agent rename "$PANE_ID" "$AGENT" >/dev/null 2>&1 || true

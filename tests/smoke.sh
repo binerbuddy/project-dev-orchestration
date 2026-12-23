@@ -541,6 +541,7 @@ sp_reset 2
 out="$("${SP[@]}" "$BIN/spawn" widget 12 --brief "crash fix" 2>"$T/sp.err")"; rc=$?
 eq "spawn: a claim that fails twice is retried" "$rc $(jq -c '[.spawned, .claimed, .claim_error]' <<<"$out")" '0 [true,true,null]'
 eq "spawn: ... metadata and claim both recorded" "$(jq -c '[.session_id, .claim_label]' "$SPM")" '["sess-12","managed-by:orchestrator-acme"]'
+check "spawn: a command agent starts without Remote Control" bash -c "grep -q 'herdr pane run wH:p9 .*claude' '$SMOKE_LOG' && ! grep 'herdr pane run wH:p9' '$SMOKE_LOG' | grep -q -- --remote-control"
 sp_reset 9
 out="$("${SP[@]}" "$BIN/spawn" widget 12 --brief "crash fix" 2>"$T/sp.err")"; rc=$?
 eq "spawn: a claim that keeps failing exits 6" "$rc $(jq -c '[.spawned, .claimed]' <<<"$out")" '6 [true,false]'
@@ -554,6 +555,9 @@ sp_reset 0
 : >"$SMOKE_LOG"
 "$BIN/claim" widget 12 >/dev/null 2>&1
 eq "claim: the claim is on record before the board is touched" "$(grep -nE 'comments -f body=|updateProjectV2ItemFieldValue' "$SMOKE_LOG" | sed -E 's/.*(comments|updateProject).*/\1/' | paste -sd,)" comments,updateProject
+sp_reset 0
+"${SP[@]}" COMMAND_AGENT_REMOTE_CONTROL=1 "$BIN/spawn" widget 12 --brief "crash fix" >/dev/null 2>&1
+check "spawn: COMMAND_AGENT_REMOTE_CONTROL=1 turns Remote Control back on" grep -q "herdr pane run wH:p9 .*--remote-control" "$SMOKE_LOG"
 sp_reset 0
 
 # --- python scripts against the fakes ---
@@ -1663,6 +1667,7 @@ eq "start-manager: exit" "$rc" 0
 check "start-manager: creates the home labelled with the project" grep -q "herdr workspace create --cwd .* --label acme --no-focus" "$SMOKE_LOG"
 check "start-manager: the Repo Manager is tab 1" grep -qx "herdr tab rename wN:t1 Repo Manager (acme)" "$SMOKE_LOG"
 check "start-manager: runs the repo-manager skill" grep -q "herdr pane run wN:p1 .*project-repo-manager.*project=acme" "$SMOKE_LOG"
+check "start-manager: the Repo Manager keeps Remote Control" grep -q "herdr pane run wN:p1 .*--remote-control" "$SMOKE_LOG"
 eq "start-manager: starts nothing else (no orchestrator, no QC)" "$(grep -cE 'orchestrate|human-review|project-agent-qc|project-intake' "$SMOKE_LOG")" 0
 out="$(MANAGER= "$BIN/start-manager" --project acme 2>&1)"; has "start-manager: needs a MANAGER" "$out" "no MANAGER"
 out="$("$BIN/start-manager" --project acme 2>&1)"; has "start-manager: refuses when the orchestrator is the manager" "$out" "MANAGER is the orchestrator"

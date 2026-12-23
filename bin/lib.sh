@@ -178,6 +178,9 @@ pdo_finalize() {
   DEFAULT_MODEL="${DEFAULT_MODEL:-opus}"
   # the standing polling loops (Orchestrator, QC Agent); every other role stays on DEFAULT_MODEL
   LOOP_MODEL="${LOOP_MODEL:-claude-sonnet-5-5}"
+  # command agents (spawn, resume-agent) start without Remote Control: their questions go through the leads;
+  # 1 turns it back on. The standing tabs keep it unless PDO_REMOTE_CONTROL=0.
+  COMMAND_AGENT_REMOTE_CONTROL="${COMMAND_AGENT_REMOTE_CONTROL:-0}"
   PRIMARY_REPO="${PRIMARY_REPO:-}"
   GH_USER="${GH_USER:-}"
   pdo_pin_project_gh
@@ -638,7 +641,8 @@ launch_claude() { launch_agent "$@"; }  # old name, kept for hooks and overlays 
 # not by a collaborator (it skips the one-time human-guide check in AGENTS.md).
 # No -n: a session name draws a labelled rule under question menus, which hides them from
 # herdr's blocked detection (it only reads text after the last horizontal rule).
-# PDO_REMOTE_CONTROL=0 leaves out --remote-control (an agent nobody watches, like the QC Agent).
+# PDO_REMOTE_CONTROL=0 leaves out --remote-control (an agent nobody watches, like the QC Agent); spawn and
+# resume-agent set it from COMMAND_AGENT_REMOTE_CONTROL (default 0), so command agents start without it.
 agent_command() {
   local dir="$1" name="$2" model="$3" prompt="$4" cmd rc=() noreap=()
   shift 4

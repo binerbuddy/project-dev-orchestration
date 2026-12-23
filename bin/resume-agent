@@ -9,7 +9,8 @@
 #  - Gone (including an agent released by bin/hibernate): recreates the worktree from the branch if
 #    needed, opens a tab with the same name in its manager's home (pdo_home_of; an old-layout agent
 #    moves there), and resumes the SAME Claude session (`claude --resume <id>`) so the agent keeps its
-#    context. Without a recorded session it starts fresh, pointed at its dispatch brief.
+#    context. Without a recorded session it starts fresh, pointed at its dispatch brief. Like spawn, it
+#    launches without Remote Control unless COMMAND_AGENT_REMOTE_CONTROL=1.
 #  - Gone, and its saved session's transcript is gone too: refused (exit 5) before anything is reserved or
 #    opened; `claude --resume` can't bring it back. Its Repo Manager restarts it with --fresh (a new session,
 #    pointed at its dispatch brief, with the prompt), which also skips a saved session on purpose.
@@ -104,12 +105,12 @@ SESSION="$(m session_id)"
 (( ! FRESH_START )) || SESSION=""
 ACTION=resumed
 if [[ -n "$SESSION" ]]; then
-  set +e; launch_agent "$PANE_ID" "$CWD" "$NAME" "$MODEL" "$PROMPT" --resume "$SESSION"; rc=$?; set -e
+  set +e; PDO_REMOTE_CONTROL="$COMMAND_AGENT_REMOTE_CONTROL" launch_agent "$PANE_ID" "$CWD" "$NAME" "$MODEL" "$PROMPT" --resume "$SESSION"; rc=$?; set -e
 else
   ACTION=restarted
   BRIEF="$PDO_STATE_DIR/briefs/$REPO-$NUM.md"
   FRESH="You are resuming as the command agent for $ORG/$REPO#$NUM (branch $BRANCH). Your previous session is gone.$([[ -f "$BRIEF" ]] && echo " Read your dispatch brief first: $BRIEF.") Then: $PROMPT"
-  set +e; launch_agent "$PANE_ID" "$CWD" "$NAME" "$MODEL" "$FRESH"; rc=$?; set -e
+  set +e; PDO_REMOTE_CONTROL="$COMMAND_AGENT_REMOTE_CONTROL" launch_agent "$PANE_ID" "$CWD" "$NAME" "$MODEL" "$FRESH"; rc=$?; set -e
 fi
 [[ $rc -eq 0 ]] || die "agent in tab \"$NAME\" did not come up cleanly (rc=$rc)"
 herdr agent rename "$PANE_ID" "$(tr 'A-Z' 'a-z' <<<"$REPO" | tr -cd 'a-z0-9-' | cut -c1-24)-$NUM" >/dev/null 2>&1 || true

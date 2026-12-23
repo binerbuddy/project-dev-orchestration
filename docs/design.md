@@ -82,8 +82,10 @@ One herdr workspace per manager, one tab per agent (`AGENT_LAYOUT=tabs`, the def
 
 - `bin/spawn <repo> <n>` re-reads the issue live, picks the route, creates a worktree and branch (the worktree in
   `WORKTREE_PARENT[<repo>]`: the bare root, or `<clone>-worktrees/` next to a plain clone), writes
-  the dispatch brief, opens a herdr workspace and launches the agent there with Remote Control on and the
-  route's lifecycle skill as its first prompt. Then it records metadata in
+  the dispatch brief, opens a herdr workspace and launches the agent there with the route's lifecycle skill as its
+  first prompt. Command agents start without Remote Control (2026-12-23: their questions go through the leads;
+  `COMMAND_AGENT_REMOTE_CONTROL=1` turns it back on, for spawn and resume-agent); the standing tabs (CEO, Repo
+  Managers, leads, Human Review) keep it unless `PDO_REMOTE_CONTROL=0`. Then it records metadata in
   `$PDO_STATE_DIR/agents/<Repo>-<n>.json` and claims the issue (`bin/claim`: the `managed-by:`
   label, a claim comment and the board status; see [Coordination between managers](#coordination-between-managers)).
   A failed claim is retried twice (`CLAIM_RETRY_SECS`, default `3 10`), except a refusal (claim's exit 3). If it
@@ -268,7 +270,7 @@ watcher).
   which the orchestrator serves before any queue item; `bin/resume-agent` clears `paused`.
   Questions (2026-11-12, replacing 2026-11-09's "a plain question never pauses"): a question menu stays live an
   hour, so quick answers land in the tab, then pauses like a gate; Remote Control push notifications are the only
-  alert, and a paused agent sends none, so `bin/questions` is where paused questions surface: every live and paused
+  alert (and command agents have none unless `COMMAND_AGENT_REMOTE_CONTROL=1`), and a paused agent sends none, so `bin/questions` is where paused questions surface: every live and paused
   question across projects with its age, text, options and `recommended` option (the transcript's unanswered
   AskUserQuestion) and how to answer it. A desk gate (`bin/gate enter --desk`, or `gate desk` on an open gate) needs
   the human live at the tab and never pauses; the list says "answer at the desk". Agents proceed until truly
@@ -559,6 +561,7 @@ token itself isn't stopped. `/project-pr-review` falls back to a PR comment when
 | `FLEET_ADVICE` | `ignore` | `honour`: queue and watch apply fresh `fleet-advice.json` |
 | `ROUTE_SKILL` | (required for spawn) | `declare -A`: route → first-prompt skill |
 | `DEFAULT_MODEL` | `opus` | model alias for launched agents |
+| `COMMAND_AGENT_REMOTE_CONTROL` | `0` | `1` starts command agents (spawn, resume-agent) with Remote Control; the standing tabs have it regardless, unless `PDO_REMOTE_CONTROL=0` |
 | `LOOP_MODEL` | `claude-sonnet-5-5` | model for the standing loops (Orchestrator and QC Agent), to save weekly usage; to revert, set it to `opus` |
 | `BRIEF_TEMPLATE` | see Spawning | dispatch brief template |
 | `PRIMARY_REPO` | (none) | bare `#n` means this repo; default `--repo` for qc, shots, pr-agent, fixtures |
