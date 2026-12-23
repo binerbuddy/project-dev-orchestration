@@ -90,6 +90,9 @@ outputs) and replace the browser parts below.
 included (a `pdo mem-gate run --mb N --slot <slot> -- …` wrapper, `--maxWorkers=2`): they share the machine's memory
 with every other agent. Never drop a cap, and never run a full suite outside its slot; a single spec is fine.
 
+**Tokens.** Never paste a token value (no `export GH_TOKEN=<value>`, no token in a command, file, comment or
+message): always `GH_TOKEN=$(gh auth token -u <user>)` or `pdo with-gh-user`, so the value never lands in a transcript.
+
 1. **The PR's QC checklist**, every item, in the browser as a human would (headless: with the
    command the item names).
 2. **Browser checks** (Playwright or the project's headless driver from the notes): visual (layout,
