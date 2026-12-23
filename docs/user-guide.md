@@ -188,6 +188,9 @@ start yourself (not dispatched) finds the engine through `pdo` on PATH, else thr
 | `sysreport` | one-call live status (read-only) |
 | `queue [--all]` | the ranked queue (and exclusions with reasons) |
 | `floor [P1..P4\|clear]` | show or set the spawn floor |
+| `loops [rearm]` | every `/loop` session, with those that stopped; `rearm` sends each stopped one its `/loop` command again, once (run it after a restart) |
+| `loops pause\|resume "<tab>"` | a loop stopped on purpose: not reported, and not re-armed |
+| `fleet --teams` | every open agent with its role and loop: the list for a shutdown or all-clear message |
 | `slots [N [--repo R]\|clear]` | show or set a temporary agent-slot limit; `slots clear --all` undoes them all |
 | `spawn <repo> <n> [--dry-run]` | start a command agent for an issue |
 | `resume-agent <repo> <n> --prompt …` | prompt an agent, bringing it back if hibernated |

@@ -52,6 +52,10 @@ Designer when the diff touches UI and the profile names none).
 Each reviewer gets: the PR title and description, the saved diff path, the worktree path (for
 surrounding code), its role prompt, the finding format and the hand-back rule from the reference.
 
+**Project data** (a repo with a `qc-fixtures` branch, a PR to the default branch): check the file list yourself. A data
+set, export, snapshot, or archive the PR adds, such as a demo project, is a finding: it belongs on `qc-fixtures`
+(`pdo qc-fixture-push`). Don't flag scripts, pages about the data, or small data files that automated tests load.
+
 **Outside reviewers (opt-in only).** With `extra=codex` in the arguments, or `codex (opt-in)` under the
 profile's `## Review roles`, add one more reviewer: another vendor's model, run read-only with
 `pdo ext-review codex --worktree <review worktree> --diff <saved diff> --prompt-file <file> --out

@@ -68,7 +68,7 @@ engine defaults).
 ## 2. How to operate
 
 - **Talk to agents by name:** `herdr agent prompt "$(pdo herdr-agent agent-name orchestrator-<p>)" "From <your workspace name>: …"`.
-  After a reboot or herdr restart, `pdo restore-names` puts the names back.
+  After a reboot or herdr restart, `pdo restore-names` puts the names back, then `pdo loops rearm` restarts the loops.
   First check the agent is idle with **no question pending** (`herdr pane read`: no "Enter to select"
   or "Do you want to proceed") and no unsent draft (`pdo herdr-agent draft <name>` exits 0 for a
   person's text; dim ghost text is Claude Code's suggestion). Typing into either answers or joins it.

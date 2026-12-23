@@ -100,8 +100,10 @@ the queue status, the P-labels and the QC labels.
   the way the app names it, plus the UI path. In a headless repo (no UI), the steps are QC cases:
   fixture inputs with their expected outputs and the command that checks them. Details:
   `references/qc-protocol.md`.
-- **Fixtures go on the `qc-fixtures` branch** (`pdo qc-fixture-push <PR#> <file>`), never on the
-  PR branch, and only when QC needs data the seed lacks.
+- **Project data goes on the `qc-fixtures` branch** (`pdo qc-fixture-push <PR#> <file>`), never in a PR to the
+  default branch: data sets, exports, snapshots, and archives, such as a demo or training project. Scripts and pages
+  that describe the data may merge, and so may small data files that automated tests load. Publish QC fixtures
+  only when QC needs data the seed lacks.
 - **Stop at `ready for QC`.** Stop every dev server and browser you started before labelling. Never
   merge.
 - **Answer remote QC on the PR**, with an `@mention`; the reporter reads GitHub, not your session.

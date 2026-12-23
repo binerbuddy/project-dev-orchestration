@@ -2596,5 +2596,60 @@ has "team-up: a question on screen: NOT CONFIRMED, never 'already running'" "$ou
 eq "team-up: ... and nothing is typed into it" "$(grep -c 'agent prompt wH:p2' "$SMOKE_LOG")" 0
 has "team-up: herdr refuses the restart prompt: NOT CONFIRMED" "$(tu env SMOKE_HERDR_PROMPT_FAIL=1)" "NOT CONFIRMED: its loop has stopped"
 
+# loops: read from each session's own record; rearm sends a stopped loop its command once
+LR="$T/loops"; mkdir -p "$LR/cc/projects/x" "$LR/cc/sessions" "$LR/state"
+sleep 600 & LPID=$!
+python3 - "$LR" "$LPID" <<'PY'
+import json, sys, time
+d, pid = sys.argv[1], int(sys.argv[2]); now = time.time()
+iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(t))
+def wake(age, delay, **k): return {"type": "assistant", "timestamp": iso(now - age), "message": {"content": [{"type": "tool_use", "name": "ScheduleWakeup",
+    "input": {"delaySeconds": delay, "prompt": k.pop("prompt", "/loop /x:tick  project=acme"), **k}}]}}
+def say(age, text): return {"type": "user", "timestamp": iso(now - age), "message": {"content": text}}
+# tab: (status, records, session start age or None)
+tabs = {"Orchestrator (acme)": ("done", [wake(600, 1800)], None),                 # on time
+        "QC Agent (acme)": ("done", [wake(4000, 1800), say(5, "a person typed here")], None),  # 2x interval gone; chat is no tick
+        "Design Lead (acme)": ("done", [wake(3000, "3600")], 1200),               # restarted since its tick
+        "Lost now": ("done", [wake(300, 3600)], 60),                               # restarted a minute ago
+        "Busy": ("working", [wake(9000, 1800)], None),
+        "Finished": ("done", [wake(9000, 1800), {**wake(8000, 0), "message": {"content": [{"type": "tool_use", "name": "ScheduleWakeup", "input": {"stop": True}}]}}], None),
+        "Short": ("done", [wake(500, 60)], None),                                  # past 2x, not yet 15 min late
+        "No loop": ("done", [say(9000, 'mentions "ScheduleWakeup" only')], None)}
+agents = []; tablist = []
+for i, (name, (status, recs, started)) in enumerate(tabs.items()):
+    sid = f"s{i}"
+    open(f"{d}/cc/projects/x/{sid}.jsonl", "w").write("".join(json.dumps(r) + "\n" for r in recs))
+    if started: json.dump({"pid": pid, "sessionId": sid, "startedAt": (now - started) * 1000}, open(f"{d}/cc/sessions/{i}.json", "w"))
+    agents.append({"agent": "claude", "agent_status": status, "pane_id": f"wL:p{i}", "tab_id": f"wL:t{i}", "workspace_id": "wL", "agent_session": {"value": sid}})
+    tablist.append({"tab_id": f"wL:t{i}", "workspace_id": "wL", "label": name, "number": i + 1})
+json.dump({"result": {"agents": agents}}, open(f"{d}/agents.json", "w")); json.dump({"result": {"tabs": tablist}}, open(f"{d}/tabs.json", "w"))
+json.dump({"result": {"workspaces": [{"workspace_id": "wL", "label": "acme"}]}}, open(f"{d}/ws.json", "w"))
+PY
+lp() { env CLAUDE_CONFIG_DIR="$LR/cc" PDO_STATE_DIR="$LR/state" AGENT_QC_PORTS=3998 DESIGN_LEAD=1 DESIGN_LEAD_WORKSPACE="Design Lead (acme)" SMOKE_HERDR_AGENTS="$LR/agents.json" SMOKE_HERDR_TABS="$LR/tabs.json" SMOKE_HERDR_WS="$LR/ws.json" "$@"; }
+ls_() { lp "$BIN/loops" --json | jq -r '.loops[]|"\(.workspace)=\(.state)"' | sort | tr '\n' ';'; }
+WANT="Busy=working;Design Lead (acme)=overdue;Finished=ended;Lost now=running;Orchestrator (acme)=running;QC Agent (acme)=overdue;Short=running;"
+eq "loops: overdue at 2x the interval or after a restart; chat isn't a tick; a tick under way, an ended and a barely late loop aren't overdue" "$(ls_)" "$WANT"
+eq "loops: a second, incremental read says the same" "$(ls_)" "$WANT"
+has "loops: the reason names the restart" "$(lp "$BIN/loops")" "its session restarted 20 min ago, which drops the loop"
+has "fleet: overdue loops are in loops_down" "$(lp "$BIN/herdr-agent" loops | jq -r '[.[].workspace]|sort|join(",")')" "Design Lead (acme),QC Agent (acme)"
+: >"$SMOKE_LOG"; printf 'Pick one\nEnter to select\n' >"$LR/q"
+has "loops rearm: a question on screen is left alone" "$(lp SMOKE_HERDR_SCREEN="$LR/q" "$BIN/loops" rearm "QC Agent (acme)")" "skipped     QC Agent (acme): a question or unsent text"
+lp "$BIN/loops" pause "QC Agent (acme)" --reason "on purpose" >/dev/null
+has "loops rearm --dry-run: a paused loop is skipped" "$(lp "$BIN/loops" rearm --dry-run)" "skipped     QC Agent (acme): paused: on purpose"
+eq "loops: paused isn't overdue" "$(ls_ | grep -o 'QC Agent (acme)=[a-z]*')" "QC Agent (acme)=paused"
+lp "$BIN/loops" resume "QC Agent (acme)" >/dev/null
+eq "loops rearm: nothing was sent so far" "$(grep -c 'agent prompt' "$SMOKE_LOG")" 0
+lp "$BIN/loops" rearm >/dev/null
+eq "loops rearm: the overdue and the restarted loops get their own command" "$(grep 'agent prompt' "$SMOKE_LOG" | sort | tr '\n' ';')" \
+  "herdr agent prompt wL:p1 /loop /x:tick project=acme;herdr agent prompt wL:p2 /loop /x:tick project=acme;herdr agent prompt wL:p3 /loop /x:tick project=acme;"
+has "loops rearm: never twice" "$(lp "$BIN/loops" rearm)" "skipped     QC Agent (acme): already sent"
+eq "loops rearm: ... and nothing more was sent" "$(grep -c 'agent prompt' "$SMOKE_LOG")" 3
+TJ="$(lp "$BIN/fleet" --teams --json)"
+eq "fleet --teams: every open agent is listed, known or not" "$(jq -r '[.teams[]|select(.status!="not open")]|length' <<<"$TJ")" 8
+eq "fleet --teams: roles" "$(jq -r '[.teams[]|select(.workspace=="QC Agent (acme)" or .workspace=="Busy")|.role]|join(",")' <<<"$TJ")" "QC agent,other"
+has "fleet --teams: a configured tab that isn't open is named" "$(jq -r '.teams[]|select(.status=="not open").workspace' <<<"$TJ")" "beta"
+lp env SMOKE_HERDR_FAIL=1 "$BIN/fleet" --teams >/dev/null 2>&1; eq "fleet --teams: no herdr is an error, not an empty list" "$?" 1
+kill "$LPID" 2>/dev/null
+
 echo "smoke: $PASS passed, $FAIL failed"
 [[ $FAIL -eq 0 ]]

@@ -324,6 +324,15 @@ watcher).
   for its interval plus an hour while not working (the orchestrator's watcher snapshot, the QC Agent's and Design
   Lead's heartbeat files, each against the loop's own transcript, whichever is newer). `pdo fleet` puts each first
   in the waiting list as `loop down: <workspace>: <reason>` with the fix; sysreport prints them. Read-only.
+- **Loop records (2026-12-23).** Wakeups live only in the session, so a restart drops every loop, and Claude Code ends a
+  loop at its maximum duration; two leads sat silent for hours after a reboot. `bin/pdo_loops.py` reads each open session's
+  own `ScheduleWakeup` calls (incrementally; `loops.json` in the install-wide state dir), which hold the last tick, the
+  next one due and the `/loop` command, so agents report nothing. Overdue: no tick for twice the interval and at least
+  15 minutes past the expected one, or its session restarted 15 minutes ago; never while a tick runs. A standing loop that
+  ended itself is overdue too, unless `pdo loops pause` says it is on purpose. `pdo fleet --json` has every loop under
+  `loops`. `pdo loops rearm` sends a stopped loop its own command, only to an idle tab with no question or unsent text,
+  and records it before sending, so it is never sent twice. A session that was just `/clear`ed keeps its wakeup and is
+  left alone. `pdo fleet --teams` lists every open agent, so a shutdown or all-clear message misses nobody.
 - **Slots per repo and the memory gate (2026-11-10).** `MAX_ACTIVE_PER_REPO` / `MAX_ACTIVE_BY_REPO` give each
   repo its own agent slots (snapshot `repo_slots`; queue rows of a full repo carry `repo_full`). Slots are no
   longer the memory limit: every agent start (`bin/spawn`, `bin/resume-agent`'s relaunch) passes `bin/mem-gate`,

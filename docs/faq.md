@@ -17,7 +17,8 @@ No. Humans merge, always.
 
 **Where does QC test data go?**
 On the repo's never-merged `qc-fixtures` branch, linked from the PR's QC checklist. Never on the PR branch: it would
-merge with the PR.
+merge with the PR. The same goes for any project data set, export, snapshot, or archive, such as a demo project. Scripts
+and pages about the data may merge, and so may small data files that automated tests load.
 
 **How do I give QC feedback or pass QC from the browser?**
 Feedback: a PR review with **Request changes** (on a PR you opened yourself GitHub won't allow that; tell the agent

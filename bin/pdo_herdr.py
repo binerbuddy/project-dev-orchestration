@@ -425,19 +425,24 @@ def standing_loops(cfg):
     return out
 
 
-def loops_down(cfgs, snap=None, now=None, read=screen_tail):
+def loops_down(cfgs, snap=None, now=None, read=screen_tail, rows=None):
     """Standing loops that are down, as [{project, workspace, reason, fix}]. Read-only: screens are
     read, never typed into. Down: a login or API auth failure in its latest reply (every tick then fails
     in 0 s while the tab looks idle or done), or, for a loop with a tick signal, no tick for longer
     than its interval plus LOOP_MARGIN_MIN while it isn't working. A missing tick file (never ticked
-    yet) and a closed tab aren't flagged. The intake tab ("intake") is checked once, on its screen."""
+    yet) and a closed tab aren't flagged. The intake tab ("intake") is checked once, on its screen.
+    A session with a /loop in its own record is judged by that instead (pdo_loops.survey, rows)."""
+    import pdo_loops
     now = now or __import__("time").time()
     snap = slots() if snap is None else snap
     by_name = {s.get("name"): s for s in snap if s.get("name")}
     out, seen = [], set()
-    rows = [(c["project"], name, spec) for c in cfgs for name, spec in standing_loops(c).items()]
-    rows.append(("", "intake", (None, None, None)))
-    for project, name, (tick, allowed, restart) in rows:
+    known = {x["workspace"]: x for x in (pdo_loops.survey(cfgs, snap, now) if rows is None else rows) if x["state"] != "unknown"}
+    tabs = [(c["project"], name, spec) for c in cfgs for name, spec in standing_loops(c).items()]
+    tabs.append(("", "intake", (None, None, None)))
+    named = {t[1] for t in tabs}
+    tabs += [(x["project"] or "", n, (None, None, None)) for n, x in known.items() if n not in named]
+    for project, name, (tick, allowed, restart) in tabs:
         s = by_name.get(name)
         if not s or name in seen:
             continue
@@ -446,6 +451,11 @@ def loops_down(cfgs, snap=None, now=None, read=screen_tail):
         if m:
             out.append({"project": project, "workspace": name, "reason": f"login or API auth failure on screen (\"{m.group(0)}\")",
                         "fix": "run /login in its tab, then restart its loop" + (f": {restart}" if restart else "")})
+            continue
+        if name in known:
+            if known[name]["state"] == "overdue":
+                out.append({"project": project, "workspace": name, "reason": known[name]["reason"],
+                            "fix": f"read its tab; if nothing waits there, `pdo loops rearm \"{name}\"`"})
             continue
         if not tick or s.get("status") == "working":
             continue

@@ -34,7 +34,9 @@ If checking the change needs specific data the QC seed lacks, don't make the hum
 3. Publish it with `pdo qc-fixture-push <PR#> <file>`. It stores the file at `<PR#>/<name>` on the
    never-merged **`qc-fixtures`** branch, uploads the same file as the asset `<PR#>-<name>` of the
    `qc-fixtures-assets` prerelease (`FIXTURE_RELEASE`), and prints a `download:` link to it. **Never commit fixtures to the PR
-   branch**: they would merge into the default branch with the PR. Keep each file small (under
+   branch**: they would merge into the default branch with the PR. The same goes for any project data set, export,
+   snapshot, or archive (a demo project, for example); scripts, pages about the data, and small data files that
+   automated tests load may merge. Keep each file small (under
    ~5 MB) and strip anything not needed.
    Without an engine install: push the file to `qc-fixtures` yourself (an orphan branch, path
    `<PR#>/<name>`), never to the PR branch.

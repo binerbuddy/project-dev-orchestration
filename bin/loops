@@ -1,0 +1,22 @@
+#!/usr/bin/env python3
+"""loops — every /loop session: its last tick, the next one due, and restarting those that stopped.
+
+Usage: loops [--json] [--project P]        running, working, overdue, paused, ended, or unknown, per tab
+       loops rearm [--dry-run] [--project P | "<tab>"]   send each stopped loop its own /loop command, once: only
+                                           to an idle tab with no question or unsent text (after a restart)
+       loops pause "<tab>" --reason "..."  stopped on purpose: not reported, and rearm skips it
+       loops resume "<tab>"                watch it again
+
+Overdue: no tick for twice the loop's own interval (and at least 15 minutes past the expected one), or its session
+restarted, which drops the pending wakeup. A tab that is mid-tick is never overdue. The record is the session's
+own transcript, so agents report nothing. `pdo fleet` lists overdue loops first, under "loop down".
+"""
+import os
+import sys
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import pdo_loops  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(pdo_loops.main(sys.argv[1:]))

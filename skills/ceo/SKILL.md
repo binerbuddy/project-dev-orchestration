@@ -118,6 +118,7 @@ The human steers with short directions; turn each into team operations and tell 
 | "fire up <p> to intake and work X" | as above, then ask `intake` to work the inbox for <p>, and tell the project's lead (`Repo Manager (<p>)`, else `Orchestrator (<p>)`) that X goes first. |
 | "work <p> and <q>" (only those) | team-up both; for every other running project, `pdo floor P1 --project <r>`: only P1 starts there, running agents finish. Say which projects you paused. |
 | "pause <p>" / "resume <p>" | `pdo floor P1 --project <p>` / `pdo floor clear --project <p>` (or the level they name), then tell its orchestrator in one line. |
+| "shut everything down" / "all clear" (a restart) | take the recipients from `pdo fleet --teams`, never from memory. After the restart: `pdo restore-names`, then `pdo loops rearm --dry-run`, then without `--dry-run` |
 | "stop <p>" | ask which parts first. Parts: tell its Repo Manager (or, without one, tell the orchestrator to end its `/loop`). Everything: `pdo shutdown --project <p>` (a dry run), then `--apply` on the human's yes; `pdo shutdown --all` for the whole fleet. Never close tabs by hand. |
 | "set the floor to Px on <p>" / "clear the floor" | `pdo floor Px --project <p>` / `pdo floor clear --project <p>`, then tell its orchestrator in one line. |
 | "work #N now" | the issue's owner does it: tell `Orchestrator (<p>)` (or `Repo Manager (<repo>)` for a self-managed repo) to put #N on its queue status now. It checks the floor and says if #N is below it. |

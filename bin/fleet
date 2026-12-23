@@ -2,6 +2,8 @@
 """fleet — read-only view of every project, with allocation advice (the CEO's probe).
 
 Usage: fleet [--json] [--project P] [--write-advice] [--no-queue]
+       fleet --teams [--json] [--project P]   every open agent with its role, status and loop, then the standing
+                                              tabs that aren't open: the list for a shutdown or all-clear message
        fleet deps add "<org/repo#n>" blocks "<org/repo#m>" [--note TEXT] [--as NAME]
        fleet deps list [--all] [--json]
        fleet deps done <id> | "<org/repo#n>" blocks "<org/repo#m>" [--as NAME]
@@ -17,7 +19,8 @@ a paused agent whose saved session is gone; revision, maybe_stale, maybe_stale_u
 `pdo questions --json`: pass revision to `gate clear --if-revision`; accepts_note: true when `gate clear --note`
 will reach its paused agent, else the note is refused or can't be delivered),
 agents with a question pending, the intake inbox, and standing loops that are down: an auth error in
-the latest reply or no tick past the loop's interval, via pdo_herdr.loops_down); the queue's eligible count; open PRs awaiting
+the latest reply or no tick past the loop's interval, via pdo_herdr.loops_down; `loops` has every loop's last and
+next tick, see bin/loops); the queue's eligible count; open PRs awaiting
 the human against the PR cap. System constraints: weekly and 5-hour usage (USAGE_CACHE), free memory
 and swap, disk free on the state dir and repo roots, gh GraphQL/core rate limits per GH_USER, the
 overall agent count, and the gh identities shim (active or not, the map's owners). Agents working
@@ -83,6 +86,7 @@ sys.dont_write_bytecode = True  # keep the engine checkout free of __pycache__
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import pdo_config  # noqa: E402
 import pdo_herdr  # noqa: E402
+import pdo_loops  # noqa: E402
 
 HERE = pdo_config.ENGINE_HOME
 WARN = []
@@ -933,6 +937,28 @@ def deps_cmd(argv):
 
 # ---------- main ----------
 
+def teams_main(a):
+    if pdo_herdr.call("agent", "list") is None:
+        sys.exit("fleet: herdr isn't running, so the open agents are unknown")
+    cfgs = []
+    for name in pdo_config.projects():
+        cfg, err = pdo_config.try_load(name)
+        if cfg:
+            cfgs.append(cfg)
+        else:  # a list that silently lacks a project is worse than none
+            print(f"fleet: {name} left out: {err}", file=sys.stderr)
+    rows = [r for r in pdo_loops.teams(cfgs) if not a.project or r["project"] == a.project]
+    if a.json:
+        print(json.dumps({"teams": rows}))
+        return
+    last = object()
+    for r in rows:
+        if r["project"] != last:
+            last = r["project"]
+            print(f"\n{last or 'no project'}")
+        print(f"  {r['workspace']}  [{r['role']}, {r['status'] or '?'}" + (f", loop {r['loop']}" if r["loop"] else "") + "]")
+
+
 def waiting_list(views, inboxes, loops=()):
     """One list across projects, ranked: standing loops that are down (nothing moves until they're
     fixed), merge blockers (QC passed, awaiting review/merge), questions, QC escalations, UX gates and
@@ -1144,7 +1170,10 @@ def main():
     ap.add_argument("--project")
     ap.add_argument("--write-advice", action="store_true")
     ap.add_argument("--no-queue", action="store_true")
+    ap.add_argument("--teams", action="store_true")
     a = ap.parse_args()
+    if a.teams:
+        return teams_main(a)
 
     cfgs = []
     for name in pdo_config.projects():
@@ -1263,8 +1292,10 @@ def main():
                 warn(f"advice: cannot write {sd}: {e}")
 
     # standing loops whose tab looks fine but whose ticks fail (an expired login) or stopped
-    loops = [x for x in pdo_herdr.loops_down(cfgs, places) if not a.project or x["project"] in (a.project, "")] if herdr_ok else []
+    loop_rows = pdo_loops.survey(cfgs, places) if herdr_ok else []
+    loops = [x for x in pdo_herdr.loops_down(cfgs, places, rows=loop_rows) if not a.project or x["project"] in (a.project, "")] if herdr_ok else []
     report = {"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "system": system, "loops_down": loops,
+              "loops": [x for x in loop_rows if not a.project or x["project"] == a.project],
               "projects": [v for v in views if not a.project or v["project"] == a.project],
               "waiting_on_you": waiting_list([v for v in views if not a.project or v["project"] == a.project],
                                              inboxes, loops),

@@ -68,7 +68,9 @@ once with `bin/install --bin` from a project-dev-orchestration checkout.
 **Agents must not**
 - Merge to `<base>`; the human merges.
 - Move board cards when an orchestrator is running (it owns the board). Exception: a /project-feature-build run moves its own epic's and phase issues' cards (the orchestrator never dispatches phases).
-- Commit QC fixtures or test data to a PR branch.
+- Commit project data to a PR branch: data sets, exports, snapshots, or archives, such as a demo project or a QC
+  fixture. It goes on the never-merged `qc-fixtures` branch (`pdo qc-fixture-push`). Scripts and pages that describe
+  the data may merge, and so may small data files that automated tests load.
 - Do anything listed in the profile's §Do not.
 
 <!-- Design Lead paragraph (only when the project has one covering this repo): -->

@@ -108,6 +108,9 @@ message): always `GH_TOKEN=$(gh auth token -u <user>)` or `pdo with-gh-user`, so
    APIs: fire the touched requests in parallel (mixed inputs, including the PR's fixtures) and check
    every response equals its sequential result.
 5. **Earlier findings**: every item from earlier agent-QC rounds and human QC feedback is fixed.
+6. **No project data in the PR** (a repo with a `qc-fixtures` branch, PRs to the default branch): a data set, export,
+   snapshot, or archive the diff adds, such as a demo project, is a finding: it moves to `qc-fixtures`
+   (`pdo qc-fixture-push`). Don't flag scripts, pages about the data, or small data files that automated tests load.
 
 A finding is a real defect this PR causes or fails to fix: steps, expected, actual, evidence (the
 API response, the console error, the stored row). Behaviour that is identical on the base branch is
