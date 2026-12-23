@@ -74,6 +74,7 @@ Thresholds (environment): FLEET_MEM_HOLD_MB (3072), FLEET_MEM_RESERVE_MB (2048),
 (5120), FLEET_SWAP_SLOW_PCT (50), FLEET_WEEKLY_MARGIN (10), FLEET_GH_LOW (600).
 """
 import argparse
+import concurrent.futures
 import json
 import os
 import re
@@ -1206,11 +1207,12 @@ def main():
     org_env = {}
     for c in cfgs:
         org_env.setdefault((c["org"] or "").lower(), envs.get(c.get("gh_user") or ""))
-    facts = {}
+    todo = {}
     for c in cfgs:
         for repo in sorted(c["repo_root"]):
-            if (c["org"], repo) not in facts:
-                facts[(c["org"], repo)] = repo_facts(c["org"], repo, envs.get(c.get("gh_user") or ""))
+            todo.setdefault((c["org"], repo), envs.get(c.get("gh_user") or ""))
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:  # one read after another took over half a minute
+        facts = dict(zip(todo, pool.map(lambda k: repo_facts(k[0], k[1], todo[k]), todo)))
 
     special = {c["project"]: special_facts(c, envs.get(c.get("gh_user") or "")) for c in cfgs
                if c.get("team_kind") in ("special", "epic")}

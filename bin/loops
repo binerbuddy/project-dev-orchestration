@@ -8,7 +8,8 @@ Usage: loops [--json] [--project P]        running, working, overdue, paused, en
        loops resume "<tab>"                watch it again
 
 Overdue: no tick for twice the loop's own interval (and at least 15 minutes past the expected one), or its session
-restarted, which drops the pending wakeup. A tab that is mid-tick is never overdue. The record is the session's
+restarted, which drops the pending wakeup. A tab that is mid-tick is overdue only when it is
+still working 2 hours after that tick was due. The record is the session's
 own transcript, so agents report nothing. `pdo fleet` lists overdue loops first, under "loop down".
 """
 import os

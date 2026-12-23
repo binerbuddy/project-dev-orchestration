@@ -333,12 +333,14 @@ watcher).
   runs `merge-plan check` before each PR, because one merge changes the next. That recheck waits up to 2 minutes while
   GitHub works mergeability out or checks run, then stops. Only names, numbers, commit ids and the method, each matched
   against a strict pattern, reach the command; titles and plan text never do. `after_previous` needs the group before it
-  merged and marked `passed`.
+  merged and marked `passed`. `needs_label` names a check that fails by design until the human adds a label, so the
+  reason asks for the label instead of reporting a failure.
 - **Loop records (2026-12-23).** Wakeups live only in the session, so a restart drops every loop, and Claude Code ends a
   loop at its maximum duration; two leads sat silent for hours after a reboot. `bin/pdo_loops.py` reads each open session's
   own `ScheduleWakeup` calls (incrementally; `loops.json` in the install-wide state dir), which hold the last tick, the
   next one due and the `/loop` command, so agents report nothing. Overdue: no tick for twice the interval and at least
-  15 minutes past the expected one, or its session restarted 15 minutes ago; never while a tick runs. A standing loop that
+  15 minutes past the expected one, or its session restarted 15 minutes ago; while a tick runs,
+  only once it is still working 2 hours after it was due. A standing loop that
   ended itself is overdue too, unless `pdo loops pause` says it is on purpose. `pdo fleet --json` has every loop under
   `loops`. `pdo loops rearm` sends a stopped loop its own command, only to an idle tab with no question or unsent text,
   and records it before sending, so it is never sent twice. A session that was just `/clear`ed keeps its wakeup and is

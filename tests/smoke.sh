@@ -2611,10 +2611,11 @@ tabs = {"Orchestrator (acme)": ("done", [wake(600, 1800)], None),               
         "QC Agent (acme)": ("done", [wake(4000, 1800), say(5, "a person typed here")], None),  # 2x interval gone; chat is no tick
         "Design Lead (acme)": ("done", [wake(3000, "3600")], 1200),               # restarted since its tick
         "Lost now": ("done", [wake(300, 3600)], 60),                               # restarted a minute ago
-        "Busy": ("working", [wake(9000, 1800)], None),
+        "Busy": ("working", [wake(8500, 1800)], None),                              # due 1.9 h ago, still at it
         "Finished": ("done", [wake(9000, 1800), {**wake(8000, 0), "message": {"content": [{"type": "tool_use", "name": "ScheduleWakeup", "input": {"stop": True}}]}}], None),
         "Short": ("done", [wake(500, 60)], None),                                  # past 2x, not yet 15 min late
-        "No loop": ("done", [say(9000, 'mentions "ScheduleWakeup" only')], None)}
+        "No loop": ("done", [say(9000, 'mentions "ScheduleWakeup" only')], None),
+        "Hung": ("working", [wake(9300, 1800)], None)}                             # due over 2 h ago
 agents = []; tablist = []
 for i, (name, (status, recs, started)) in enumerate(tabs.items()):
     sid = f"s{i}"
@@ -2627,11 +2628,12 @@ json.dump({"result": {"workspaces": [{"workspace_id": "wL", "label": "acme"}]}},
 PY
 lp() { env CLAUDE_CONFIG_DIR="$LR/cc" PDO_STATE_DIR="$LR/state" AGENT_QC_PORTS=3998 DESIGN_LEAD=1 DESIGN_LEAD_WORKSPACE="Design Lead (acme)" SMOKE_HERDR_AGENTS="$LR/agents.json" SMOKE_HERDR_TABS="$LR/tabs.json" SMOKE_HERDR_WS="$LR/ws.json" "$@"; }
 ls_() { lp "$BIN/loops" --json | jq -r '.loops[]|"\(.workspace)=\(.state)"' | sort | tr '\n' ';'; }
-WANT="Busy=working;Design Lead (acme)=overdue;Finished=ended;Lost now=running;Orchestrator (acme)=running;QC Agent (acme)=overdue;Short=running;"
+WANT="Busy=working;Design Lead (acme)=overdue;Finished=ended;Hung=overdue;Lost now=running;Orchestrator (acme)=running;QC Agent (acme)=overdue;Short=running;"
 eq "loops: overdue at 2x the interval or after a restart; chat isn't a tick; a tick under way, an ended and a barely late loop aren't overdue" "$(ls_)" "$WANT"
 eq "loops: a second, incremental read says the same" "$(ls_)" "$WANT"
 has "loops: the reason names the restart" "$(lp "$BIN/loops")" "its session restarted 20 min ago, which drops the loop"
-has "fleet: overdue loops are in loops_down" "$(lp "$BIN/herdr-agent" loops | jq -r '[.[].workspace]|sort|join(",")')" "Design Lead (acme),QC Agent (acme)"
+has "fleet: overdue loops are in loops_down" "$(lp "$BIN/herdr-agent" loops | jq -r '[.[].workspace]|sort|join(",")')" "Design Lead (acme),Hung,QC Agent (acme)"
+has "loops: a tick that runs past 2 hours says so" "$(lp "$BIN/loops")" "Hung: it has been working for 2.1 h without finishing a tick"
 : >"$SMOKE_LOG"; printf 'Pick one\nEnter to select\n' >"$LR/q"
 has "loops rearm: a question on screen is left alone" "$(lp SMOKE_HERDR_SCREEN="$LR/q" "$BIN/loops" rearm "QC Agent (acme)")" "skipped     QC Agent (acme): a question or unsent text"
 lp "$BIN/loops" pause "QC Agent (acme)" --reason "on purpose" >/dev/null
@@ -2642,10 +2644,11 @@ eq "loops rearm: nothing was sent so far" "$(grep -c 'agent prompt' "$SMOKE_LOG"
 lp "$BIN/loops" rearm >/dev/null
 eq "loops rearm: the overdue and the restarted loops get their own command" "$(grep 'agent prompt' "$SMOKE_LOG" | sort | tr '\n' ';')" \
   "herdr agent prompt wL:p1 /loop /x:tick project=acme;herdr agent prompt wL:p2 /loop /x:tick project=acme;herdr agent prompt wL:p3 /loop /x:tick project=acme;"
+has "loops rearm: a hung tab is left alone" "$(lp "$BIN/loops" rearm)" "skipped     Hung: its tab is working"
 has "loops rearm: never twice" "$(lp "$BIN/loops" rearm)" "skipped     QC Agent (acme): already sent"
 eq "loops rearm: ... and nothing more was sent" "$(grep -c 'agent prompt' "$SMOKE_LOG")" 3
 TJ="$(lp "$BIN/fleet" --teams --json)"
-eq "fleet --teams: every open agent is listed, known or not" "$(jq -r '[.teams[]|select(.status!="not open")]|length' <<<"$TJ")" 8
+eq "fleet --teams: every open agent is listed, known or not" "$(jq -r '[.teams[]|select(.status!="not open")]|length' <<<"$TJ")" 9
 eq "fleet --teams: roles" "$(jq -r '[.teams[]|select(.workspace=="QC Agent (acme)" or .workspace=="Busy")|.role]|join(",")' <<<"$TJ")" "QC agent,other"
 has "fleet --teams: a configured tab that isn't open is named" "$(jq -r '.teams[]|select(.status=="not open").workspace' <<<"$TJ")" "beta"
 lp env SMOKE_HERDR_FAIL=1 "$BIN/fleet" --teams >/dev/null 2>&1; eq "fleet --teams: no herdr is an error, not an empty list" "$?" 1
@@ -2748,6 +2751,15 @@ eq "merge-plan: the batch is the ready PRs, in order" "$(jq -c '[.batch.items[].
 check "merge-plan: no title or plan text in the command" bash -c '[[ "$1" != *pwned* && "$1" != *does* && "$1" != *$'"'\n'"'* ]]' _ "$C"
 : >"$MP/db.json.log"; mj >/dev/null; mj --refresh >/dev/null; eq "merge-plan: --json makes no GitHub calls, and --refresh reuses a check under a minute old" "$(grep -c graphql "$MP/db.json.log")" 0
 has "merge-plan: Markdown keeps a title from breaking the table" "$(mp "$BIN/merge-plan" --project acme)" '\`id\`'
+
+# a check that fails by design until the human's label
+F="[chk('gate', 'FAILURE'), chk('build')], required=['gate', 'build']"
+mpdb "add(pr(1, $F)); add(pr(2, $F, labels=['reviewed'])); add(pr(3, [chk('gate', None), chk('build')], required=['gate', 'build'], labels=['reviewed'])); add(pr(4, [chk('gate'), chk('build')], required=['gate', 'build'], labels=['reviewed'])); add(pr(5, [chk('gate', 'FAILURE'), chk('build', 'FAILURE')], required=['gate', 'build']))"
+plan "G('L', *[P(n, needs_label={'label': 'reviewed', 'check': 'gate'}) for n in range(1, 6)])" >/dev/null; V="$(mj --refresh)"
+eq "merge-plan needs_label: ready only once the label is on and its check has passed again" "$(st "$V")" "1=waiting,2=waiting,3=waiting,4=ready,5=waiting"
+eq "merge-plan needs_label: says so instead of a failure, and still shows a real one" "$(jq -c '[.items[].reason]' <<<"$V")" \
+  '["It needs your label: reviewed","Failing required check: gate","Still running: gate",null,"It needs your label: reviewed; failing required check: build"]'
+has "merge-plan set refuses: needs_label without its check" "$(plan "G('x', P(1, needs_label={'label': 'reviewed'}))")" "needs_label must be"
 
 # reviews
 mpdb "add(pr(1)); add(pr(2, labels=['Ready for Merge'])); add(pr(3, labels=['Ready for Merge', 'UX testing skipped'])); add(pr(4, approve=[('User', 'boss', sha(4))])); add(pr(5, approve=[('User', 'boss', sha(1))])); add(pr(6, approve=[('User', 'maker', sha(6)), ('Bot', 'b', sha(6))]))"

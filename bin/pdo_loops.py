@@ -20,6 +20,7 @@ import pdo_config
 import pdo_herdr
 
 MIN_LATE = 15 * 60      # never flagged sooner than this after the expected tick
+MAX_TICK = 2 * 3600     # a tab still working this long after its tick was due: the tick hangs
 READY = ("idle", "done")
 
 
@@ -178,6 +179,9 @@ def survey(cfgs, snap=None, now=None, st=None):
             r.update(state="paused", reason=pause.get("reason"))
         elif s.get("status") == "working":
             r["state"] = "working"
+            due = max(r["next_expected"] or 0, started or 0)
+            if at and delay and not rec.get("stopped") and now - due > MAX_TICK:
+                r.update(state="overdue", reason=f"it has been working for {ago(now - due)} without finishing a tick; read its tab")
         elif not at:
             r.update(state="unknown", reason="no /loop tick in its session's record")
         elif rec.get("stopped") or not delay:

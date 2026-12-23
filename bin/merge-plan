@@ -19,6 +19,8 @@ Nothing here merges. The human pastes the printed command, which runs `gh pr mer
    "target_branch": "main",             default: the repo's default branch
    "review_first": false, "review_why": null,   the human reviews it before it can be in a batch
    "review_where": null, "review_url": null,    where to review it: plain words, and an http(s) link
+   "needs_label": {"label": "reviewed", "check": "gate"},   a check that fails by design until the human adds
+                                        this label: shown as "it needs your label", not as a failure
    "waits_on": ["widget#99"],           PRs that must merge first
    "hold": null}]}]}                    the reason it must not merge now
 Groups and PRs are in merge order. A batch passes over waiting and held PRs, so put any real ordering in
@@ -164,7 +166,7 @@ def validate(cfg, raw):
                "after_previous": flag(g, "after_previous", gw), "prs": []}
         for p in g["prs"]:
             known(p, ("repo", "number", "summary", "reviewed_commit", "method", "target_branch", "review_first",
-                      "review_why", "review_where", "review_url", "waits_on", "hold"), f"{gw}: a PR")
+                      "review_why", "review_where", "review_url", "needs_label", "waits_on", "hold"), f"{gw}: a PR")
             repo, n = p.get("repo"), p.get("number")
             if repo not in repos:
                 raise PlanError(f"{gw}: {repo!r} isn't one of this project's repos ({', '.join(repos)})")
@@ -183,6 +185,11 @@ def validate(cfg, raw):
             link = text_field(p, "review_url", k, 1000)
             if link and not re.fullmatch(r"https?://[^\s<>\"'`\\]+", link):
                 raise PlanError(f"{k}: review_url must be an http or https link")
+            nl = p.get("needs_label")
+            if nl is not None:
+                if not isinstance(nl, dict) or set(nl) != {"label", "check"}:
+                    raise PlanError(f'{k}: needs_label must be {{"label": ..., "check": ...}}')
+                nl = {x: text_field(nl, x, f"{k} needs_label", 100, required=True) for x in ("label", "check")}
             waits = p.get("waits_on") or []
             if not isinstance(waits, list):
                 raise PlanError(f'{k}: waits_on must be a list such as ["{repo}#12"]')
@@ -195,7 +202,7 @@ def validate(cfg, raw):
             out["prs"].append({"repo": repo, "number": n, "summary": text_field(p, "summary", k, 400, True),
                                "reviewed_commit": sha, "method": method, "target_branch": base,
                                "review_first": flag(p, "review_first", k), "review_why": text_field(p, "review_why", k),
-                               "review_where": text_field(p, "review_where", k), "review_url": link,
+                               "review_where": text_field(p, "review_where", k), "review_url": link, "needs_label": nl,
                                "waits_on": waits, "hold": text_field(p, "hold", k)})
         groups.append(out)
     order = [key(p["repo"], p["number"]) for g in groups for p in g["prs"]]
@@ -364,7 +371,7 @@ def review_done(cfg, p, f):
     return labeled or (p["reviewed_commit"] is not None and p["reviewed_commit"] in f["approved"])
 
 
-def check_reasons(f):
+def check_reasons(f, needs=None):
     """(reasons it waits, a note that doesn't block, whether time alone may fix it)."""
     if f["checks_commit"] != f["head"]:
         return ["GitHub hasn't listed the checks for its latest commit yet"], None, True
@@ -377,6 +384,9 @@ def check_reasons(f):
     fail = sorted({c["name"] for c in must if c["state"] == "fail"})
     pend = sorted({c["name"] for c in must if c["state"] == "pending"})
     why = []
+    if needs and needs["label"] not in f["labels"]:  # its check fails by design until then
+        why.append(f"it needs your label: {needs['label']}")
+        fail = [n for n in fail if n != needs["check"]]
     if fail:
         why.append(f"failing {kind}{'s' if len(fail) > 1 else ''}: {names(fail)}")
     if missing:
@@ -387,7 +397,7 @@ def check_reasons(f):
     if not must and not missing:
         why.append("no checks have run on it")
     other = sorted({c["name"] for c in f["checks"] if c not in must and c["state"] == "fail"})
-    return why, (f"Failing, but not required: {names(other)}" if other else None), bool(pend) and not fail and not missing
+    return why, (f"Failing, but not required: {names(other)}" if other else None), bool(pend) and set(why) == {f"still running: {names(pend)}"}
 
 
 def judge(cfg, p, f, default, dep_facts, group_wait, batch=()):
@@ -426,7 +436,7 @@ def judge(cfg, p, f, default, dep_facts, group_wait, batch=()):
     conflict = f["mergeable"] == "CONFLICTING" or f["merge_state"] == "DIRTY"
     if conflict:
         why.append(f"it conflicts with {f['base']}")
-    checks, note, pending = check_reasons(f)
+    checks, note, pending = check_reasons(f, p.get("needs_label"))
     (slow if pending else why).extend(checks)
     if not conflict and unsettled(f):
         slow.append("GitHub is still working out whether it merges cleanly")
