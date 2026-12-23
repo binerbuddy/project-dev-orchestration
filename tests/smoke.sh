@@ -449,6 +449,12 @@ for bad in 0 100 x -3; do "$BIN/slots" "$bad" >/dev/null 2>&1; eq "slots: '$bad'
 "$BIN/slots" 5 --repo nope >/dev/null 2>&1; eq "slots: unknown repo refused" "$?" 1
 "$BIN/slots" 5 --all >/dev/null 2>&1; eq "slots: --all never sets" "$?" 1
 "$BIN/slots" clear --all >/dev/null; eq "slots: clear --all restores the env's limits" "$("$BIN/slots") $(slotcfg)" "none $base_slots"
+printf 'ORG=o\ndeclare -A REPO_ROOT=([r]="%s")\nPRIMARY_REPO=r\nPDO_STATE_DIR="%s"\n' "$T/elsewhere" "$T/state-own" >"$(dirname "$("$BIN/pdo-config" --project acme --env-file)")/ownstate.env"
+"$BIN/slots" 5 --project acme >/dev/null; "$BIN/slots" 4 --project ownstate >/dev/null
+eq "slots: a project with its own state dir keeps it there" "$(cat "$T/state-own/ownstate-slots")" '*=4'
+eq "slots: --all finds it" "$("$BIN/slots" --all | sort | paste -sd' ')" 'acme: *=5 ownstate: *=4'
+"$BIN/slots" clear --all >/dev/null; eq "slots: clear --all clears it too" "$("$BIN/slots" --all; ls "$T/state-own")" none
+rm -f "$(dirname "$("$BIN/pdo-config" --project acme --env-file)")/ownstate.env"
 printf 'junk\n=7\nwidget=abc\n' >"$T/state/acme-slots"; eq "slots: a damaged file changes nothing" "$(slotcfg)" "$base_slots"; rm -f "$T/state/acme-slots"
 eq "slots: a running watcher follows a change" "$(cd "$BIN" && python3 - "$BIN/slots" 2>&1 <<'PY'
 import importlib.machinery, importlib.util, subprocess, sys

@@ -31,16 +31,18 @@ while [[ $# -gt 0 ]]; do
 done
 if (( ALL )); then
   [[ -z "$PROJECT$REPO" ]] || { echo "slots: --all takes no --project or --repo" >&2; exit 1; }
-  shopt -s nullglob
-  files=("$(pdo_state_dir)"/*-slots)
-  case "$VALUE" in
-    "") (( ${#files[@]} )) || { echo none; exit 0; }
-        for f in "${files[@]}"; do n="$(basename "$f")"; sed "s/^/${n%-slots}: /" "$f"; done ;;
-    clear) (( ${#files[@]} )) || { echo "no slot overrides to clear"; exit 0; }
-        for f in "${files[@]}"; do n="$(basename "$f")"; rm -f "$f"; echo "${n%-slots}: slot override cleared"; done ;;
-    *) echo "slots: --all shows or clears; set one project at a time" >&2; exit 1 ;;
-  esac
-  exit 0
+  [[ "$VALUE" == "" || "$VALUE" == clear ]] || { echo "slots: --all shows or clears; set one project at a time" >&2; exit 1; }
+  # through each project's own config: an env may set its own PDO_STATE_DIR
+  found=0 rc=0
+  while IFS=$'\t' read -r n _; do
+    cur="$("$HERE/bin/slots" --project "$n" </dev/null)" || { echo "slots: $n: could not read its override" >&2; rc=1; continue; }
+    [[ "$cur" != none ]] || continue
+    found=1
+    if [[ "$VALUE" == clear ]]; then "$HERE/bin/slots" clear --project "$n" </dev/null || rc=1
+    else sed "s/^/$n: /" <<<"$cur"; fi
+  done < <(pdo_project_files)
+  (( found )) || echo none
+  exit "$rc"
 fi
 pdo_resolve_project "$PROJECT"
 # shellcheck source=/dev/null
