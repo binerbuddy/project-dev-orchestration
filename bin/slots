@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# slots — show, set or clear a temporary agent-slot limit on top of the project env.
+#
+# Usage: slots                      the override in force, one "<repo>=<n>" per line ("*" = the project), or "none"
+#        slots N                    the project's MAX_ACTIVE becomes N
+#        slots N --repo R           repo R's slots become N (its MAX_ACTIVE_BY_REPO entry)
+#        slots clear                back to the project env's own limits
+#        [--project P]              default: $PDO_PROJECT, else detected from the cwd
+#        slots --all                every project's override
+#        slots clear --all          back to the project envs' limits everywhere (one command to undo)
+#
+# Persisted in $PDO_STATE_DIR/<project>-slots. A running watcher picks a change up at its next poll. A lower
+# limit stops new starts; agents already running finish. The memory gate, PR caps, spawn floor and usage
+# ceilings apply as before.
+set -euo pipefail
+HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+# shellcheck source=lib.sh
+source "$HERE/bin/lib.sh"
+PDO_SCRIPT=slots
+PROJECT="" VALUE="" REPO="" ALL=0
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --project) PROJECT="$2"; shift 2 ;;
+    --repo) REPO="$2"; shift 2 ;;
+    --all) ALL=1; shift ;;
+    -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
+    -*) echo "slots: unknown option: $1" >&2; exit 1 ;;
+    *) [[ -z "$VALUE" ]] || { echo "slots: one value only, got '$VALUE' and '$1'" >&2; exit 1; }
+       VALUE="$1"; shift ;;
+  esac
+done
+if (( ALL )); then
+  [[ -z "$PROJECT$REPO" ]] || { echo "slots: --all takes no --project or --repo" >&2; exit 1; }
+  shopt -s nullglob
+  files=("$(pdo_state_dir)"/*-slots)
+  case "$VALUE" in
+    "") (( ${#files[@]} )) || { echo none; exit 0; }
+        for f in "${files[@]}"; do n="$(basename "$f")"; sed "s/^/${n%-slots}: /" "$f"; done ;;
+    clear) (( ${#files[@]} )) || { echo "no slot overrides to clear"; exit 0; }
+        for f in "${files[@]}"; do n="$(basename "$f")"; rm -f "$f"; echo "${n%-slots}: slot override cleared"; done ;;
+    *) echo "slots: --all shows or clears; set one project at a time" >&2; exit 1 ;;
+  esac
+  exit 0
+fi
+pdo_resolve_project "$PROJECT"
+# shellcheck source=/dev/null
+HERE="$PDO_ENV_DIR" source "$PDO_ENV_FILE"; pdo_finalize
+F="$PDO_STATE_DIR/$PROJECT-slots"
+case "$VALUE" in
+  "") if [[ -s "$F" ]]; then cat "$F"; else echo none; fi; exit 0 ;;
+  clear)
+    [[ -z "$REPO" ]] || { echo "slots: clear drops the project's whole override; to change one repo, set it" >&2; exit 1; }
+    rm -f "$F"; echo "$PROJECT: slot override cleared"; exit 0 ;;
+esac
+[[ "$VALUE" =~ ^[1-9][0-9]?$ ]] || { echo "slots: expected 1..99 or clear, got '$VALUE' (to pause a project: pdo floor P1)" >&2; exit 1; }
+if [[ -n "$REPO" ]]; then
+  [[ -n "${REPO_ROOT[$REPO]:-}" ]] || { echo "slots: unknown repo '$REPO' (REPO_ROOT has: ${!REPO_ROOT[*]})" >&2; exit 1; }
+  KEY="$REPO"
+else
+  # a project with per-repo caps: its slots are the repos' own, so a project-wide number would be a new, lower cap
+  if [[ -n "$MAX_ACTIVE_PER_REPO" ]] || { declare -p MAX_ACTIVE_BY_REPO >/dev/null 2>&1 && (( ${#MAX_ACTIVE_BY_REPO[@]} )); }; then
+    echo "slots: $PROJECT has slots per repo; say which with --repo (${!REPO_ROOT[*]})" >&2; exit 1
+  fi
+  KEY='*'
+fi
+mkdir -p "$PDO_STATE_DIR"
+TMP="$(mktemp "$F.XXXXXX")"
+{ [[ ! -f "$F" ]] || awk -F= -v k="$KEY" '$1 != k' "$F"; printf '%s=%s\n' "$KEY" "$VALUE"; } >"$TMP"
+chmod 644 "$TMP"; mv "$TMP" "$F"
+echo "$PROJECT: slots for ${REPO:-the project} set to $VALUE (undo: pdo slots clear --project $PROJECT)"

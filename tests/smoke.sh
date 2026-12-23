@@ -433,6 +433,36 @@ eq "floor shown" "$("$BIN/floor" --project acme)" P2
 cd "$T/elsewhere"; "$BIN/floor" >/dev/null 2>&1; eq "floor outside any project fails" "$?" 1
 cd "$T/repos/widget.git/7-feature"
 
+# --- slots ---
+slotcfg() { "$BIN/pdo-config" --project acme --json | jq -c '[.max_active, .max_active_by_repo]'; }
+base_slots="$(slotcfg)"
+eq "slots unset" "$("$BIN/slots")" none
+"$BIN/slots" 5 >/dev/null; eq "slots: the project limit reaches the config" "$(slotcfg | jq -c '.[0]')" 5
+eq "slots: queue sees it" "$("$BIN/queue" --project acme --json 2>/dev/null | jq -c '.max_active')" 5
+eq "slots: watch sees it" "$("$BIN/watch" --project acme --peek 2>/dev/null | jq -c '[.max_active, .free_slots]')" '[5,5]'
+"$BIN/slots" 4 --repo widget >/dev/null; eq "slots: a repo limit joins the project's" "$("$BIN/slots" | sort | paste -sd' ')" '*=5 widget=4'
+eq "slots: the repo limit reaches the config" "$(slotcfg | jq -c '.[1].widget')" 4
+"$BIN/slots" 2 --repo widget >/dev/null; eq "slots: setting again replaces" "$("$BIN/slots" | grep -c widget=)" 1
+"$BIN/slots" 6 >/dev/null 2>&1; eq "slots: a project number is refused beside repo limits" "$?" 1
+eq "slots: --all lists by project" "$("$BIN/slots" --all | sort | paste -sd' ')" 'acme: *=5 acme: widget=2'
+for bad in 0 100 x -3; do "$BIN/slots" "$bad" >/dev/null 2>&1; eq "slots: '$bad' refused" "$?" 1; done
+"$BIN/slots" 5 --repo nope >/dev/null 2>&1; eq "slots: unknown repo refused" "$?" 1
+"$BIN/slots" 5 --all >/dev/null 2>&1; eq "slots: --all never sets" "$?" 1
+"$BIN/slots" clear --all >/dev/null; eq "slots: clear --all restores the env's limits" "$("$BIN/slots") $(slotcfg)" "none $base_slots"
+printf 'junk\n=7\nwidget=abc\n' >"$T/state/acme-slots"; eq "slots: a damaged file changes nothing" "$(slotcfg)" "$base_slots"; rm -f "$T/state/acme-slots"
+eq "slots: a running watcher follows a change" "$(cd "$BIN" && python3 - "$BIN/slots" 2>&1 <<'PY'
+import importlib.machinery, importlib.util, subprocess, sys
+sys.dont_write_bytecode = True
+l = importlib.machinery.SourceFileLoader("w", "watch"); w = importlib.util.module_from_spec(importlib.util.spec_from_loader("w", l)); l.exec_module(w)
+out = []
+def go(*a):
+    if a: subprocess.run([sys.argv[1], *a, "--project", "acme"], check=True, stdout=subprocess.DEVNULL)
+    w.load_repos("acme"); out.append(w.MAX_ACTIVE)
+go(); go("7"); go("4"); go("clear")
+print(out)
+PY
+)" "[3, 7, 4, 3]"
+
 # --- rebase-mark ---
 "$BIN/rebase-mark" widget-12 >/dev/null; "$BIN/rebase-mark" widget-12 >/dev/null
 eq "rebase-mark counts" "$(cat "$T/state/rebase/widget-12")" 2

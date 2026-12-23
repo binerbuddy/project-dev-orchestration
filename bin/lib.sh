@@ -294,7 +294,23 @@ pdo_finalize() {
   # much MemAvailable once the new agent's RESOURCE_PROFILE MB (and recent spawns' MB) are counted
   SPAWN_MEM_FLOOR_MB="${SPAWN_MEM_FLOOR_MB:-3072}"
   SPAWN_MEM_RESERVE_MIN="${SPAWN_MEM_RESERVE_MIN:-10}"   # how long a spawn's MB stays reserved while it grows
+  pdo_apply_slots
   export ORG PRIMARY_REPO
+}
+
+# pdo_apply_slots: lay the project's temporary slot limits (bin/slots, "<repo>=<n>" lines, "*" = the
+# project) over MAX_ACTIVE and MAX_ACTIVE_BY_REPO, so every reader of the config sees them
+pdo_apply_slots() {
+  local f="$PDO_STATE_DIR/$PROJECT-slots" k v
+  [[ -s "$f" ]] || return 0
+  while IFS='=' read -r k v; do
+    [[ -n "$k" && "$v" =~ ^[0-9]+$ ]] || continue
+    if [[ "$k" == '*' ]]; then MAX_ACTIVE="$v"
+    else
+      declare -p MAX_ACTIVE_BY_REPO >/dev/null 2>&1 || declare -gA MAX_ACTIVE_BY_REPO=()
+      MAX_ACTIVE_BY_REPO["$k"]="$v"
+    fi
+  done <"$f"
 }
 
 # pdo_require_full_team: refuse to run for a special team (TEAM_KIND=special) or a category lead

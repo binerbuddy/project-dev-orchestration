@@ -144,15 +144,26 @@ def herdr(*args):
     return json.loads(out)["result"] if out else {}
 
 
+def slots_mark(cfg):
+    """What identifies the project's bin/slots file as it is now (None: no override)."""
+    try:
+        st = os.stat(os.path.join(cfg["state_dir"], f"{cfg['project']}-slots"))
+    except OSError:
+        return None
+    return st.st_mtime_ns, st.st_ino
+
+
 def load_repos(project):
     """(org, repos this orchestrator manages): REPO_ROOT minus SELF_MANAGED_REPOS (repos another
     manager owns; this orchestrator never touches them). Also applies the project's state dir,
     labels and limits to this module."""
     global STATE_DIR, MAX_ACTIVE, WEEKLY_CEILING, FIVE_HOUR_CEILING, QC_READY, QC_DONE, PARKED_LABELS, AWAITING_HUMAN
     global MERGE_READY, QC_ESCALATED, PASSED, AGENT_QC, QUESTION_GRACE_MIN
-    if not CFG or CFG.get("_asked") != project:
+    # reloaded when bin/slots changed the project's temporary slot limits, so a running watcher follows them
+    if not CFG or CFG.get("_asked") != project or CFG.get("_slots") != slots_mark(CFG):
         CFG.clear()
         CFG.update(pdo_config.load(project, "watch"), _asked=project)
+        CFG["_slots"] = slots_mark(CFG)
     STATE_DIR = CFG["state_dir"]
     MAX_ACTIVE = CFG["max_active"] or MAX_ACTIVE_DEFAULT
     # fleet advice (FLEET_ADVICE=honour + fresh fleet-advice.json): suggested_max_active is a soft
