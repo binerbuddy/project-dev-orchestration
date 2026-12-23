@@ -131,7 +131,7 @@ fi
 BRIEF="$(tr -s ' ' <<<"$BRIEF" | sed 's/^ //; s/ $//')"
 [[ -n "$BRIEF" ]] || die "could not derive a brief; pass --brief"
 NAME="$REPO-$NUM $BRIEF"
-AGENT="$(tr 'A-Z' 'a-z' <<<"$REPO" | tr -cd 'a-z0-9-' | cut -c1-24)-$NUM"
+AGENT="$(python3 "$HERE/bin/pdo_herdr.py" agent-name --issue "$REPO" "$NUM")"
 SLUG="$NUM-$(tr 'A-Z ' 'a-z-' <<<"$BRIEF" | tr -cd 'a-z0-9-')"
 
 # small-route branch prefix: BRANCH_PREFIX ("bug=fix task=chore default=feat"), matched without case
@@ -241,7 +241,7 @@ WS_ID="$PLACE_WS" TAB_ID="$PLACE_TAB" PANE_ID="$PLACE_PANE"
 set +e; PDO_REMOTE_CONTROL="$COMMAND_AGENT_REMOTE_CONTROL" launch_agent "$PANE_ID" "$WORKTREE" "$NAME" "$MODEL" "$PROMPT"; rc=$?; set -e
 if [[ $rc -eq 2 ]]; then trap - EXIT; die "agent is blocked on an unexpected prompt; left tab \"$NAME\" open for a human"; fi
 [[ $rc -eq 0 ]] || die "agent did not become ready"
-herdr agent rename "$PANE_ID" "$AGENT" >/dev/null 2>&1 || true
+pdo_name_agent "$PANE_ID" "$AGENT"
 trap - EXIT
 # metadata the watcher, human-review and resume-agent use; before the claim, so a running agent is always tracked
 write_meta "$REPO" "$NUM" "$(jq -n --arg repo "$REPO" --argjson num "$NUM" --arg route "$ROUTE" \

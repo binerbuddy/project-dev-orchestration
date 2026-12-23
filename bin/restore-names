@@ -1,0 +1,67 @@
+#!/usr/bin/env python3
+"""restore-names — give every standing tab and command agent its herdr agent name back.
+
+Usage: restore-names [--project P] [--dry-run] [--json | --quiet]
+
+herdr forgets agent names when it restarts (a reboot, for one), and `herdr agent prompt <name>` then
+fails. This matches every running Claude tab by its label, across all projects (or just P): each
+project's Orchestrator, Human Review, QC Agent, Design Lead and manager or team lead, self-managed
+repos' leads, intake, and command agents ("<Repo>-<n> <brief>"). Only an unnamed agent is named; one that
+has a name keeps it. Safe to run any time; a starting watcher and team-up run it too.
+
+A name over herdr's 32 characters gets a short form (`pdo herdr-agent agent-name <name>` prints it).
+A name herdr refuses, a label on several unnamed tabs, or two agents that would share a name is a
+warning on stderr, and nothing is named for it.
+Exit: 0 all fine, 1 a warning was printed or herdr isn't running, 2 usage.
+"""
+import argparse
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import pdo_config  # noqa: E402
+import pdo_herdr  # noqa: E402
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--project")
+    ap.add_argument("--dry-run", action="store_true", help="show what would be named")
+    ap.add_argument("--json", action="store_true")
+    ap.add_argument("--quiet", action="store_true", help="print the summary line only")
+    a = ap.parse_args()
+    bad = 0
+    if pdo_herdr.call("agent", "list") is None:
+        print("restore-names: herdr isn't running", file=sys.stderr)
+        return 1
+    cfgs = []
+    for p in [a.project] if a.project else pdo_config.projects():
+        cfg, err = pdo_config.try_load(p)
+        if cfg:
+            cfgs.append(cfg)
+        else:
+            bad += 1
+            print(f"restore-names: warning: skipped project {p}: {err}", file=sys.stderr)
+    rows = pdo_herdr.restore_names(cfgs, dry=a.dry_run)
+    for r in rows:
+        if r["result"] in pdo_herdr.NAME_PROBLEMS:
+            bad += 1
+            print(f"restore-names: warning: {r['name']} not set for \"{r['label']}\" ({r['pane_id']}): {r['why']}", file=sys.stderr)
+    done = [r for r in rows if r["result"] == "set"]
+    if a.json:
+        print(json.dumps(rows))
+        return 1 if bad else 0
+    if not a.quiet:
+        for r in done:
+            print(f"{r['name']}  <- \"{r['label']}\" ({r['pane_id']})")
+        for r in rows:
+            if r["result"] == "kept":
+                print(f"left alone: \"{r['label']}\" ({r['pane_id']}), {r['why']}")
+    print(f"{'would set' if a.dry_run else 'set'} {len(done)}, already right {sum(r['result'] == 'already' for r in rows)}"
+          + (f", {bad} warning(s)" if bad else ""))
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

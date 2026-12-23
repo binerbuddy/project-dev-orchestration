@@ -32,12 +32,12 @@ pdo_find "QC ($PROJECT)" >/dev/null 2>&1 && ! pdo_find "$NAME" >/dev/null 2>&1 &
 pdo_standing "$NAME" "$(pdo_team_home)" || die "could not open a herdr tab for \"$NAME\""
 PANE_ID="$STAND_PANE"
 if (( STAND_ALIVE )); then
-  herdr agent rename "$PANE_ID" "review-$PROJECT" >/dev/null 2>&1 || true
+  pdo_name_agent "$PANE_ID" "review-$PROJECT"
   [[ -n "$PR" ]] && herdr agent prompt "$PANE_ID" "$QC_SKILL $PR" >/dev/null
   echo "human review already running in $STAND_WHERE${PR:+; asked it to serve PR #$PR}"
   exit 0
 fi
 set +e; launch_agent "$PANE_ID" "$CONTROL_DIR" "$NAME" "$MODEL" "$QC_SKILL $PR"; rc=$?; set -e
 [[ $rc -eq 0 ]] || die "human review did not start cleanly (rc=$rc); see $STAND_WHERE"
-herdr agent rename "$PANE_ID" "review-$PROJECT" >/dev/null 2>&1 || true
+pdo_name_agent "$PANE_ID" "review-$PROJECT"
 echo "human review running in $STAND_WHERE"

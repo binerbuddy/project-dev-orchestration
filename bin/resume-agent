@@ -113,7 +113,7 @@ else
   set +e; PDO_REMOTE_CONTROL="$COMMAND_AGENT_REMOTE_CONTROL" launch_agent "$PANE_ID" "$CWD" "$NAME" "$MODEL" "$FRESH"; rc=$?; set -e
 fi
 [[ $rc -eq 0 ]] || die "agent in tab \"$NAME\" did not come up cleanly (rc=$rc)"
-herdr agent rename "$PANE_ID" "$(tr 'A-Z' 'a-z' <<<"$REPO" | tr -cd 'a-z0-9-' | cut -c1-24)-$NUM" >/dev/null 2>&1 || true
+pdo_name_agent "$PANE_ID" "$(python3 "$HERE/bin/pdo_herdr.py" agent-name --issue "$REPO" "$NUM")"
 write_meta "$REPO" "$NUM" "$(jq -n --arg ws "$WS_ID" --arg tab "$TAB_ID" --arg home "$HOME_WS" --arg pane "$PANE_ID" \
   --arg cwd "$CWD" --arg session "$(session_of "$PANE_ID")" '{workspace_id: $ws, tab_id: $tab, home: $home, pane_id: $pane,
     cwd: $cwd, session_id: $session, hibernated_at: null, paused: null}')"

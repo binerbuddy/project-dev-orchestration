@@ -109,7 +109,7 @@ def plan_project(cfg, snapshot, workspaces):
     if old and old["layout"] == "tab" and not pdo_herdr.find(f"Human Review ({p})", snapshot):
         why = idle_reason(old) or review_busy
         steps.append({"kind": "qc", "name": f"QC ({p})", "home": team_home, "slot": old, "new_name": f"Human Review ({p})",
-                      "agent_name": f"review-{p}", "action": "wait" if why else "relabel",
+                      "agent_name": pdo_herdr.agent_name(f"review-{p}"), "action": "wait" if why else "relabel",
                       "why": why or f"relabel tab 'QC ({p})' -> 'Human Review ({p})' (agent review-{p})"})
     elif old:  # its own old-layout workspace: restarted as a tab, under the new name
         standing[0] = (f"QC ({p})", "start-qc", review_busy)
@@ -149,7 +149,9 @@ def apply(project, step):
     if step["action"] == "relabel":
         ok = pdo_herdr.call("tab", "rename", slot["tab_id"], step["new_name"]) is not None
         if ok and slot.get("pane_id"):
-            pdo_herdr.call("agent", "rename", slot["pane_id"], step["agent_name"])
+            bad = pdo_herdr.name_agent(slot["pane_id"], step["agent_name"])
+            if bad:
+                print(f"relayout: warning: can't name the agent {step['agent_name']}: {bad}", file=sys.stderr)
         return "relabelled" if ok else "failed: herdr tab rename"
     if step["action"] == "restart":
         if (slot.get("agent") or {}).get("agent") == "claude" and not pdo_herdr.exit_agent(slot["pane_id"]):

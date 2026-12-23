@@ -8,7 +8,7 @@
 # Manager, which must already be running (pdo start-manager): team-up never starts the manager. When
 # the orchestrator is the manager (the default MANAGER) it starts first, so it is tab 1 of the home.
 # Starts, in order:
-#   1. herdr agent names         restored (they're wiped by herdr/session restarts)
+#   1. herdr agent names         restored for every project (bin/restore-names; herdr restarts wipe them)
 #   2. intake                    workspace + agent "intake"      (bin/start-intake)
 #   3. Human Review (<project>)  local human review              (bin/start-qc)
 #   4. QC Agent (<project>)      /loop <agent-QC skill>          (bin/start-agent-qc; only with AGENT_QC_PORTS)
@@ -35,17 +35,13 @@ pdo_resolve_project "$PROJECT"
 HERE="$PDO_ENV_DIR" source "$PDO_ENV_FILE"; pdo_finalize
 pdo_require_full_team
 step() { printf '%-26s ' "$1"; }
+# a starter's result is its last line; a warning before it (a refused agent name) is shown too
+result() { awk '/^warning:/ { w = w "  " $0 "\n"; next } { l = $0 } END { print l; printf "%s", w }'; }
 
 herdr status >/dev/null 2>&1 || { echo "team-up: herdr isn't running. Start it (run 'herdr') first."; exit 1; }
 
 step "agent names"
-python3 - "$HERE" "$PROJECT" <<'PY' && echo "ok"
-import importlib.machinery, importlib.util, sys
-here, project = sys.argv[1], sys.argv[2]
-l = importlib.machinery.SourceFileLoader("w", f"{here}/bin/watch")
-spec = importlib.util.spec_from_loader("w", l); w = importlib.util.module_from_spec(spec); l.exec_module(w)
-w.restore_agent_names(project, w.load_repos(project)[1])
-PY
+"$HERE/bin/restore-names" --quiet
 
 # Tab 1 of the team's home is its manager. A Repo Manager (start-manager) must already be running:
 # team-up starts the team under it, never the manager itself. When the orchestrator is the manager
@@ -59,27 +55,35 @@ start_orchestrator() {
 step "$ORCH"
 out="$("$HERE/bin/start-orchestrator" --project "$PROJECT" 2>&1)"; rc=$?
 if [[ $rc -ne 0 && "$out" == *"already running"* ]]; then
-  # The workspace surviving doesn't mean its /loop does: after a "shut down" the agent sits idle
-  # with the loop ended, and nothing routes events. Loop alive = a watcher process (read-only
-  # check, as sysreport; never `watch --arm-status`, which kills it) or a log line within the
-  # hourly heartbeat.
-  LOG="$PDO_STATE_DIR/log.md"
-  age=$(( $(date +%s) - $(stat -c %Y "$LOG" 2>/dev/null || echo 0) ))
-  pane="$(herdr agent list | jq -r --arg n "orchestrator-$PROJECT" '.result.agents[] | select(.name == $n) | "\(.agent_status) \(.pane_id)"' | head -1)"
-  if ! pgrep -f '[b]in/watch --project' >/dev/null && (( age > 5400 )) && [[ "${pane%% *}" == idle ]] \
-     && ! herdr pane read "${pane#* }" | tail -40 | grep -qE "Enter to select|Do you want to proceed"; then
-    herdr agent prompt "orchestrator-$PROJECT" "/loop $ORCHESTRATE_SKILL project=$PROJECT" >/dev/null
-    echo "workspace was up but its loop had stopped; restarted /loop $ORCHESTRATE_SKILL"
-  else
+  # The tab surviving doesn't mean its /loop does: after a "shut down" the agent sits idle with the
+  # loop ended, and nothing routes events. Say "already running" only on evidence from this project:
+  # the agent is working, its watcher process is alive (read-only check, as sysreport; never `watch
+  # --arm-status`, which kills it), or its watcher saved a snapshot within the hourly heartbeat plus
+  # margin. The tab is found by its label: herdr forgets agent names when it restarts.
+  local slot pane status age why
+  slot="$(pdo_find "$ORCH" 2>/dev/null || true)"
+  pane="$(jq -r '.pane_id // empty' <<<"${slot:-null}")" status="$(jq -r '.status // empty' <<<"${slot:-null}")"
+  age=$(( $(date +%s) - $(stat -c %Y "$PDO_STATE_DIR/$PROJECT-watch.json" 2>/dev/null || echo 0) ))
+  if [[ "$status" == working ]] || pgrep -f "[b]in/watch --project $PROJECT( |\$)" >/dev/null || (( age <= 5400 )); then
     echo "already running"
+  elif [[ -n "$pane" && ( "$status" == idle || "$status" == done ) ]] \
+       && ! herdr pane read "$pane" | tail -40 | grep -qE "Enter to select|Do you want to proceed" \
+       && ! python3 "$HERE/bin/pdo_herdr.py" draft --pane "$pane" >/dev/null 2>&1; then
+    if herdr agent prompt "$pane" "/loop $ORCHESTRATE_SKILL project=$PROJECT" >/dev/null; then
+      echo "its tab was up but its loop had stopped; restarted /loop $ORCHESTRATE_SKILL"
+    else echo "NOT CONFIRMED: its loop has stopped and herdr refused the prompt to restart it; look at tab \"$ORCH\""; fi
+  else
+    why="status ${status:-unknown}"
+    [[ "$status" != idle && "$status" != done ]] || why="a question or unsent text is on its screen"
+    echo "NOT CONFIRMED: its tab is open, but no watcher runs for $PROJECT and none has saved a snapshot in 90 min ($why); look at tab \"$ORCH\""
   fi
-else echo "$out" | tail -1; fi
+else result <<<"$out"; fi
 }
 [[ "${MANAGER:-}" == "$ORCH" ]] && start_orchestrator
-step "intake";                 "$HERE/bin/start-intake" --project "$PROJECT" 2>&1 | tail -1
-step "Human Review ($PROJECT)"; "$HERE/bin/start-qc" --project "$PROJECT" 2>&1 | tail -1
+step "intake";                 "$HERE/bin/start-intake" --project "$PROJECT" 2>&1 | result
+step "Human Review ($PROJECT)"; "$HERE/bin/start-qc" --project "$PROJECT" 2>&1 | result
 if [[ -n "${AGENT_QC_PORTS:-}" ]]; then
-  step "QC Agent ($PROJECT)";  "$HERE/bin/start-agent-qc" --project "$PROJECT" 2>&1 | tail -1
+  step "QC Agent ($PROJECT)";  "$HERE/bin/start-agent-qc" --project "$PROJECT" 2>&1 | result
 fi
 [[ "${MANAGER:-}" == "$ORCH" ]] || start_orchestrator
 

@@ -34,5 +34,5 @@ if (( STAND_ALIVE )); then
 fi
 set +e; launch_agent "$PANE_ID" "$CONTROL_DIR" "$NAME" "$MODEL" "$INTAKE_SKILL"; rc=$?; set -e
 [[ $rc -eq 0 ]] || die "intake agent did not start cleanly (rc=$rc); see $STAND_WHERE"
-herdr agent rename "$PANE_ID" intake >/dev/null 2>&1 || true
+pdo_name_agent "$PANE_ID" intake
 echo "intake agent running in $STAND_WHERE"

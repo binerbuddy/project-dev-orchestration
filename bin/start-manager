@@ -56,7 +56,7 @@ if [[ "$TEAM_KIND" == special || "$TEAM_KIND" == epic ]] && [[ -z "$REPO" ]]; th
 else PROMPT="$REPO_MANAGER_SKILL project=$PROJECT${REPO:+ repo=$REPO}"; fi
 set +e; launch_agent "$STAND_PANE" "$CWD" "$NAME" "$MODEL" "$PROMPT"; rc=$?; set -e
 [[ $rc -eq 0 ]] || die "$NAME did not start cleanly (rc=$rc); see $STAND_WHERE"
-herdr agent rename "$STAND_PANE" "$AGENT" >/dev/null 2>&1 || true
+pdo_name_agent "$STAND_PANE" "$AGENT"
 echo "$NAME running in $STAND_WHERE"
 if (( HOME_EXISTED )) && [[ -n "$PLACE_TAB" ]]; then
   echo "note: \"$HOME_WS\" already existed, so $NAME is a later tab, not tab 1"

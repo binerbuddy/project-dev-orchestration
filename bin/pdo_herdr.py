@@ -25,7 +25,13 @@ CLI (bin/herdr-agent wraps it):
                                  prompt suggestion (ghost text, never anyone's). Exit 0: a real draft
                                  is there (don't type into this pane); 1: none; 2: not found
   loops [--project P]            standing loops that are down (loops_down), as JSON; read-only
+  agent-name <name> | --issue <repo> <n>
+                                 herdr's agent name for it: <name> itself, or its short form when it is
+                                 over herdr's 32 characters. Use it to address an agent by name:
+                                 herdr agent prompt "$(pdo herdr-agent agent-name orchestrator-<p>)" "..."
+  name-agent <pane> <name>       give the pane's agent that name (exit 1, with a warning, if herdr refuses)
 """
+import hashlib
 import json
 import os
 import re
@@ -45,6 +51,126 @@ def call(*args, timeout=15):
         return json.loads(r.stdout).get("result") or {}
     except ValueError:
         return None
+
+
+AGENT_NAME_MAX = 32  # herdr: a lower-case letter first, then a-z 0-9 - _, 1 to 32 characters
+
+
+def agent_name(name):
+    """The herdr agent name for <name>. Every script that sets or looks up a name goes through here, so
+    both sides agree. A name that fits is only lower-cased, with other characters as "-". A longer one
+    keeps its first 23 characters and ends in 8 hex digits of the full name's hash, so two long names
+    that start alike stay apart (restore_names also checks, and refuses, a clash)."""
+    raw = name.lower()
+    n = re.sub(r"[^a-z0-9_-]+", "-", raw).strip("-")
+    if not re.match(r"[a-z]", n):
+        n = f"a-{n}".rstrip("-")
+    if len(n) <= AGENT_NAME_MAX:
+        return n
+    return f"{n[:AGENT_NAME_MAX - 9].rstrip('-_')}-{hashlib.sha1(raw.encode()).hexdigest()[:8]}"
+
+
+def issue_agent_name(repo, number):
+    """A command agent's herdr name: <repo>-<n>, the repo without characters herdr refuses."""
+    short = f"{re.sub(r'[^a-z0-9-]', '', repo.lower())}-{number}"
+    return agent_name(short if len(short) <= AGENT_NAME_MAX else f"{repo}-{number}")
+
+
+def name_agent(pane, name):
+    """Name the agent in <pane>. Returns None, or why herdr refused."""
+    try:
+        r = subprocess.run(["herdr", "agent", "rename", pane, agent_name(name)], capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return str(e)
+    if r.returncode == 0:
+        return None
+    for text in (r.stdout, r.stderr):
+        try:
+            return json.loads(text)["error"]["message"]
+        except (ValueError, KeyError, TypeError):
+            pass
+    return (r.stderr or r.stdout).strip() or f"herdr exit {r.returncode}"
+
+
+def _slug(text):  # lib.sh pdo_slug
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+
+
+def standing_names(cfg):
+    """{tab label: full agent name} for a project's standing tabs, as the start-* scripts name them."""
+    p, kind, dl = cfg["project"], cfg.get("team_kind") or "full", cfg.get("design_lead")
+    out = {}
+    if kind == "full":
+        out.update({f"Orchestrator ({p})": f"orchestrator-{p}", f"Human Review ({p})": f"review-{p}",
+                    f"QC ({p})": f"review-{p}", f"QC Agent ({p})": f"qc-agent-{p}"})
+    if dl and dl.get("name"):
+        out.setdefault(dl["name"], f"design-lead-{_slug(p)}")
+    if kind != "category" and cfg.get("manager"):
+        out.setdefault(cfg["manager"], f"manager-{_slug(p)}")
+    for repo, name in (cfg.get("repo_manager") or {}).items():
+        if name and repo in (cfg.get("self_managed_repos") or []):
+            out.setdefault(name, f"manager-{_slug(repo)}")
+    return out
+
+
+def restore_names(cfgs, snap=None, dry=False):
+    """Put the standard names back on unnamed Claude agents (herdr forgets them when it restarts), matched
+    by tab label; a workspace's label counts when it holds a single tab. An agent that has a name keeps
+    it. Returns [{result, name, label, pane_id, why}]; result is set, already, kept (another name),
+    duplicate (a second tab for a name in use), or a problem, which names nothing: ambiguous (several
+    unnamed tabs fit), clash (two agents would share a name) or failed (herdr refused)."""
+    snap = slots() if snap is None else snap
+    full, repos = {"intake": "intake"}, set()
+    for c in cfgs:
+        for label, name in standing_names(c).items():
+            full.setdefault(label, name)
+        repos |= set(c.get("repo_root") or {})
+    users = {}  # herdr name -> the full names that lead to it, running or not
+    for name in full.values():
+        users.setdefault(agent_name(name), set()).add(name)
+    per_ws = {}
+    for s in snap:
+        per_ws[s.get("workspace_id")] = per_ws.get(s.get("workspace_id"), 0) + 1
+    groups = {}
+    for s in snap:
+        if (s.get("agent") or {}).get("agent") != "claude":
+            continue
+        labels = [s.get("name") or ""] + ([s.get("workspace") or ""] if per_ws[s.get("workspace_id")] == 1 else [])
+        for label in labels:
+            m = re.match(r"^(\S+)-(\d+) ", label)
+            if label in full:
+                want = agent_name(full[label])
+            elif m and m.group(1) in repos:
+                want = issue_agent_name(m.group(1), m.group(2))
+                users.setdefault(want, set()).add(f"{m.group(1)}-{m.group(2)}")
+            else:
+                continue
+            groups.setdefault(want, []).append((label, s))
+            break
+    out = []
+    for want, members in groups.items():
+        def row(result, label, s, why=None):
+            out.append({"result": result, "name": want, "label": label, "pane_id": s.get("pane_id"), "why": why})
+        held = any(s["agent"].get("name") == want for _, s in members)
+        blank = [(label, s) for label, s in members if not s["agent"].get("name")]
+        for label, s in members:
+            if s["agent"].get("name"):
+                row("already" if s["agent"]["name"] == want else "kept", label, s,
+                    None if s["agent"]["name"] == want else f"named {s['agent']['name']}")
+        for label, s in blank:
+            if len(users[want]) > 1:
+                row("clash", label, s, "also the short name of " + " and ".join(sorted(users[want])))
+            elif held:
+                row("duplicate", label, s, "another tab with this label has the name")
+            elif len(blank) > 1:
+                row("ambiguous", label, s, f"{len(blank)} unnamed tabs fit this name")
+            else:
+                why = None if dry else name_agent(s["pane_id"], want)
+                row("failed" if why else "set", label, s, why)
+    return out
+
+
+NAME_PROBLEMS = ("ambiguous", "clash", "failed")
 
 
 def _default_label(tab):
@@ -393,7 +519,8 @@ def main(argv):
         if pane is None:
             snap = slots() if len(rest) == 1 else []
             # the tab label, else herdr's agent name (e.g. orchestrator-acme, review-acme)
-            s = find(rest[0], snap) or next((x for x in snap if (x.get("agent") or {}).get("name") == rest[0]), None)
+            s = find(rest[0], snap) or next((x for x in snap if (x.get("agent") or {}).get("name") in
+                                             (rest[0], agent_name(rest[0]))), None)
             if not s:
                 return 2
             pane = s.get("pane_id")
@@ -411,6 +538,15 @@ def main(argv):
         else:
             cfgs = [c for c in (pdo_config.try_load(p)[0] for p in pdo_config.projects()) if c]
         print(json.dumps(loops_down(cfgs)))
+    elif cmd == "agent-name" and len(rest) == 1:
+        print(agent_name(rest[0]))
+    elif cmd == "agent-name" and len(rest) == 3 and rest[0] == "--issue":
+        print(issue_agent_name(rest[1], rest[2]))
+    elif cmd == "name-agent" and len(rest) == 2:
+        why = name_agent(*rest)
+        if why:
+            print(f"warning: herdr didn't take the agent name {agent_name(rest[1])} for {rest[0]}: {why}", file=sys.stderr)
+            return 1
     elif cmd == "close" and len(rest) == 1:
         return 0 if close(find(rest[0])) else 1
     else:

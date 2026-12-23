@@ -151,6 +151,8 @@ case "$1 ${2:-}" in
   # SMOKE_HERDR_DIALOG_EXIT: Enter in the /exit dialog makes the agent disappear
   "pane send-keys") if [[ -n "${SMOKE_HERDR_DIALOG_EXIT:-}" && "${4:-}" == enter ]]; then echo '{"result":{"agents":[]}}' >"$SMOKE_HERDR_AGENTS"; fi
                     echo '{"result":{}}' ;;
+  "agent rename") if [[ -n "${SMOKE_HERDR_RENAME_FAIL:-}" ]]; then echo '{"error":{"code":"agent_name_taken","message":"agent name is taken"}}'; exit 1; fi
+                  echo '{"result":{}}' ;;
   "tab list") if [[ -n "${SMOKE_HERDR_TABS:-}" ]]; then cat "$SMOKE_HERDR_TABS"; else echo '{"result":{"tabs":[]}}'; fi ;;
   # a new place: SMOKE_HERDR_NEW names the new workspace (or, for a tab, the home's) id
   "tab create") w="${SMOKE_HERDR_NEW:-wH}"; echo "{\"result\":{\"tab\":{\"tab_id\":\"$w:t9\"},\"root_pane\":{\"pane_id\":\"$w:p9\"}}}" ;;
@@ -2291,6 +2293,94 @@ echo '{"repo":"widget","number":90,"name":"widget-90 gone","branch":"feat/90","s
 out="$(CLAUDE_CONFIG_DIR="$CC" "$BIN/resume-agent" widget 90 --prompt "go on" --project acme 2>&1)"; rc=$?
 has "resume-agent: a gone agent whose saved session is gone is refused (exit 5), pointing at --fresh" "$rc $out" "5 resume-agent: widget#90's saved session is gone"
 rm -f "$T/state/agents/widget-90.json"
+
+# --- herdr agent names: one short form everywhere, restore-names, team-up's orchestrator check ---
+an() { "$BIN/herdr-agent" agent-name "$@"; }
+eq "agent-name: a name that fits is kept (32 characters included)" "$(an orchestrator-acme) $(an qc-agent-abcdefghijklmnopqrstuvw)" "orchestrator-acme qc-agent-abcdefghijklmnopqrstuvw"
+LA="orchestrator-northern-lights-observatory" LB="orchestrator-northern-lights-observations"
+sa="$(an "$LA")" sb="$(an "$LB")"
+check "agent-name: a long name becomes one herdr accepts, keeping its start" bash -c "[[ '$sa' =~ ^orchestrator-northern-[0-9a-z-]+$ && \${#0} -le 32 ]]" "$sa"
+check "agent-name: two long names with the same first 32 characters stay apart" test "${LA:0:32}" = "${LB:0:32}" -a "$sa" != "$sb"
+eq "agent-name: stable, and a short form maps to itself" "$(an "$LA") $(an "$sa")" "$sa $sa"
+eq "agent-name --issue: short repo as before; two long repos stay apart" \
+  "$(an --issue My.Widget 12) $([[ "$(an --issue northern-lights-observatory-api 1234)" != "$(an --issue northern-lights-observatory-app 1234)" ]] && echo apart)" "mywidget-12 apart"
+eq "agent-name: 5,000 long names that differ only at the end: all valid, none shared" "$(python3 - "$BIN" <<'PY'
+import re, sys
+sys.path.insert(0, sys.argv[1])
+import pdo_herdr as h
+n = [h.agent_name(f"design-lead-northern-lights-observatory-{i}") for i in range(5000)]
+print(len(set(n)), all(re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", x) for x in n))
+PY
+)" "5000 True"
+
+NC="$T/nm-cfg" NS="$T/nm-state"; mkdir -p "$NC/projects" "$NS"
+for p in northern-lights-observatory northern-lights-observations; do
+  printf 'ORG="nu"\ndeclare -A REPO_ROOT=([notes]="%s")\nMANAGER="Repo Manager (%s)"\n' "$T/repos/notes" "$p" >"$NC/projects/$p.env"
+done
+nmtabs() {  # nmtabs <label=agent name or -> ...: one claude tab each in workspace wH, plus intake's own workspace
+  python3 - "$T" "$@" <<'PY'
+import json, sys
+t, items = sys.argv[1], sys.argv[2:]
+tabs = [{"label": "home-dir", "number": 1, "tab_id": "wI:t1", "workspace_id": "wI", "agent_status": "idle"}]
+agents = [{"agent": "claude", "workspace_id": "wI", "tab_id": "wI:t1", "pane_id": "wI:p1", "agent_status": "idle"}]
+for i, it in enumerate(items, 1):
+    label, name = it.rsplit("=", 1)
+    tabs.append({"label": label, "number": i, "tab_id": f"wH:t{i}", "workspace_id": "wH", "agent_status": "idle"})
+    a = {"agent": "claude", "workspace_id": "wH", "tab_id": f"wH:t{i}", "pane_id": f"wH:p{i}", "agent_status": "idle"}
+    agents.append(a if name == "-" else dict(a, name=name))
+for f, k, v in (("ws", "workspaces", [{"label": "nu", "workspace_id": "wH"}, {"label": "intake", "workspace_id": "wI"}]), ("tabs", "tabs", tabs), ("agents", "agents", agents)):
+    json.dump({"result": {k: v}}, open(f"{t}/nm-{f}.json", "w"))
+PY
+}
+N=(env PDO_CONFIG_DIRS="$NC" PDO_STATE_DIR="$NS" PDO_INBOX="$NS/inbox" SMOKE_HERDR_WS="$T/nm-ws.json" SMOKE_HERDR_TABS="$T/nm-tabs.json" SMOKE_HERDR_AGENTS="$T/nm-agents.json")
+nmtabs "Orchestrator (northern-lights-observatory)=-" "Orchestrator (northern-lights-observations)=-" "Repo Manager (northern-lights-observatory)=-" \
+  "Human Review (northern-lights-observatory)=my-own-name" "notes-7 fix typo=-" "someone's tab=-" "other-8 not ours=-"
+: >"$SMOKE_LOG"; out="$("${N[@]}" "$BIN/restore-names" --dry-run 2>&1)"
+eq "restore-names --dry-run: renames nothing" "$(grep -c 'agent rename' "$SMOKE_LOG") $(tail -1 <<<"$out")" "0 would set 5, already right 0"
+: >"$SMOKE_LOG"; out="$("${N[@]}" "$BIN/restore-names" 2>&1)"; rc=$?
+eq "restore-names: every project's tabs by label, the manager, intake (by its workspace) and command agents; nothing else" \
+  "$rc $(grep 'agent rename' "$SMOKE_LOG" | sort | cut -d' ' -f4- | paste -sd,)" \
+  "0 wH:p1 $sa,wH:p2 $sb,wH:p3 $(an manager-northern-lights-observatory),wH:p5 notes-7,wI:p1 intake"
+has "restore-names: an agent with another name keeps it" "$out" 'left alone: "Human Review (northern-lights-observatory)" (wH:p4), named my-own-name'
+out="$("${N[@]}" SMOKE_HERDR_RENAME_FAIL=1 "$BIN/restore-names" 2>&1)"; rc=$?
+has "restore-names: a refused rename is a warning with herdr's reason, exit 1" "$rc $out" "1 restore-names: warning: "
+has "restore-names: ... naming the tab" "$out" "not set for \"Orchestrator (northern-lights-observatory)\" (wH:p1): agent name is taken"
+nmtabs "Orchestrator (northern-lights-observatory)=-" "Orchestrator (northern-lights-observatory)=-"
+: >"$SMOKE_LOG"; out="$("${N[@]}" "$BIN/restore-names" 2>&1)"
+eq "restore-names: two unnamed tabs with one label: neither is named" "$(grep -c 'agent rename wH' "$SMOKE_LOG") $(grep -c '2 unnamed tabs fit' <<<"$out")" "0 2"
+eq "restore-names: if two names ever shortened alike, neither is set" "$(python3 - "$BIN" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import pdo_herdr as h
+h.agent_name = lambda n: "same" if n.startswith("orchestrator-") else n
+cfg = lambda p: {"project": p, "repo_root": {}}
+tab = lambda p, i: {"name": f"Orchestrator ({p})", "workspace_id": "w", "pane_id": f"w:p{i}", "agent": {"agent": "claude"}}
+both = h.restore_names([cfg("a"), cfg("b")], [tab("a", 1), tab("b", 2)])
+one = h.restore_names([cfg("a"), cfg("b")], [tab("b", 2), {"name": "x", "workspace_id": "w", "agent": {}}])
+print([r["result"] for r in both + one])
+PY
+)" "['clash', 'clash', 'clash']"
+out="$("${N[@]}" SMOKE_HERDR_FAIL=1 "$BIN/restore-names" 2>&1)"; eq "restore-names: no herdr: exit 1" "$? $out" "1 restore-names: herdr isn't running"
+w="$(cd "$T" && SMOKE_HERDR_RENAME_FAIL=1 bash -c "set -e; source '$BIN/lib.sh'; pdo_name_agent wH:p1 '$LA'; echo went-on" 2>&1)"
+has "pdo_name_agent: a refusal warns and the starter goes on" "$w" "warning: herdr didn't take the agent name $sa for wH:p1: agent name is taken"
+has "pdo_name_agent: ... goes on" "$w" "went-on"
+check "no script renames an agent past the shared function" bash -c "! grep -n 'herdr agent rename\|\"agent\", \"rename\"' '$BIN'/* 2>/dev/null | grep -v 'pdo_herdr.py'"
+
+# team-up: "already running" only with evidence from this project
+NP=northern-lights-observatory
+nmtabs "Repo Manager ($NP)=-" "Orchestrator ($NP)=-" "Human Review ($NP)=-"
+tu() { : >"$SMOKE_LOG"; "${N[@]}" "$@" "$BIN/team-up" --project "$NP" --no-hook 2>&1 | grep "^Orchestrator ($NP)"; }
+echo '{}' >"$NS/$NP-watch.json"
+has "team-up: a fresh snapshot of this project = already running" "$(tu env)" "already running"
+touch -d '3 hours ago' "$NS/$NP-watch.json"; touch "$NS/log.md" "$NS/northern-lights-observations-watch.json"
+out="$(tu env)"
+has "team-up: loop stopped (another project's tick is no evidence): restarted" "$out" "its loop had stopped; restarted /loop"
+check "team-up: ... prompted by pane, so a missing agent name doesn't matter" grep -q "herdr agent prompt wH:p2 /loop .*project=$NP" "$SMOKE_LOG"
+printf 'Pick one\nEnter to select\n' >"$T/nm-q"
+out="$(tu env SMOKE_HERDR_SCREEN="$T/nm-q")"
+has "team-up: a question on screen: NOT CONFIRMED, never 'already running'" "$out" "NOT CONFIRMED: its tab is open"
+eq "team-up: ... and nothing is typed into it" "$(grep -c 'agent prompt wH:p2' "$SMOKE_LOG")" 0
+has "team-up: herdr refuses the restart prompt: NOT CONFIRMED" "$(tu env SMOKE_HERDR_PROMPT_FAIL=1)" "NOT CONFIRMED: its loop has stopped"
 
 echo "smoke: $PASS passed, $FAIL failed"
 [[ $FAIL -eq 0 ]]

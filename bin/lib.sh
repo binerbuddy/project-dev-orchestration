@@ -371,6 +371,12 @@ pdo_place() {
 # pdo_find <name>: the agent's slot as JSON (tab label first, then workspace label); exit 1 if none
 pdo_find() { python3 "$PDO_HOME/bin/pdo_herdr.py" find "$1"; }
 
+# pdo_agent_name <name>: the herdr agent name for it (a short form past herdr's 32 characters)
+pdo_agent_name() { python3 "$PDO_HOME/bin/pdo_herdr.py" agent-name "$1"; }
+# pdo_name_agent <pane> <name>: name the pane's agent (herdr forgets names when it restarts; bin/restore-names
+# puts them back). A refusal is a warning, never a failure: the agent runs, but can't be addressed by name.
+pdo_name_agent() { python3 "$PDO_HOME/bin/pdo_herdr.py" name-agent "$1" "$2" || true; }
+
 # pdo_standing <name> <home>: find a standing agent by name (a tab or an old-layout workspace), or open
 # its place: a tab in <home>, or its own workspace when <home> is empty (intake, the CEO). Sets
 # STAND_ALIVE (1 = a Claude runs there), STAND_STATUS, STAND_PANE (the agent's pane, or the empty pane

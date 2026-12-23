@@ -245,8 +245,14 @@ token-free probe; the model only reads what changed.
   `pgrep -f '[b]in/watch --project'`; `--peek` takes a snapshot without saving it.
 - **GitHub budget.** Below 600 GraphQL points left, the queue refresh and pr-priority are skipped. When a
   fetch fails, the last known PR facts are kept rather than concluding every PR vanished.
-- **Agent names.** herdr agent names don't survive a restart, so every pass restores the standard ones:
-  `intake`, `orchestrator-<project>`, `review-<project>` (`qc-<project>` before 0.15), `<repo>-<n>`.
+- **Agent names.** herdr agent names don't survive a restart. `bin/restore-names` puts the standard ones back
+  for every project, matching tabs by label: `intake`, `orchestrator-<project>`, `review-<project>`
+  (`qc-<project>` before 0.15), `qc-agent-<project>`, `design-lead-<project>`, `manager-<project>` (a Repo Manager,
+  special-team or epic lead; `manager-<repo>` for a self-managed repo) and `<repo>-<n>`. A starting watcher and
+  `team-up` run it, and every watcher pass restores its own project's. An agent that has a name keeps it.
+  herdr allows 32 characters: a longer name becomes its first 23 plus a hash of the whole name
+  (`agent_name` in `bin/pdo_herdr.py`, used wherever a name is set or looked up; `pdo herdr-agent agent-name
+  <name>` prints it). A refused rename is a warning, and two agents that would share a name are both left unnamed.
 
 ## Hibernation and close-out
 

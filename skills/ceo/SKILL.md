@@ -121,7 +121,7 @@ The human steers with short directions; turn each into team operations and tell 
 | "stop <p>" | ask which parts first. Parts: tell its Repo Manager (or, without one, tell the orchestrator to end its `/loop`). Everything: `pdo shutdown --project <p>` (a dry run), then `--apply` on the human's yes; `pdo shutdown --all` for the whole fleet. Never close tabs by hand. |
 | "set the floor to Px on <p>" / "clear the floor" | `pdo floor Px --project <p>` / `pdo floor clear --project <p>`, then tell its orchestrator in one line. |
 | "work #N now" | the issue's owner does it: tell `Orchestrator (<p>)` (or `Repo Manager (<repo>)` for a self-managed repo) to put #N on its queue status now. It checks the floor and says if #N is below it. |
-| "QC PR #N" | `herdr agent prompt review-<p> "$(pdo project-env --project <p> QC_SKILL) N"` once `Human Review (<p>)` is idle with no question pending, or `pdo start-qc --project <p> N` when it isn't running. |
+| "QC PR #N" | `herdr agent prompt "$(pdo herdr-agent agent-name review-<p>)" "$(pdo project-env --project <p> QC_SKILL) N"` once `Human Review (<p>)` is idle with no question pending, or `pdo start-qc --project <p> N` when it isn't running. |
 | "agent QC #N" / "what's agent QC doing" | `pdo agent-qc status --project <p>` / `pdo agent-qc queue --project <p>`; to jump the queue, tell `QC Agent (<p>)` when it's idle between ticks. |
 | "show me the screenshots for #N" | `pdo shots N --project <p>` (`--list` when there are several). |
 | "status" / "what's waiting on me" | the "Waiting on you" list from section 1. |
@@ -135,7 +135,9 @@ first line of each loop note (step 5) so a fresh context picks it up.
 Reach a project's manager in this order, using its **name** (`MANAGER`, or `REPO_MANAGER[<repo>]`
 for a self-managed repo) in everything the human reads:
 
-1. **herdr, for engine-launched agents:** `herdr agent prompt <agent name> "From CEO: …"`.
+1. **herdr, for engine-launched agents:** `herdr agent prompt <agent name> "From CEO: …"`. herdr forgets names when
+   it restarts: `pdo restore-names` puts them back. A name over 32 characters has a short form
+   (`pdo herdr-agent agent-name <name>` prints it).
    `pdo fleet` prints the agent name in its `reach:` line (e.g. `orchestrator-acme`). First check
    the pane: idle, **no question pending** (`herdr pane read`; no "Enter to select" or "Do you want
    to proceed"), and **no unsent draft** (`pdo herdr-agent draft <agent name>` exits 0 when a person's

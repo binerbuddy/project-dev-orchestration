@@ -7,6 +7,7 @@
 #        herdr-agent slots                    every slot as JSON
 #        herdr-agent place <home> <name> <cwd> open a tab <name> in workspace <home>
 #        herdr-agent close <name>             close the agent's tab, never a manager's workspace
+#        herdr-agent agent-name <name>        the name herdr knows it by (over 32 characters: a short form)
 HERE="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
-case "${1:-}" in -h|--help|"") sed -n '2,10p' "$0"; exit 0 ;; esac
+case "${1:-}" in -h|--help|"") sed -n '2,11p' "$0"; exit 0 ;; esac
 exec python3 "$HERE/pdo_herdr.py" "$@"

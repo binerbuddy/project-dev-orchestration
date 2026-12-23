@@ -32,7 +32,7 @@ NAME="QC Agent ($PROJECT)" AGENT="qc-agent-$PROJECT"
 LOOP="/loop $AGENT_QC_SKILL project=$PROJECT"
 pdo_standing "$NAME" "$(pdo_team_home)" || die "could not open a herdr tab for \"$NAME\""
 if (( STAND_ALIVE )); then
-  herdr agent rename "$STAND_PANE" "$AGENT" >/dev/null 2>&1 || true
+  pdo_name_agent "$STAND_PANE" "$AGENT"
   # alive but idle, nothing in progress, no question on screen, and no tick for 90 min (each tick
   # runs `agent-qc next`, which touches the heartbeat; idle ticks are at most 30 min apart): its
   # /loop has ended
@@ -51,5 +51,5 @@ PANE_ID="$STAND_PANE"
 # no remote control: nobody interacts with or monitors the QC Agent (owner decision 2026-10-25)
 set +e; PDO_REMOTE_CONTROL=0 launch_agent "$PANE_ID" "$CONTROL_DIR" "$NAME" "$MODEL" "$LOOP"; rc=$?; set -e
 [[ $rc -eq 0 ]] || die "QC Agent did not start cleanly (rc=$rc); see $STAND_WHERE"
-herdr agent rename "$PANE_ID" "$AGENT" >/dev/null 2>&1 || true
+pdo_name_agent "$PANE_ID" "$AGENT"
 echo "QC Agent running in $STAND_WHERE"

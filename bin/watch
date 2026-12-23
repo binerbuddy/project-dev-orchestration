@@ -212,25 +212,25 @@ def foreign_claim(meta):
     return bool(own and lbl and lbl != own and not meta.get("claim_released_at"))
 
 
-FIXED_NAMES = {"intake": "intake"}  # workspace label -> herdr agent name
+NAME_WARNED = set()
 
 
-def restore_agent_names(project, repos):
+def restore_agent_names(everyone=False):
     """herdr agent names don't survive a herdr/session restart, and other agents address these by
-    name (e.g. `herdr agent prompt intake`), so put the standard names back."""
-    fixed = dict(FIXED_NAMES, **{f"Orchestrator ({project})": f"orchestrator-{project}",
-                                 f"Human Review ({project})": f"review-{project}", f"QC ({project})": f"review-{project}",
-                                 f"QC Agent ({project})": f"qc-agent-{project}"})
-    for slot in pdo_herdr.slots():  # an agent's label is its tab's (or, old layout, its workspace's)
-        a = slot.get("agent") or {}
-        if a.get("name") or a.get("agent") != "claude":
-            continue
-        label = slot["name"]
-        m = re.match(r"^(\S+)-(\d+) ", label)
-        want = fixed.get(label) or (f"{re.sub(r'[^a-z0-9-]', '', m.group(1).lower())[:24]}-{m.group(2)}"
-                                    if m and m.group(1) in repos else None)
-        if want:
-            run(["herdr", "agent", "rename", a["pane_id"], want], timeout=15)
+    name (e.g. `herdr agent prompt intake`), so put the standard names back: this project's on every
+    poll, and every project's (bin/restore-names) when a watcher starts, since special teams, category
+    leads and a project without a watcher have nobody else to do it. A problem is reported once."""
+    if everyone:
+        try:
+            r = subprocess.run([os.path.join(HERE, "bin", "restore-names"), "--quiet"], capture_output=True, text=True, timeout=120)
+            sys.stderr.write(r.stderr)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            print(f"watch: restore-names: {e}", file=sys.stderr)
+    for r in pdo_herdr.restore_names([CFG]):
+        if r["result"] in pdo_herdr.NAME_PROBLEMS and (r["name"], r["pane_id"], r["why"]) not in NAME_WARNED:
+            NAME_WARNED.add((r["name"], r["pane_id"], r["why"]))
+            if not everyone:
+                print(f"watch: warning: agent name {r['name']} for \"{r['label']}\" not set: {r['why']}", file=sys.stderr)
 
 
 def agents(org, repos, prev):
@@ -1306,9 +1306,11 @@ def main():
 
     started = time.time()
     quiet = []
+    first = True
     while True:
         if not a.peek:
-            restore_agent_names(a.project, load_repos(a.project)[1])
+            restore_agent_names(everyone=a.until_event and first)
+        first = False
         cur = snapshot(a.project, prev)
         if not a.peek and cur.get("queue_at") != prev.get("queue_at") and not cur["github"]["rate_low"]:
             # with each queue refresh (~5 min), keep open PRs labelled with their issues' P-level

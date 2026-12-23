@@ -35,5 +35,5 @@ PANE_ID="$STAND_PANE"
 # watcher leaves the project on hourly heartbeats (docs/lessons-learned.md)
 set +e; PDO_NO_REAP="$ORCHESTRATOR_NO_REAP" launch_agent "$PANE_ID" "$CONTROL_DIR" "$NAME" "$MODEL" "/loop $ORCHESTRATE_SKILL $ARGS project=$PROJECT"; rc=$?; set -e
 [[ $rc -eq 0 ]] || die "orchestrator did not start cleanly (rc=$rc); see $STAND_WHERE"
-herdr agent rename "$PANE_ID" "orchestrator-$PROJECT" >/dev/null 2>&1 || true
+pdo_name_agent "$PANE_ID" "orchestrator-$PROJECT"
 echo "orchestrator running in $STAND_WHERE"
