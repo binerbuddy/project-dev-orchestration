@@ -106,7 +106,7 @@ MCP_RE = re.compile(r"mcp", re.I)
 def side_processes(worktree, session_id, qc_worktree, keep_mcp):
     """Processes belonging to this agent, other than claude itself, plus their descendants."""
     roots = [p for p in [worktree.rstrip("/")] if p]
-    scratch = [d.rstrip("/") for d in glob.glob(f"/tmp/claude-*/*/{session_id}")] if session_id else []
+    scratch = [d for n in pdo_config.scratch_names(session_id) for d in glob.glob(f"/tmp/claude-*/*/{n}")]
     procs = {}
     for d in os.listdir("/proc"):
         if d.isdigit():

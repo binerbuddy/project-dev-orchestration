@@ -3,6 +3,7 @@
 Resolution lives in one place, bin/lib.sh: this module runs bin/pdo-config and reads its JSON, so
 bash and python always agree (config dirs, project detection, state dir, inbox, hooks).
 """
+import hashlib
 import json
 import os
 import re
@@ -360,6 +361,14 @@ def transcript_missing(meta, config_dir=None):
     sid = meta.get("session_id")
     root = config_dir or os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
     return not (sid and glob.glob(os.path.join(root, "projects", "*", f"{sid}.jsonl")))
+
+
+def scratch_names(session_id):
+    """The names Claude Code gives a session's folder under /tmp/claude-<uid>/<group>/: the session id, and since
+    2.1.35x also s/<12 digits>, taken from the id's SHA-256 (checked against 87 sessions, 2026-12-23)."""
+    if not session_id:
+        return set()
+    return {session_id, f"{int(hashlib.sha256(session_id.encode()).hexdigest()[:16], 16) % 10**12:012d}"}
 
 
 CHANGED = 6  # exit code of `gate clear` / `answer` --if-revision: the question changed, or is already answered

@@ -1126,7 +1126,9 @@ touch -d '2 hours ago' "$S1/scratchpad/stale" "$S1/scratchpad/stale/Default" "$S
   "$S1/scratchpad/busy" "$S1/scratchpad/busy/Local State" "$HS/scratchpad/prof" "$HS/scratchpad/prof/Local State"
 touch -d '3 days ago' "$TMP_SWEEP_ROOT/jest_rs/a/old"
 touch -d '10 days ago' "$S3/old.txt" "$S3"
-echo '{"repo":"widget","number":60,"session_id":"s-done","done_tracking":true}' >"$WS/agents/widget-60.json"
+echo '{"repo":"widget","number":60,"session_id":"s-done","hibernated_at":1,"closed_out":true,"done_tracking":true}' >"$WS/agents/widget-60.json"
+echo '{"repo":"widget","number":59,"session_id":"s-live"}' >"$WS/agents/widget-59.json"
+mkdir -p "$C/-x-personal/s-own/prof"; touch -d '2 hours ago' "$C/-x-personal/s-own/prof/Local State" "$C/-x-personal/s-own/prof"
 (exec -a "chrome --user-data-dir=$S1/scratchpad/busy" sleep 30) & BUSY=$!
 sleep 0.2
 out="$(PDO_STATE_DIR="$WS" "$BIN/tmp-sweep" --project acme --json)"
@@ -1135,6 +1137,8 @@ eq "tmp-sweep: removes stale profile, finished and orphaned sessions, old cache 
   "$(jq -c '[.removed[].why] | sort' <<<"$out" 2>/dev/null)" '["browser profile","finished agent","jest_rs cache (files > 1 day)","untouched 7+ days"]'
 eq "tmp-sweep: keeps in-use and fresh profiles, notes, new cache files, home-dir sessions" \
   "$(for f in "$S1/scratchpad/busy" "$S1/scratchpad/fresh" "$S1/notes.md" "$TMP_SWEEP_ROOT/jest_rs/a/new" "$HS/scratchpad/prof" "$S1/scratchpad/stale" "$S2" "$S3"; do [[ -e $f ]] && printf 1 || printf 0; done)" "11111000"
+check "tmp-sweep: a session that is no agent's keeps its browser profile" test -e "$C/-x-personal/s-own/prof/Local State"
+rm -f "$WS/agents/widget-59.json"
 out="$(PDO_STATE_DIR="$WS" "$BIN/tmp-sweep" --project acme --session s-live --json)"
 eq "tmp-sweep --session: a just-stopped session's profiles go at once" "$(jq -c '[.removed[].path | sub(".*/"; "")] | sort' <<<"$out")" '["busy","fresh"]'
 # an agent with an open PR keeps its scratchpad (even untouched 7+ days), but not its idle profiles; --whole clears an ended session
@@ -1145,14 +1149,44 @@ touch -d '10 days ago' "$S4/notes.md" "$S4/scratchpad/prof/Local State" "$S4/scr
 echo '{"repo":"widget","number":61,"branch":"feat/61","session_id":"s-pr","hibernated_at":1}' >"$WS/agents/widget-61.json"
 echo '{"repo":"widget","number":62,"branch":"feat/62","session_id":"s-gone","hibernated_at":1}' >"$WS/agents/widget-62.json"
 out="$(PDO_STATE_DIR="$WS" "$BIN/tmp-sweep" --project acme --json)"
-eq "tmp-sweep: open-PR agent keeps its scratchpad, loses its idle profile; no-PR agent ages out" \
-  "$(for f in "$S4/notes.md" "$S4/scratchpad/prof" "$S5"; do [[ -e $f ]] && printf 1 || printf 0; done)" "100"
+eq "tmp-sweep: a hibernated agent keeps its scratchpad, with or without a PR, and loses its idle profile" \
+  "$(for f in "$S4/notes.md" "$S4/scratchpad/prof" "$S5"; do [[ -e $f ]] && printf 1 || printf 0; done)" "101"
 PDO_STATE_DIR="$WS" "$BIN/tmp-sweep" --project acme --session s-pr --whole --json >/dev/null
 out="$(PDO_STATE_DIR="$WS" "$BIN/tmp-sweep" --project acme --session s-qc --whole --json)"
 eq "tmp-sweep --whole: an ended session goes, an open-PR agent's stays" \
   "$(jq -r '.removed[].why' <<<"$out"; for f in "$S6" "$S4/notes.md"; do [[ -e $f ]] && printf 1 || printf 0; done)" "ended session
 01"
 rm -f "$WS/agents/widget-61.json" "$WS/agents/widget-62.json"
+# Claude Code's numbered folders (s/<12 digits>): matched to the agent's session exactly, or left alone
+num() { python3 -c "import sys; sys.path.insert(0, '$BIN'); import pdo_config; print(*(pdo_config.scratch_names('$1') - {'$1'}))"; }
+eq "scratch_names: Claude Code's own number for a session" "$(num 00000000-0000-4000-8000-000000000001)" "$(python3 -c "import hashlib; print(str(int(hashlib.sha256(b'00000000-0000-4000-8000-000000000001').hexdigest()[:16], 16) % 10**12).zfill(12))")"
+NW="$T/numsweep"; mkdir -p "$NW/agents" "$NW/cc/sessions"; OUT="$T/outside"; mkdir -p "$OUT"; echo keep >"$OUT/file"
+rec() { mkdir -p "$C/s/$(num "$1")/scratchpad"; echo x >"$C/s/$(num "$1")/scratchpad/f"; echo "{\"repo\":\"widget\",\"number\":$2,\"session_id\":\"$1\"$3}" >"$NW/agents/widget-$2.json"; }
+FIN=',"hibernated_at":1,"closed_out":true,"done_tracking":true'
+rec n-done 1 "$FIN"; rec n-merged 11 ',"hibernated_at":1,"done_tracking":true'; rec n-tab 12 ',"closed_out":true,"done_tracking":true'; ln -s "$OUT" "$C/s/$(num n-done)/scratchpad/link"
+rec n-gone 2 ',"hibernated_at":1,"closed_out":true,"worktree":"/nonexistent/wt"'
+rec n-qcdone 3 ",\"hibernated_at\":1,\"closed_out\":true,\"worktree\":\"$OUT\""
+rec n-hib 4 ',"hibernated_at":1'; rec n-paused 5 "$FIN"',"paused":{"reason":"question"}'
+rec n-run 6 ''; rec n-kept 7 "$FIN"',"keep_open":{"reason":"x"}'
+rec n-open 8 "$FIN"; rec n-back 9 "$FIN"
+mkdir -p "$C/s/999999999999" "$C/s/888888888888"; touch -d '10 days ago' "$C/s/888888888888"
+touch -d '10 days ago' "$C/s/$(num n-hib)/scratchpad/f" "$C/s/$(num n-hib)/scratchpad" "$C/s/$(num n-hib)"
+ln -s "$OUT" "$C/s/777777777777"; touch -hd '10 days ago' "$C/s/777777777777"
+sleep 60 <"$C/s/$(num n-open)/scratchpad/f" & OPENPID=$!
+echo "{\"pid\":$$,\"sessionId\":\"n-back\",\"startedAt\":1}" >"$NW/cc/sessions/1.json"
+ns() { env PDO_STATE_DIR="$NW" CLAUDE_CONFIG_DIR="$NW/cc" "$BIN/tmp-sweep" --project acme --json "$@" | jq -c '[.removed[]|select(.path|test("/s/"))|(.owner // .why)]|sort'; }
+WANT='["untouched 7+ days","widget#1","widget#2"]'
+eq "tmp-sweep --dry-run: only finished agents and old unmatched folders, with the owner" "$(ns --dry-run)" "$WANT"
+check "tmp-sweep --dry-run: deletes nothing" test -e "$C/s/$(num n-done)/scratchpad/f"
+echo '{' >"$NW/agents/widget-10.json"
+eq "tmp-sweep: an unreadable record stops the 7-day rule, which can't tell whose a folder is" "$(ns --dry-run)" '["widget#1","widget#2"]'
+rm "$NW/agents/widget-10.json"; eq "tmp-sweep: the real run removes the same" "$(ns)" "$WANT"
+left=""; for x in n-merged n-tab n-qcdone n-hib n-paused n-run n-kept n-open n-back; do [[ -e "$C/s/$(num $x)/scratchpad/f" ]] || left+="$x "; done
+eq "tmp-sweep: merged but only hibernated or still open, passed but unmerged, hibernated, paused, running, kept open, open file, and resumed agents keep theirs" "$left" ""
+check "tmp-sweep: a link is never followed" test -e "$OUT/file" -a -L "$C/s/777777777777" -a -e "$C/s/999999999999"
+kill $OPENPID 2>/dev/null; wait $OPENPID 2>/dev/null
+eq "tmp-sweep: once the file is closed, it goes" "$(ns)" '["widget#8"]'
+rm -rf "$C/s"
 eq "watch: wrap-up or rebase marker counts as finished" "$(python3 - "$BIN/watch" <<'PY'
 import importlib.machinery, importlib.util, sys
 spec = importlib.util.spec_from_loader("watch", importlib.machinery.SourceFileLoader("watch", sys.argv[1]))

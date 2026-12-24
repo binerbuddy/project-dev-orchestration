@@ -7,37 +7,40 @@ Usage: tmp-sweep [--project P] [--session ID [--whole]] [--dry-run] [--json]
 failed with "no space left". Agents keep their Claude scratchpad in /tmp/claude-<uid>/<cwd slug>/
 <session_id>/, and headless browser profiles (200-300 MB each) are most of what piles up there.
 
-Sessions started in the home directory are skipped. An agent with an open PR (or still running) may be
-resumed, so its scratchpad is never removed whole; only its idle browser profiles go (the browser makes
-a fresh one on its next run). Nothing in use is touched: a path is in use when a live process has its cwd inside it or names it
-on its command line (chromium --user-data-dir=..., a dev server, a test run).
+Sessions started in the home directory are skipped. A folder is matched to its agent exactly, by session id, over
+every project. An agent that isn't finished (running, idle, hibernated, or paused) and any running session (a lead, a
+manager, QC) keep their folder; only idle browser profiles go from it (the browser makes a fresh one on its next run).
+Nothing in use is touched: a path is in use when a live process has its cwd or an open file inside it or names it on its
+command line (chromium --user-data-dir=..., a dev server, a test run). Links are never followed.
 
 Default (every engine project's watcher runs it at most hourly):
-  1. browser profiles anywhere under /tmp/claude-<uid>/ (a directory holding "Local State" or a
+  1. browser profiles in the scratchpads of command agents and QC Agents (a directory holding "Local State" or a
      Default/Preferences file) that are not in use and older than TMP_SWEEP_PROFILE_MIN (30 min);
-  2. the whole scratchpad of a finished agent: its metadata says done_tracking (hibernated, then
-     its PR merged or its issue closed), so it won't be resumed;
-  3. any other session scratchpad not in use and untouched for TMP_SWEEP_ORPHAN_DAYS (7) days;
+  2. the whole scratchpad of a finished agent: the agent was closed out, and its PR merged or closed, its issue
+     closed, or its worktree is gone. A hibernated agent isn't finished, whatever GitHub says;
+  3. a session scratchpad that matches no agent and no running session, not in use and untouched for TMP_SWEEP_ORPHAN_DAYS (7) days;
   4. files older than a day in shared tool caches in /tmp (jest, node and v8 compile caches,
      tsx, playwright transforms): they rebuild on demand.
 --session ID   only step 1, for one session (bin/hibernate runs this after stopping its processes)
---whole        with --session: the session's whole scratchpad, unless it is an open-PR agent's (bin/
+--whole        with --session: the session's whole scratchpad, unless it is an unfinished agent's (bin/
                recycle-agent-qc runs this for the QC Agent session it just ended: nothing resumes it)
 --dry-run      print what would go, delete nothing
---json         one JSON line: {"freed_mb", "removed": [{"path", "mb", "why"}]}
+--json         one JSON line: {"freed_mb", "removed": [{"path", "mb", "why", "owner" (a finished agent)}]}
 """
 import argparse
+import contextlib
 import glob
 import json
 import os
 import shutil
-import subprocess
 import sys
 import time
 
 sys.dont_write_bytecode = True  # keep the engine checkout free of __pycache__
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import pdo_config  # noqa: E402
+import pdo_herdr  # noqa: E402
+import pdo_loops  # noqa: E402
 
 UID = os.getuid()
 TMP = os.environ.get("TMP_SWEEP_ROOT", "/tmp")
@@ -50,7 +53,7 @@ CACHES = ["jest_rs", f"jest_{UID}", "node-compile-cache", f"v8-compile-cache-{UI
 
 
 def live_places():
-    """(cwd, cmdline) of every process we can read."""
+    """(cwd, cmdline, open files) of every process we can read."""
     out = []
     for d in os.listdir("/proc"):
         if not d.isdigit():
@@ -60,12 +63,22 @@ def live_places():
             cmd = open(f"/proc/{d}/cmdline", "rb").read().replace(b"\0", b" ").decode(errors="replace")
         except OSError:
             continue
-        out.append((cwd, cmd))
+        files = set()
+        try:
+            for fd in os.listdir(f"/proc/{d}/fd"):
+                with contextlib.suppress(OSError):
+                    files.add(os.readlink(f"/proc/{d}/fd/{fd}"))
+            with open(f"/proc/{d}/maps", encoding="utf-8", errors="replace") as fh:
+                files |= {ln.split(None, 5)[5].rstrip("\n") for ln in fh if "/" in ln}
+        except (OSError, IndexError):
+            pass
+        out.append((cwd, cmd, files))
     return out
 
 
 def in_use(path, procs):
-    return any(cwd == path or cwd.startswith(path + "/") or path in cmd for cwd, cmd in procs)
+    return any(cwd == path or cwd.startswith(path + "/") or path in cmd or any(f.startswith(path + "/") for f in files)
+               for cwd, cmd, files in procs)
 
 
 def size_mb(path):
@@ -113,33 +126,44 @@ HOME_SLUG = os.path.expanduser("~").replace("/", "-")
 
 def sessions():
     return [d for d in glob.glob(os.path.join(CLAUDE_TMP, "*", "*"))
-            if os.path.isdir(d) and os.path.basename(os.path.dirname(d)) != HOME_SLUG]
+            if os.path.isdir(d) and not os.path.islink(d) and not os.path.islink(os.path.dirname(d))
+            and os.path.basename(os.path.dirname(d)) != HOME_SLUG]
 
 
-def agent_sessions(cfg):
-    """(finished, kept) session ids from agent metadata. Finished: done_tracking. Kept: not finished,
-    and still running, paused for the human, or its branch has an open PR (a repo gh can't list keeps all of its agents)."""
-    finished, kept, by_repo = set(), set(), {}
-    for f in glob.glob(os.path.join(cfg["state_dir"], "agents", "*.json")):
-        try:
-            meta = json.load(open(f, encoding="utf-8"))
-        except (OSError, ValueError):
+def owners():
+    """({folder name: owner} of finished agents, {folder name: owner} never removed, {agents' folder names}, complete?)
+    over every project: sweeps see all sessions' folders, not only their own project's. Finished: the agent itself was
+    closed out, and its PR merged or closed, its issue closed (done_tracking), or its worktree is gone. A merge alone
+    doesn't finish an agent that is open or hibernated. Never removed: every other agent, whether running, idle,
+    hibernated, or paused, and every running session (leads, managers, QC, a personal assistant). complete is False
+    when a project or record couldn't be read, so an unmatched folder may still be someone's."""
+    finished, kept, agents, complete = {}, {}, set(), True
+    for p in pdo_config.projects():
+        cfg = pdo_config.try_load(p)[0]
+        if not cfg:
+            complete = False
             continue
-        sid = meta.get("session_id")
-        if not sid:
-            continue
-        if meta.get("done_tracking"):
-            finished.add(sid)
-        elif not meta.get("hibernated_at") or meta.get("paused"):  # a paused agent resumes when the human replies
-            kept.add(sid)
-        else:
-            by_repo.setdefault(meta.get("repo"), []).append((meta.get("branch"), sid))
-    for repo, agents in by_repo.items():
-        r = subprocess.run(["gh", "pr", "list", "-R", f"{cfg['org']}/{repo}", "--state", "open", "--limit", "500",
-                            "--json", "headRefName", "--jq", ".[].headRefName"], capture_output=True, text=True)
-        heads = set(r.stdout.split()) if r.returncode == 0 else None
-        kept |= {sid for branch, sid in agents if heads is None or branch in heads}
-    return finished - kept, kept
+        for f in glob.glob(os.path.join(cfg["state_dir"], "agents", "*.json")):
+            try:
+                with open(f, encoding="utf-8") as fh:
+                    meta = json.load(fh)
+                sid, who = meta.get("session_id"), f"{meta.get('repo')}#{meta.get('number')}"
+            except (OSError, ValueError, AttributeError):
+                complete = False
+                continue
+            wt = meta.get("worktree")
+            done = meta.get("closed_out") and meta.get("hibernated_at") and not meta.get("keep_open") and not meta.get("paused") \
+                and (meta.get("done_tracking") or (wt and not os.path.exists(wt)))
+            agents |= pdo_config.scratch_names(sid)
+            for n in pdo_config.scratch_names(sid):
+                (finished if done else kept)[n] = who
+    for sid in pdo_loops.session_starts():
+        for n in pdo_config.scratch_names(sid):
+            kept[n] = "a running session"
+    for s in pdo_herdr.slots() if shutil.which("herdr") else []:  # the QC Agents have no record, and use browsers most
+        if (s.get("name") or "").startswith("QC Agent ("):
+            agents |= pdo_config.scratch_names(((s.get("agent") or {}).get("agent_session") or {}).get("value"))
+    return {n: w for n, w in finished.items() if n not in kept}, kept, agents, complete
 
 
 def main():
@@ -159,19 +183,26 @@ def main():
 
     if a.whole and not a.session:
         ap.error("--whole needs --session")
-    scope = [d for d in sessions() if os.path.basename(d) == a.session] if a.session else sessions()
+    mine = pdo_config.scratch_names(a.session)
+    scope = [d for d in sessions() if not a.session or os.path.basename(d) in mine]
+    who = {}
     if not a.session or a.whole:
-        done, kept = agent_sessions(pdo_config.load(a.project, "tmp-sweep"))
+        pdo_config.load(a.project, "tmp-sweep")
+        done, kept, agents, complete = owners()
         for d in scope:
-            if in_use(d, procs) or os.path.basename(d) in kept:
+            name = os.path.basename(d)
+            if name in kept or in_use(d, procs):
                 continue
             if a.whole:
                 add(d, "ended session")
-            elif os.path.basename(d) in done:
+            elif name in done:
+                who[d] = done[name]
                 add(d, "finished agent")
-            elif now - newest_mtime(d) > ORPHAN_DAYS * 86400:
+            elif complete and now - newest_mtime(d) > ORPHAN_DAYS * 86400:
                 add(d, f"untouched {ORPHAN_DAYS:g}+ days")
     for d in scope:
+        if not a.session and os.path.basename(d) not in agents:
+            continue  # a personal session may keep its browser profile on purpose
         for p in profiles_under(d):
             if not in_use(p, procs) and (a.session or now - newest_mtime(p) > PROFILE_MIN * 60):
                 add(p, "browser profile")
@@ -194,6 +225,8 @@ def main():
     for path, why in plan:
         mb = size_mb(path) if os.path.isdir(path) else (os.lstat(path).st_size / 1048576 if os.path.lexists(path) else 0)
         if not a.dry_run:
+            if why in ("finished agent", "ended session", "browser profile") and in_use(path, live_places()):
+                continue  # something started using it since the plan was made
             try:
                 shutil.rmtree(path) if os.path.isdir(path) and not os.path.islink(path) else os.remove(path)
             except OSError:
@@ -202,14 +235,14 @@ def main():
         if why.endswith(" cache"):  # one line per cache, not per file
             cache_mb[why] = cache_mb.get(why, 0) + mb
         else:
-            removed.append({"path": path, "mb": round(mb, 1), "why": why})
+            removed.append({"path": path, "mb": round(mb, 1), "why": why, **({"owner": who[path]} if path in who else {})})
     removed += [{"path": os.path.join(TMP, w[:-6]), "mb": round(mb, 1), "why": w + " (files > 1 day)"}
                 for w, mb in cache_mb.items()]
     if a.json:
         print(json.dumps({"freed_mb": round(freed, 1), "removed": removed, "dry_run": a.dry_run}))
     else:
         for r in removed:
-            print(f"{'would remove' if a.dry_run else 'removed'} {r['mb']:8.1f} MB  {r['why']}: {r['path']}")
+            print(f"{'would remove' if a.dry_run else 'removed'} {r['mb']:8.1f} MB  {r['why']}{' ' + r['owner'] if r.get('owner') else ''}: {r['path']}")
         print(f"tmp-sweep: {'would free' if a.dry_run else 'freed'} {freed:.0f} MB")
 
 
