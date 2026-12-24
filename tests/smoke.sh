@@ -2012,6 +2012,13 @@ eq "relayout: an idle 'QC (acme)' tab is relabelled to 'Human Review (acme)'" "$
 "${HO[@]}" "$BIN/relayout" --project acme --apply >/dev/null 2>&1
 check "relayout --apply: the tab takes the new label" grep -qx "herdr tab rename wH:t2 Human Review (acme)" "$SMOKE_LOG"
 check "relayout --apply: and its agent the new name" grep -qx "herdr agent rename wH:p2 review-acme" "$SMOKE_LOG"
+eq "relayout --apply: the relabelled session reloads its plugins, once, after the rename" "$(grep -nE 'tab rename wH:t2|agent prompt' "$SMOKE_LOG" | cut -d: -f2-)" "herdr tab rename wH:t2 Human Review (acme)
+herdr agent prompt wH:p2 /reload-plugins"
+# intake in a workspace herdr named after its folder: found by its agent name, not opened a second time
+echo '{"result":{"agents":[{"agent":"claude","name":"intake","workspace_id":"wH","tab_id":"wH:t1","pane_id":"wH:p1","agent_status":"idle"}]}}' >"$HL/intake-agents.json"
+: >"$SMOKE_LOG"
+has "start-intake: a running intake agent is found whatever its tab is called" "$(SMOKE_HERDR_AGENTS="$HL/intake-agents.json" "$BIN/start-intake" --project acme 2>&1)" "already running"
+eq "start-intake: ... and nothing is opened" "$(grep -cE 'create|pane run' "$SMOKE_LOG")" 0
 
 # shutdown: everything of the project, in order; refuses a tab with a question; never the CEO or others
 echo '{"repo":"widget","number":78,"name":"widget-78 shut me","branch":"feat/78","session_id":"sess78","worktree":"'"$T"'/nowhere-78"}' >"$T/state/agents/widget-78.json"

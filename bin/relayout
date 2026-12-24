@@ -9,7 +9,7 @@ Without --apply it only prints the plan (a dry run). Per project:
     rename that workspace to its home and its tab 1 to the manager's name. Only while it is idle or
     done with no question on screen, and no workspace already carries the home's name.
   - a "QC (<p>)" tab (the human review's pre-0.15 name) in its home: relabel it "Human Review (<p>)"
-    (agent review-<p>) while it is idle and serves no review;
+    (agent review-<p>) while it is idle and serves no review, and send it /reload-plugins;
   - each standing QC session ("Human Review (<p>)" or "QC (<p>)", "QC Agent (<p>)") in an old-layout workspace: restart it as
     a tab in the team's home (/exit, close its old tab, start-qc / start-agent-qc). Only while it is
     idle with no question, and nothing in progress: no PR served for local QC, no agent-QC PR held.
@@ -152,7 +152,12 @@ def apply(project, step):
             bad = pdo_herdr.name_agent(slot["pane_id"], step["agent_name"])
             if bad:
                 print(f"relayout: warning: can't name the agent {step['agent_name']}: {bad}", file=sys.stderr)
-        return "relabelled" if ok else "failed: herdr tab rename"
+        if not ok:
+            return "failed: herdr tab rename"
+        # its session still holds the skill text it started with: take the current plugin, unless it got busy
+        if idle_reason(slot) or pdo_herdr.call("agent", "prompt", slot["pane_id"], "/reload-plugins") is None:
+            return "relabelled; run /reload-plugins in it (it still has the old skill text)"
+        return "relabelled"
     if step["action"] == "restart":
         if (slot.get("agent") or {}).get("agent") == "claude" and not pdo_herdr.exit_agent(slot["pane_id"]):
             return "failed: it did not exit"

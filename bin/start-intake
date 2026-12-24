@@ -25,6 +25,12 @@ pdo_resolve_project "$PROJECT"
 HERE="$PDO_ENV_DIR" source "$PDO_ENV_FILE"; pdo_finalize
 MODEL="${MODEL:-$DEFAULT_MODEL}"
 NAME="intake"
+# herdr labels a workspace opened by hand with its folder's name, so look for the agent's name first
+RUNNING="$(herdr agent list 2>/dev/null | jq -r --arg n "$NAME" '[.result.agents[]? | select(.name == $n and .agent == "claude") | .pane_id][0] // empty' 2>/dev/null || true)"
+if [[ -n "$RUNNING" ]]; then
+  echo "intake agent already running (herdr agent \"$NAME\")"
+  exit 0
+fi
 # intake serves every project: its own workspace, not a tab in a project's home
 pdo_standing "$NAME" "" || die "could not open a herdr workspace for \"$NAME\""
 PANE_ID="$STAND_PANE"
