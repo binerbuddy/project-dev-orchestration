@@ -1701,6 +1701,17 @@ sys.modules["pdo_herdr"] = H
 m.deliver(T, []); first = len(H.sent); H.pend = False; m.deliver(T, []); m.deliver(T, [])
 print(first, len(H.sent), "New words" in H.sent[0], "mine --project lab" in H.sent[0])
 do("plan", i, P, by=L); do("confirm", i); do("report", i, "ok", by=L); print(do("done", i)["state"], do("plan", i, P, by=L), do("set", text="Next", team=["lab"])["state"])
+def cov(name, tab=None, remove=False, by="CEO", team="lab"):
+    try: return m.covers(argparse.Namespace(team=[team], name=name, tab=tab, by=by, remove=remove), T)
+    except m.Refused as e: return "refused: " + str(e)[:24]
+q = next(p for p in c.priorities()["priorities"] if p["state"] != "done")["id"]; m.deliver(T, []); H.sent.clear()
+print("covers:", cov("Slides", "slides-tab"), cov("x"), cov("x", "y", team="nope"), m.named(T[1], c.priorities()), "|", m.named(T[0], c.priorities()))
+up = {L}; H.find = staticmethod(lambda name, slots: {"pane_id": name, "agent": {"agent": "claude", "agent_status": "idle"}} if name in up else None)
+do("plan", q, P, by=L); do("confirm", q); m.deliver(T, []); m.deliver(T, []); n1 = len(H.sent); up.add("slides-tab"); m.deliver(T, []); m.deliver(T, [])
+print("covers: lead first, the other when it is up, each once:", n1, len(H.sent), "--look" in H.sent[0], "--look" in H.sent[1])
+do("report", q, "ok", by=L); do("not-yet", q, "Fix it."); look = m.mine("lab", T, True)
+pick = lambda: bool(next(p for p in c.priorities()["priorities"] if p["id"] == q)["correction"]["picked_up_at"])
+b4 = pick(); m.mine("lab", T); print("covers: a look marks nothing:", "Fix it." in look, "Lab Lead writes" in look, b4, pick(), cov("Slides", remove=True), m.named(T[1], c.priorities()))
 m.in_agent = agent; os.environ["CLAUDECODE"] = "1"; print(do("clear", i))
 open(c.fleet_dir() + "/priorities.json", "w").write("{")
 sys.argv = ["priority", "list", "--json"]; c.team_index = lambda: T; sys.stderr = io.StringIO(); print("unreadable:", m.main())
@@ -1719,6 +1730,9 @@ waiting active True
 new lab True set()
 0 1 False True
 done refused: the human closed it as done new
+covers: [{'name': 'Slides', 'tab': 'slides-tab'}] refused: covers needs one --team, refused: there is no team 'nope' Lab (also Slides) | widget
+covers: lead first, the other when it is up, each once: 1 2 False True
+covers: a look marks nothing: True True False True [] Lab
 refused: only the human sets, rewords, confirms, or c
 unreadable: 1"
 # a standing loop that is down: an auth error in its latest reply, or no tick past its interval

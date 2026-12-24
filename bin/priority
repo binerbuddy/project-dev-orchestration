@@ -18,6 +18,10 @@ The lead's (--by "<tab name>"):
        priority part ID --project P --by NAME    this team's part, as text on stdin (its own lead)
        priority report ID --by NAME [--url U]    it is done: the evidence, as text on stdin
        priority owner ID --team P --by NAME      give it another owner among its teams
+       priority covers --team P --name N --tab T --by NAME [--remove]
+                                                 the team also covers the session in tab T (a second worker in the same
+                                                 repo): its name shows with the team's, and it gets the same notes
+       priority mine --project P --look          the same text for such a session: it marks nothing as picked up
 
 States: new (no plan for these words yet), draft (a plan waits for the human), active (confirmed), waiting (active,
 and everything left is held), reported (the lead says it is done), done. A plan's progress needs no approval; a
@@ -167,7 +171,28 @@ def teams_of(names, teams, data, own=None):
     return names
 
 
+def covers(a, teams):
+    name, tab = clean(a.name or "", "--name"), clean(a.tab or "", "--tab")
+    if not (a.by and name and (tab or a.remove)) or len(a.team or []) != 1:
+        raise Refused("covers needs one --team, --name, --tab, and --by")
+    if a.team[0] not in {t["project"] for t in teams}:
+        raise Refused(f"there is no team {a.team[0]!r}")
+    with changing("covers", a.by) as data:
+        rows = [r for r in (data.setdefault("covers", {}).get(a.team[0]) or []) if r["name"] != name]
+        data["covers"][a.team[0]] = rows + ([] if a.remove else [{"name": name, "tab": tab}])
+        return data["covers"][a.team[0]]
+
+
+def named(t, data):
+    """The team's name for the page, with the other sessions that it covers."""
+    base = re.sub(r"\s+Lead$", "", t["lead"]) if t["lead"] and t["team_kind"] != "full" else t["project"]
+    also = [r["name"] for r in (data.get("covers") or {}).get(t["project"]) or []]
+    return f"{base} (also {', '.join(also)})" if also else base
+
+
 def tell(p, who, text):
+    for t in who:
+        (p.get("told") or {}).pop(t, None)
     p["tell"] = dict(p.get("tell") or {}, **{t: text for t in who})
 
 
@@ -278,14 +303,15 @@ def lead(a, teams):
         return shown(p)
 
 
-def mine(project, teams):
+def mine(project, teams, look=False):
+    """The team's priority and what to do for it. look: for a session that the team covers, so nothing is marked as picked up."""
     team = next((t for t in teams if t["project"] == project), None)
     if not team:
         raise Refused(f"there is no team {project!r}")
     p = next((x for x in pdo_config.priorities().get("priorities") or [] if x["state"] != "done" and project in [t["project"] for t in x["teams"]]), None)
     if not p:
         return f"{project}: no priority. Work as usual."
-    if p["owner"] == project and p["correction"] and not p["correction"]["picked_up_at"]:
+    if not look and p["owner"] == project and p["correction"] and not p["correction"]["picked_up_at"]:
         with changing(None, None) as data:
             find(data, p["id"])["correction"]["picked_up_at"] = int(time.time())
     owns = p["owner"] == project
@@ -299,6 +325,8 @@ def mine(project, teams):
         todo = todo % (p["id"], team["lead"])
     if not owns:
         todo = f"{p['owner']} owns it. Say what your team does for it: `pdo priority part {p['id']} --project {project} --by \"{team['lead']}\"`."
+    if look:
+        todo = f"{team['lead']} writes the plan and reports it. Agree with them on your part, and tell them when it is done."
     return (f"The human's priority for {', '.join(t['project'] for t in p['teams'])}, in their words:\n\n{p['outcome']}\n\n"
             + (f"Their correction: {p['correction']['text']}\n\n" if p["correction"] else "") + f"State: {p['state']}. {todo}\n"
             "It never lifts a hold, a gate, or a claim: list held work under \"waiting\" and don't start it. When all that is left waits, do regular work.\n\n"
@@ -354,22 +382,33 @@ def deliver(teams, slots=None):
     with changing(None, None) as data:
         for p in data["priorities"]:
             for team, what in list((p.get("tell") or {}).items()):
-                slot = pdo_herdr.find(leads.get(team) or "", slots)
-                agent = (slot or {}).get("agent") or {}
-                if agent.get("agent") != "claude" or agent.get("agent_status") not in ("idle", "done") or pdo_herdr.question_pending(slot):
-                    continue  # later: the note waits, and `priority mine` always has the current state
-                if pdo_herdr.call("agent", "prompt", slot["pane_id"], f"From pdo priority: the human's priority for your team ({what}). "
-                                  f"Run `pdo priority mine --project {team}` and do what it says.") is not None:
-                    del p["tell"][team]
+                lead_, done = leads.get(team) or "", p.setdefault("told", {}).setdefault(team, [])
+                note = f"From pdo priority: the human's priority for your team ({what}). Run `pdo priority mine --project {team}"
+                also = [r["tab"] for r in (data.get("covers") or {}).get(team) or []]
+                to = {lead_: note + "` and do what it says."}
+                to.update({tab: note + f" --look`. {lead_} writes the plan and reports it: agree with them on your part." for tab in also if tab != lead_})
+                for tab in [t for t in to if t not in done]:
+                    slot = pdo_herdr.find(tab, slots)
+                    agent = (slot or {}).get("agent") or {}
+                    if agent.get("agent") != "claude" or agent.get("agent_status") not in ("idle", "done") or pdo_herdr.question_pending(slot):
+                        continue  # later: the note waits, and `priority mine` always has the current state
+                    if pdo_herdr.call("agent", "prompt", slot["pane_id"], to[tab]) is not None:
+                        done.append(tab)
+                if set(to) <= set(done):
+                    del p["tell"][team], p["told"][team]
 
 
 def main():
     ap = argparse.ArgumentParser(prog="pdo priority", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("action", choices=("list", "mine", *HUMAN, "plan", "part", "report", "owner", "count", "tell"))
+    ap.add_argument("action", choices=("list", "mine", *HUMAN, "plan", "part", "report", "owner", "covers", "count", "tell"))
     ap.add_argument("id", nargs="?")
     ap.add_argument("--team", action="append")
     ap.add_argument("--project")
     ap.add_argument("--by")
+    ap.add_argument("--name")
+    ap.add_argument("--tab")
+    ap.add_argument("--remove", action="store_true")
+    ap.add_argument("--look", action="store_true")
     ap.add_argument("--url")
     ap.add_argument("--if-revision")
     ap.add_argument("--json", action="store_true")
@@ -379,11 +418,13 @@ def main():
         if a.action == "list":
             data = pdo_config.priorities()
             print(json.dumps({"schema": 1, "settings": data.get("settings") or {"queue_rule": "ahead"},
-                              "teams": [{"project": t["project"], "name": re.sub(r"\s+Lead$", "", t["lead"]) if t["lead"] and t["team_kind"] != "full" else t["project"],
+                              "teams": [{"project": t["project"], "name": named(t, data), "covers": [r["name"] for r in (data.get("covers") or {}).get(t["project"]) or []],
                                          "lead": t["lead"], "has_queue": t["team_kind"] == "full", "blocked": None if t["lead"] else "It has no lead to write a plan"} for t in teams],
                               "priorities": [shown(p) for p in data.get("priorities") or [] if p["state"] != "done" or time.time() - p["done_at"] < DONE_KEEP]}, ensure_ascii=False))
         elif a.action == "mine":
-            print(mine(a.project or "", teams))
+            print(mine(a.project or "", teams, a.look))
+        elif a.action == "covers":
+            print(json.dumps(covers(a, teams), ensure_ascii=False))
         elif a.action in ("count", "tell"):
             (count if a.action == "count" else deliver)(teams)
         else:
