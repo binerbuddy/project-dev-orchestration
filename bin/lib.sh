@@ -247,7 +247,7 @@ pdo_finalize() {
   EPIC_REPOS="${EPIC_REPOS:-}"
   STATUS_FILE="${STATUS_FILE:-STATUS.md}"
   LABEL_NEEDS_HUMAN="${LABEL_NEEDS_HUMAN:-needs-human}"
-  TEAM_REFRESH_WAIT_MIN="${TEAM_REFRESH_WAIT_MIN:-30}"
+  TEAM_REFRESH_WAIT_MIN="${TEAM_REFRESH_WAIT_MIN:-30}" TEAM_REFRESH="${TEAM_REFRESH:-1}"
   # the lead project this team reports to (e.g. a category lead such as security-lead): fleet groups them
   TEAM_PARENT="${TEAM_PARENT:-}"
   # board Status and label vocabulary (today's names are the defaults)
@@ -550,7 +550,7 @@ pdo_config_json() {
     --arg dl_branch "$DESIGN_LEAD_BRANCH" --arg dl_intent "$DESIGN_LEAD_INTENT" --arg dl_log "$DESIGN_LEAD_LOG" \
     --arg dl_notes "$DESIGN_LEAD_NOTES" --arg dl_hours "$DESIGN_LEAD_ESCALATE_HOURS" --arg dl_live "$DESIGN_LEAD_LIVE_ANSWER" \
     --arg team_kind "$TEAM_KIND" --arg special_skill "$SPECIAL_TEAM_SKILL" --arg status_file "$STATUS_FILE" \
-    --arg needs_human "$LABEL_NEEDS_HUMAN" --arg refresh_wait "$TEAM_REFRESH_WAIT_MIN" --arg mgr_skill "$REPO_MANAGER_SKILL" \
+    --arg needs_human "$LABEL_NEEDS_HUMAN" --arg refresh_wait "$TEAM_REFRESH_WAIT_MIN" --arg refresh "$TEAM_REFRESH" --arg mgr_skill "$REPO_MANAGER_SKILL" \
     --arg team_parent "$TEAM_PARENT" --arg epic_issue "$EPIC_ISSUE" --arg epic_label "$EPIC_LABEL" --arg epic_repos "$EPIC_REPOS" \
     --arg orch "$ORCHESTRATE_SKILL" --arg qc_skill "$QC_SKILL" --arg intake "$INTAKE_SKILL" --arg prefix "$PDO_SKILL_PREFIX" \
     --arg max_active "${MAX_ACTIVE:-}" --arg max_per_repo "${MAX_ACTIVE_PER_REPO:-}" --argjson max_by_repo "$max_by_repo" \
@@ -587,7 +587,7 @@ pdo_config_json() {
         {issue: (if $epic_issue == "" then null else $epic_issue end), label: (if $epic_label == "" then null else $epic_label end),
          repos: ($epic_repos | split(" ") | map(select(length > 0)))} end),
       special_team_skill: $special_skill, status_file: $status_file,
-      label_needs_human: $needs_human, team_refresh_wait_min: ($refresh_wait | tonumber? // 30), repo_manager_skill: $mgr_skill,
+      label_needs_human: $needs_human, team_refresh_wait_min: ($refresh_wait | tonumber? // 30), team_refresh: ($refresh != "0"), repo_manager_skill: $mgr_skill,
       system_manager_workspace: $sm, control_dir: $control, agent_layout: $layout, team_home: $team_home,
       cwt_status: $cwt, queue_label: $queue_label, p_labels: ($plabels | split(" ") | map(select(length > 0))),
       label_qc_ready: $qc_ready, label_qc_done: $qc_done, label_merge_ready: $merge_ready,

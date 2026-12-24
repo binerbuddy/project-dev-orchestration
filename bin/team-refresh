@@ -15,7 +15,8 @@ Steps, for the team's lead (its MANAGER, e.g. "<Team> Lead"):
 If the reply never comes, or the lead asks a question meanwhile, it stops before /clear: nothing is
 lost. It never types into a pending question or a person's unsent draft. --if-idle skips a lead that is
 working (else the prompt queues behind its current turn); --min-hours skips a team refreshed less than
-H hours ago. A lead that isn't running is skipped. --all runs every special team, one after another.
+H hours ago. A lead that isn't running is skipped. --all runs every special team, one after another,
+except one with TEAM_REFRESH=0 (a lead without a handoff file, whose session must not be cleared by a timer).
 
 --install-timer installs a systemd user timer (pdo-team-refresh.timer) that runs
 `team-refresh --all --if-idle --min-hours 20` every hour: each lead is refreshed about once a day, at
@@ -252,7 +253,7 @@ def main():
     rc = 0
     for p in pdo_config.projects():
         cfg, _ = pdo_config.try_load(p)
-        if cfg and cfg.get("team_kind") in ("special", "epic"):
+        if cfg and cfg.get("team_kind") in ("special", "epic") and cfg.get("team_refresh", True):
             b = argparse.Namespace(**vars(a))
             rc = max(rc, run_team(p, b))
     return rc

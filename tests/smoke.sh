@@ -2750,6 +2750,7 @@ check "team-refresh: ... recorded" jq -e '.token == "ab12cd" and .lead == "Zeta 
 out="$("${ZR[@]}" SMOKE_HERDR_SCREEN="$T/z-ready.txt" "$BIN/team-refresh" --all --if-idle --min-hours 20 2>&1)"; rc=$?
 has "team-refresh --all --min-hours: refreshed just now -> skipped" "$rc $out" "0 "
 has "team-refresh --all --min-hours: ... says when" "$out" "skip: refreshed 0.0h ago"
+eq "team-refresh --all: a team with TEAM_REFRESH=0 is left alone" "$("${ZR[@]}" TEAM_REFRESH=0 SMOKE_HERDR_SCREEN="$T/z-ready.txt" "$BIN/team-refresh" --all --if-idle 2>&1)" ""
 echo '[{"number":4,"title":"pick a backup target","url":"https://github.com/zeta/notes/issues/4"}]' >"$T/zeta-needs.json"
 out="$("${Z[@]}" SMOKE_HERDR_WS="$T/z-ws.json" SMOKE_HERDR_AGENTS="$T/z-agents.json" PDO_FLEET_MEM_AVAIL_MB=20000 PDO_FLEET_WEEKLY=10 PDO_FLEET_FIVE_HOUR=5 \
   PDO_FLEET_DISK_FREE_MB=100000 PDO_FLEET_SWAP_TOTAL_MB=0 PDO_FLEET_SWAP_USED_MB=0 "$BIN/fleet" --json 2>/dev/null)"
