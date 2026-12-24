@@ -98,7 +98,7 @@ and stop here (step 5).
 1. `gh pr edit <N> --remove-label "ready for QC" --remove-label "QC escalated" --add-label "Ready for Merge"`
    (drop a `--remove-label` for a label that isn't on).
 2. Write a marker so the orchestrator doesn't also send a wrap-up prompt:
-   `mkdir -p "$PDO_STATE_DIR/qc/handled" && touch "$PDO_STATE_DIR/qc/handled/<Repo>-<N>"`.
+   `mkdir -p "$PDO_STATE_DIR/qc-handled" && touch "$PDO_STATE_DIR/qc-handled/<Repo>-<N>"`.
 3. Tell the owning agent to wrap up:
 
    ```

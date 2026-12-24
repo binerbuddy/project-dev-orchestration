@@ -963,6 +963,14 @@ def deps_cmd(argv):
 
 # ---------- main ----------
 
+def qc_agent():
+    from importlib import machinery, util
+    spec = util.spec_from_loader("qc_agent", machinery.SourceFileLoader("qc_agent", os.path.join(os.path.dirname(os.path.realpath(__file__)), "qc-agent")))
+    m = util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
 def teams_main(a):
     if pdo_herdr.call("agent", "list") is None:
         sys.exit("fleet: herdr isn't running, so the open agents are unknown")
@@ -974,14 +982,19 @@ def teams_main(a):
         else:  # a list that silently lacks a project is worse than none
             print(f"fleet: {name} left out: {err}", file=sys.stderr)
     rows = [r for r in pdo_loops.teams(cfgs) if not a.project or r["project"] == a.project]
+    qa = qc_agent()
+    full = [c for c in cfgs if (c.get("team_kind") or "full") == "full" and (not a.project or c["project"] == a.project)]
+    answers = {r["project"]: r for r in qa.rows(full, qa.stored(), {r["workspace"] for r in rows if r["status"] != "not open"})}
     if a.json:
-        print(json.dumps({"teams": rows}))
+        print(json.dumps({"teams": rows, "qc_agents": list(answers.values())}))
         return
     last = object()
     for r in rows:
         if r["project"] != last:
             last = r["project"]
             print(f"\n{last or 'no project'}")
+            for line in qa.lines(answers[last]) if last in answers else []:
+                print("  " + line)
         print(f"  {r['workspace']}  [{r['role']}, {r['status'] or '?'}" + (f", loop {r['loop']}" if r["loop"] else "") + "]")
 
 

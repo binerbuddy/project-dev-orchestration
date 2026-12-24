@@ -58,7 +58,8 @@ request in the same reply.
 5. **PR.** It opens a PR (`Closes #n`), which gets the P-label of its issues, gets a consortium review,
    and is labelled **`ready for QC`** with a **QC Checklist** comment. The agent then idles (and is
    hibernated) until QC.
-6. **QC.** Where the project runs agent QC, the standing QC Agent tests every `ready for QC` PR first:
+6. **QC.** Where the project runs agent QC (`pdo qc-agent` shows each project's answer; where none runs, the Repo
+   Manager has a session that didn't build the PR check it), the standing QC Agent tests every `ready for QC` PR first:
    findings go back to the PR's agent ("Agent QC findings (round N)"; after two failed rounds,
    `QC escalated` and a human decides). On a pass it classifies the PR: a visible change gets
    **`QC complete - ready to review`** (the human's UX review); anything else gets **`Ready for Merge`**

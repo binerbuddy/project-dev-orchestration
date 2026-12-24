@@ -726,17 +726,17 @@ has "qc start ran hook wait" "$out" "qc: up (fake)"
 check "qc worktree checked out" test -f "$T/repos/widget.git/qc/README.md"
 check "qc hook got the key and options" grep -q "hook start --fresh-db pr= ref=main key=ref:main wt=$T/repos/widget.git/qc" "$SMOKE_LOG"
 check "qc hook stop ran before start" grep -q "hook stop --fresh-db" "$SMOKE_LOG"
-eq "current.json merged hook fields" "$(jq -r '.ref + "/" + .db' "$T/state/qc/current.json")" "main/fake"
+eq "current.json merged hook fields" "$(jq -r '.ref + "/" + .db' "$T/state/qc-acme/current.json")" "main/fake"
 out="$("$BIN/qc" status)"; has "qc status shows current" "$out" '"ref":"main"'; has "qc status runs hook" "$out" ":3999 down"
 eq "qc stop" "$("$BIN/qc" stop)" "qc: servers stopped"
-check "qc stop removed current.json" test ! -e "$T/state/qc/current.json"
+check "qc stop removed current.json" test ! -e "$T/state/qc-acme/current.json"
 check "qc --agent refuses while agent QC is off" bash -c '! "$0/qc" start --ref main --agent' "$BIN"
 out="$(AGENT_QC_PORTS="3998 4998" "$BIN/qc" start --ref main --agent 2>&1)"; rc=$?
 eq "qc --agent start exit" "$rc" 0
 check "qc --agent uses its own worktree" test -f "$T/repos/widget.git/qc-agent/README.md"
 check "qc --agent hook told instance and ports" grep -q "hook start pr= ref=main key=ref:main wt=$T/repos/widget.git/qc-agent inst=agent ports=3998 4998" "$SMOKE_LOG"
 check "qc --agent state kept apart" test -f "$T/state/agent-qc-acme/current.json"
-check "human qc state untouched by --agent" test ! -e "$T/state/qc/current.json"
+check "human qc state untouched by --agent" test ! -e "$T/state/qc-acme/current.json"
 AGENT_QC_PORTS="3998 4998" "$BIN/qc" stop --agent >/dev/null
 # two projects sharing one state dir: each QC Agent has its own marker, heartbeat, record and lock. The folder from
 # before (agent-qc) stays with the project its file "project" names, with everything in it
@@ -764,6 +764,20 @@ eq "agent-qc folders: an unnamed old folder goes to the first project that write
 two
 agent-qc-one agent-qc
 0"
+# Human Review has the same rule: a second project's start, status and stop never touch the first one's served branch
+mkdir -p "$SQ/state/qc"; echo one >"$SQ/state/qc/project"; echo '{"pr":7,"ref":"held"}' >"$SQ/state/qc/current.json"
+HQ=("${SE[@]}" QC_HOOK=)
+eq "qc folders: project two starts, shows and stops its own; project one's stays served" "$("${HQ[@]}" "$BIN/qc" start --ref main --project two >/dev/null 2>&1; echo $?
+  for p in one two; do "${HQ[@]}" "$BIN/qc" status --project "$p" | head -1 | jq -r .ref; done; "${HQ[@]}" "$BIN/qc" stop --project two >/dev/null 2>&1; jq -r .ref "$SQ/state/qc/current.json"; ls "$SQ/state/qc-two")" "0
+held
+main
+held"
+rm "$SQ/state/qc/project"; rm -r "$SQ/state/qc-two"; "${HQ[@]}" "$BIN/qc" status --project two >/dev/null 2>&1
+check "qc folders: looking at an unnamed old folder doesn't claim it" test ! -e "$SQ/state/qc/project"
+"${HQ[@]}" "$BIN/qc" start --ref main --project one >/dev/null 2>&1
+eq "qc folders: ... the first start does" "$(cat "$SQ/state/qc/project"; "${HQ[@]}" "$BIN/qc" status --project two | head -1 | jq -c .pr)" "one
+null"
+"${HQ[@]}" "$BIN/qc" stop --project one >/dev/null 2>&1
 # a listener qc didn't start on a QC port (the human's dev server) is never stopped without --force
 listen() { (cd "$1" && exec python3 -m http.server "$2" --bind 127.0.0.1 >/dev/null 2>&1) & LPID=$!
   for _ in $(seq 1 50); do ss -ltnH "sport = :$2" | grep -q . && return 0; sleep 0.1; done; }
@@ -776,16 +790,16 @@ has "qc says how to proceed" "$out" "--force"
 eq "QC_PORTS_SHARED=1: qc may stop it" "$(QC_PORTS_SHARED=1 "$BIN/qc" start --ref main >/dev/null 2>&1; echo $?)" 0
 eq "--force: qc may stop it" "$("$BIN/qc" start --ref main --force >/dev/null 2>&1; echo $?)" 0
 check "--force is not passed to the hook" bash -c '! grep -q "hook start.*--force" "$0"' "$SMOKE_LOG"
-eq "qc recorded the listener it started, and the port it held" "$(paste -sd' ' "$T/state/qc/listeners")" "$LPID port:3999"
+eq "qc recorded the listener it started, and the port it held" "$(paste -sd' ' "$T/state/qc-acme/listeners")" "$LPID port:3999"
 eq "a listener qc started is its own" "$("$BIN/qc" start --ref main >/dev/null 2>&1; echo $?)" 0
 kill $LPID; wait $LPID 2>/dev/null
 (cd "$T/elsewhere" && bash -c 'python3 -m http.server 3999 --bind 127.0.0.1 >/dev/null 2>&1; :' 2>/dev/null) & PPID_REC=$!
 for _ in $(seq 1 50); do ss -ltnH "sport = :3999" | grep -q . && break; sleep 0.1; done
-echo "$PPID_REC" >"$T/state/qc/listeners"
+echo "$PPID_REC" >"$T/state/qc-acme/listeners"
 eq "a child of a listener qc started is qc's" "$("$BIN/qc" stop >/dev/null 2>&1; echo $?)" 0
 { kill $(ss -ltnpH "sport = :3999" | grep -o 'pid=[0-9]*' | cut -d= -f2); wait "$PPID_REC"; } 2>/dev/null
 listen "$T/repos/widget.git/qc" 3999
-rm -f "$T/state/qc/listeners"
+rm -f "$T/state/qc-acme/listeners"
 eq "a listener running in the QC worktree is qc's" "$("$BIN/qc" stop >/dev/null 2>&1; echo $?)" 0
 kill $LPID; wait $LPID 2>/dev/null
 out="$("$BIN/qc" start --ref main --repo docs 2>&1)"; rc=$?
@@ -3263,6 +3277,121 @@ print(q.blocking_targets("acme", rows), len(calls))
 PY
 )" "{('widget', 1): [('widget', 4)], ('widget', 2): [('docs', 6)]} ['graphql']
 {('widget', 1): [('docs', 8)], ('widget', 2): [('docs', 8)]} 3"
+
+# --- qc-agent: does a project run one, which PR waits with nobody to check it, and the check where none runs ---
+QA="$T/qa"; mkdir -p "$QA"
+eq "qc-agent: alerts by who can check, once per wait, then to the CEO; a pass never by the PR's builder" "$(python3 - "$BIN" "$QA" <<'PY'
+import importlib.machinery, importlib.util, json, os, sys, types, time
+sys.dont_write_bytecode = True; sys.path.insert(0, sys.argv[1])
+spec = importlib.util.spec_from_loader("qa", importlib.machinery.SourceFileLoader("qa", sys.argv[1] + "/qc-agent"))
+q = importlib.util.module_from_spec(spec); spec.loader.exec_module(q)
+import pdo_herdr as h
+T = sys.argv[2]; os.environ.update(PDO_FLEET_DIR=T + "/fleet", CLAUDE_CONFIG_DIR=T + "/claude")
+q.pdo_config.managed_elsewhere = lambda c: set()
+os.makedirs(T + "/state/agents", exist_ok=True); os.makedirs(T + "/claude/projects/x/B/subagents", exist_ok=True)
+def C(p, ports=(), **k):
+    return {"project": p, "org": "acme", "team_kind": "full", "repo_root": {p + "-app": "/x"}, "agent_qc_ports": list(ports), "agent_qc_repos": [p + "-app"], "manager": f"Lead {p}",
+            "state_dir": T + "/state", "label_qc_ready": "ready for QC", "label_qc_done": "QC done", "label_merge_ready": "merge", "label_qc_escalated": "esc", "label_ux_skipped": "skipped", **k}
+now = 1_900_000_000
+iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+prs, down = {}, set()
+def pr(p, n, minutes, *labels):
+    prs.setdefault(p, []).append({"number": n, "title": "t", "url": f"u{n}", "createdAt": iso(now - 9e5), "repository": {"name": p + "-app", "owner": {"login": "acme"}},
+        "labels": {"nodes": [{"name": l} for l in ("ready for QC",) + labels]}, "timelineItems": {"nodes": [{"createdAt": iso(now - 9e4), "label": {"name": "ready for QC"}}, {"createdAt": iso(now - minutes * 60), "label": {"name": "ready for QC"}}, {}]}})
+def gh(cfg, *a):
+    if cfg["project"] in down: raise OSError("down")
+    return json.dumps({"data": {"search": {"nodes": prs.get(cfg["project"], [])}}})
+q.gh = gh
+tab = lambda name, st="idle": {"name": name, "workspace": "w", "pane_id": name, "layout": "tab", "agent": {"agent": "claude", "agent_status": st}}
+sent = []
+h.call = lambda *a: sent.append((a[2], a[3])) or {}
+h.question_pending = lambda s: False
+cfgs = [C("none"), C("busy", [1]), C("dead", [1]), C("off"), C("low")]
+slots = [tab(f"Lead {p}") for p in ("none", "busy", "dead", "low")] + [tab("QC Agent (busy)")]
+open(T + "/state/low-floor", "w").write("P1\n")
+pr("none", 1, 31); pr("none", 2, 29); pr("none", 3, 500, "QC done"); pr("busy", 4, 200); pr("busy", 5, 241); pr("dead", 6, 31); pr("off", 7, 900); pr("low", 8, 900)
+rows, _ = q.waiting(cfgs, q.stored(), q.open_tabs(slots), now)
+print([(r["number"], r["alert"], r["agent_runs"]) for r in rows])
+late, err = q.tell(cfgs, slots, now); print(late, err, sorted((w, m.count("#")) for w, m in sent)); sent.clear()
+print(q.tell(cfgs, slots, now + 600)[0], [w for w, _ in sent]); sent.clear()   # number 2 is due now, the others were told
+down.add("none"); q.tell(cfgs, slots, now + 660); down.clear()                  # a failed read forgets nothing
+sent.clear(); late, _ = q.tell(cfgs, slots, now + 7300); print([x.split(" ")[0] for x in late], [w for w, _ in sent]); sent.clear()
+print(q.tell(cfgs, slots, now + 7400)[0], len(sent))
+prs.clear(); pr("none", 1, -200); print(q.tell(cfgs, slots, now + 15000)[0], len(sent)); sent.clear()     # labeled again: a new wait
+prs.clear(); pr("dead", 9, 200); busy = [tab("Lead dead", "working")]
+late, _ = q.tell(cfgs, busy, now); print(late, len(sent))
+
+# pass
+os.makedirs(T + "/claude/projects/x", exist_ok=True)
+def log(sid, cmd, out, sub=""):
+    with open(f"{T}/claude/projects/x/{sid}{sub}.jsonl", "a") as f:
+        f.write(json.dumps({"message": {"content": [{"type": "tool_use", "id": "1", "input": {"command": cmd}}]}}) + "\n" + json.dumps({"message": {"content": [{"type": "tool_result", "tool_use_id": "1", "content": out}]}}) + "\n")
+sha = "abc1234" + "0" * 33; url = "https://github.com/acme/none-app/pull/1"
+log("R", "gh pr view 1", f"{url} {sha}"); log("P", "cd x && git push 2>&1", "111..abc1234 x -> x"); log("O", "gh pr create --fill", url)
+log("O2", "gh pr create --fill", url + "5"); log("B", "ls", "x"); log("B", "git commit -m x", "[x abc1234] y", "/subagents/a"); log("A", "ls", "x")
+json.dump({"repo": "none-app", "number": 40, "branch": "feat", "session_id": "A"}, open(T + "/state/agents/none-app-40.json", "w"))
+P = {"number": 1, "url": url, "state": "OPEN", "isDraft": False, "headRefName": "feat", "headRefOid": sha, "labels": [{"name": "Ready for QC"}], "closingIssuesReferences": [],
+     "commits": [{"oid": sha, "committedDate": iso(now)}], "statusCheckRollup": [{"name": "t", "conclusion": "SUCCESS"}]}
+made = {"rev": now + 5, "chk": now + 5, "old": now - 5}
+aq = types.SimpleNamespace(facts=lambda *a: {"needs_ux_forced": {"pr_label": ux[0], "issue_label": []}}, comments=lambda *a: [{"html_url": k, "created_at": iso(v)} for k, v in made.items()])
+ux = [False]
+def Try(session="R", cfg=None, ans=None, visible=False, tests=None, head="abc1234", review="rev", checklist="chk", **change):
+    q.gh = lambda c, *a: json.dumps([]) if a[0] == "api" else json.dumps(dict(P, **change))
+    cfg = cfg or C("none"); a = types.SimpleNamespace(repo_arg=next(iter(cfg["repo_root"])), pr=1, head=head, tests=tests, visible=visible, review=review, checklist=checklist)
+    data = {"answers": {cfg["project"]: {"*": ans}} if ans else {}}
+    sys.stderr = e = __import__("io").StringIO()
+    try: return "visible" if q.check_pass(cfg, data, a, session, aq)[2] else "ok"
+    except SystemExit as x: return f"{x.code}: " + e.getvalue().strip()[10:75]
+    finally: sys.stderr = sys.__stderr__
+no = {"answer": "no", "because": "w", "by": "me", "at": 1}
+for r in (Try(), Try("O2"), Try("P"), Try("O"), Try("B"), Try("A"), Try("gone"), Try(None), Try(cfg=C("none", [1])), Try(cfg=C("none", [1]), ans=no), Try(head="def5678"), Try(head="abc"),
+          Try(statusCheckRollup=[{"name": "t", "conclusion": "FAILURE"}]), Try(statusCheckRollup=[{"name": "t", "status": "IN_PROGRESS", "conclusion": ""}]), Try(statusCheckRollup=[]),
+          Try(statusCheckRollup=[], tests="npm test: 9 passed"), Try(review="old"), Try(checklist="elsewhere"), Try(isDraft=True), Try(labels=[]), Try(visible=True)):
+    print(r)
+ux[0] = True; print(Try())
+PY
+)" "[(5, True, True), (4, False, True), (1, True, False), (6, True, False), (2, False, False)]
+[] [] [('Lead busy', 1), ('Lead dead', 1), ('Lead none', 1)]
+[] ['Lead none']
+['busy-app#5', 'none-app#1', 'dead-app#6'] ['Lead busy']
+[] 0
+[] 1
+[\"dead-app#9 has waited 3.3 hours for QC: the QC Agent isn't running. Lead dead was too busy to be told\"] 0
+ok
+ok
+3: this session can't pass the PR: it committed or pushed the PR's c
+3: this session can't pass the PR: it opened the PR. Another session
+3: this session can't pass the PR: it committed or pushed the PR's c
+3: this session can't pass the PR: it is the PR's own agent (none-ap
+3: this session can't pass the PR: its transcript can't be found, so
+3: run it in the session that did the check (no session id here)
+3: none-app has a QC Agent, so its PRs go through it
+ok
+3: the PR's newest commit is abc1234000, not def5678: check that one
+3: the PR's newest commit is abc1234000, not abc: check that one
+3: CI isn't green: t: failure
+3: CI isn't green: t: in_progress
+3: the PR has no CI, so run the project's own tests on this commit a
+ok
+3: the review is older than the PR's newest commit
+3: --checklist must be the link of a comment or review on this PR
+3: the PR isn't open and ready
+3: the PR isn't labeled \"ready for QC\"
+visible
+visible"
+QF=(env PDO_FLEET_DIR="$QA/fleet2")
+eq "qc-agent: a no needs a reason, and any answer a name" "$("${QF[@]}" "$BIN/qc-agent" no --by "Lead" --project acme 2>&1; "${QF[@]}" "$BIN/qc-agent" no --because "x" --project acme 2>&1; "${QF[@]}" "$BIN/qc-agent" yes --by " " --project acme 2>&1; ls "$QA/fleet2/qc-agents.json" 2>&1 | grep -c "No such")" "qc-agent: a \"no\" needs its reason: --because WHY
+qc-agent: say who answers: --by NAME
+qc-agent: say who answers: --by NAME
+1"
+has "qc-agent: a start names the QC Agent nobody answered for" "$("${QF[@]}" "$BIN/qc-agent" missing --project acme 2>&1)" "QC Agent (acme): not running, and nobody has said whether it should"
+"${QF[@]}" "$BIN/qc-agent" no --because "one builder" --by "Ada" --project acme >/dev/null
+has "qc-agent: ... and an answered no with its reason and name" "$("${QF[@]}" "$BIN/qc-agent" missing --project acme 2>&1)" "QC Agent (acme): off on purpose, because one builder (Ada)"
+has "fleet --teams: shows the answer, its reason, and its name" "$("${QF[@]}" "$BIN/fleet" --teams 2>/dev/null)" "QC Agent: no, because one builder (Ada, "
+"${QF[@]}" "$BIN/qc-agent" yes --by "Ada" --project acme >/dev/null
+has "qc-agent: a yes without ports says why it can't start" "$("${QF[@]}" "$BIN/qc-agent" missing --project acme 2>&1)" "so it can't start"
+echo '{' >"$QA/fleet2/qc-agents.json"; "${QF[@]}" "$BIN/qc-agent" no --because x --by Ada --project acme >/dev/null 2>&1
+eq "qc-agent: a damaged file is never overwritten" "$? $(cat "$QA/fleet2/qc-agents.json")" "1 {"
 
 echo "smoke: $PASS passed, $FAIL failed"
 [[ $FAIL -eq 0 ]]

@@ -46,7 +46,7 @@ the CEO.
 | They say | You do |
 |---|---|
 | "status" / "what's waiting" | Section 1, items 1-4, for this project only. |
-| "start the team" / "fire up" | `pdo team-up --project <p>`: intake, QC, the QC Agent (with `AGENT_QC_PORTS`), the orchestrator and the project's hook, each only if missing. It never restarts you. If you paused the project earlier, clear that floor (`pdo floor clear --project <p>`). |
+| "start the team" / "fire up" | `pdo team-up --project <p>`: intake, QC, the QC Agent (with `AGENT_QC_PORTS`; else it says why not), the orchestrator and the project's hook, each only if missing. It never restarts you. If you paused the project earlier, clear that floor (`pdo floor clear --project <p>`). |
 | "start the orchestrator" / "start QC" / "start the QC Agent" / "start intake" | `pdo start-orchestrator`, `pdo start-qc [<PR#>]`, `pdo start-agent-qc`, `pdo start-intake` (each `--project <p>`). Start only what was asked for. Intake serves every project: start it only if it isn't running. |
 | "stop the orchestrator" | Tell `Orchestrator (<p>)` to end its `/loop` (`herdr agent prompt "$(pdo herdr-agent agent-name orchestrator-<p>)" …` while it's idle with no question pending). Never close command agents' tabs: they hibernate on their own. For a full stop of the project: `pdo shutdown --project <p>` (dry run), then `--apply` once the human or the CEO says so. |
 | "pause" / "resume" / "set the floor to Px" | `pdo floor P1 --project <p>` / `pdo floor clear --project <p>` / `pdo floor Px --project <p>`, then tell the orchestrator in one line. |
@@ -55,6 +55,26 @@ the CEO.
 | "agent QC #N" / "what's agent QC doing" | `pdo agent-qc status --project <p>` / `pdo agent-qc queue --project <p>`; to jump the queue, tell `QC Agent (<p>)` when it's idle between ticks. |
 | "show me the screenshots for #N" | `pdo shots N --project <p>` (`--list` when there are several). |
 | an engine or overlay change | Hand it to the System Manager (see above); relay its report. |
+
+## QC when no QC Agent checks a PR
+
+Every software project answers whether it runs a QC Agent: `pdo qc-agent yes --by "<your tab>" --project <p>`, or
+`pdo qc-agent no --because "<why>" --by "<who decided>" --project <p>` (`--repo R` where one repo differs). The answer
+shows in `pdo fleet --teams`. "Not answered" means that someone still has to decide: ask, don't guess a "no".
+
+`pdo qc-agent waiting` lists the PRs at `ready for QC`; you get a note when one waits with nobody to check it. If a QC
+Agent should run, start it or find out why it doesn't take the PR. If none runs for the repo, arrange the check for the
+PR's newest commit:
+1. CI is green. Without CI, the project's own test commands pass.
+2. A fresh session that didn't build the PR reviews it. Findings are posted on the PR and fixed or answered.
+3. Someone other than the builder runs the QC Checklist and posts the result on the PR.
+4. The session that did the check records it: `pdo qc-agent pass <repo> <pr#> --by "<name>" --head <sha> --review <comment
+   link> --checklist <comment link> --visible|--not-visible` (`--tests "<command>: <result>"` without CI). A visible change
+   goes to the human's UX review. When unsure whether users see it, say `--visible`.
+
+**The builder never passes its own PR,** and the command refuses the session that built it, you included. A new commit
+after the review needs the check again. This replaces no rule the human or the project has set (its own QC, reference
+cases, or approvals), and where a QC Agent checks the repo, the command refuses.
 
 ## 3. The team's priority
 

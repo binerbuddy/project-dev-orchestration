@@ -26,7 +26,8 @@
 #
 # QC_HOOK contract: `$QC_HOOK <stop|start|wait|status> [hook options...]`, run with
 #   PDO_HOME, PDO_PROJECT, PDO_ENV_DIR, PDO_STATE_DIR, ORG, PRIMARY_REPO, and
-#   PDO_QC_STATE      state dir for QC logs and markers ($PDO_STATE_DIR/qc)
+#   PDO_QC_STATE      state dir for QC logs and markers ($PDO_STATE_DIR/qc-<project>, or the older qc/ for the
+#                     project its file "project" names; agent-qc likewise with --agent)
 #   PDO_QC_REPO       repo name;  PDO_QC_ROOT  its local clone root
 #   PDO_QC_WORKTREE   the QC worktree, already checked out at the target (start/wait)
 #   PDO_QC_PR / PDO_QC_REF / PDO_QC_SHA / PDO_QC_BASE   what is being served (start/wait)
@@ -56,7 +57,7 @@ while [[ $# -gt 0 ]]; do
     [0-9]*|\#[0-9]*) PR="${1#\#}"; shift ;;
     --agent) INSTANCE=agent; shift ;;
     --force) FORCE=1; shift ;;
-    -h|--help) sed -n '2,40p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,42p' "$0"; exit 0 ;;
     --*=*) HOOK_ARGS+=("$1"); shift ;;
     --*) # a hook option, with its value when the next word isn't another option
       HOOK_ARGS+=("$1"); shift
@@ -64,12 +65,13 @@ while [[ $# -gt 0 ]]; do
     *) die "unknown argument: $1" ;;
   esac
 done
-case "$CMD" in -h|--help|"") sed -n '2,40p' "$0"; [[ -n "$CMD" ]] && exit 0; exit 1 ;; esac
+case "$CMD" in -h|--help|"") sed -n '2,42p' "$0"; [[ -n "$CMD" ]] && exit 0; exit 1 ;; esac
 pdo_resolve_project "$PROJECT"
 # shellcheck source=/dev/null
 HERE="$PDO_ENV_DIR" source "$PDO_ENV_FILE"; pdo_finalize
 REPO="${REPO:-$QC_REPO}" ROOT="" WT=""
-WT_NAME="$QC_WORKTREE" STATE="$PDO_STATE_DIR/qc" PORTS="$QC_PORTS"
+WT_NAME="$QC_WORKTREE" PORTS="$QC_PORTS"
+if [[ "$CMD" == start ]]; then STATE="$(pdo_qc_dir qc claim)"; else STATE="$(pdo_qc_dir qc)"; fi
 if [[ "$INSTANCE" == agent ]]; then
   [[ -n "$AGENT_QC_PORTS" ]] || die "agent QC is off for this project (set AGENT_QC_PORTS)"
   WT_NAME="$AGENT_QC_WORKTREE" STATE="$(pdo_agent_qc_dir claim)" PORTS="$AGENT_QC_PORTS"

@@ -1,0 +1,433 @@
+#!/usr/bin/env python3
+"""qc-agent — does each project run a QC Agent, and is any PR waiting for QC with nobody to check it?
+
+Usage: qc-agent [list] [--json]                 every full project's answer, and whether its QC Agent runs
+       qc-agent yes --by NAME                   [--project P] [--repo R]
+       qc-agent no --because WHY --by NAME      [--project P] [--repo R]
+       qc-agent missing [--project P]           one line per expected agent that isn't running, and why
+       qc-agent waiting [--json]                open PRs at LABEL_QC_READY that should alert now or soon
+       qc-agent tell                            the alerts: a note to the Repo Manager, once per wait; prints a line
+                                                per PR that still waits ESCALATE hours later (for the CEO)
+       qc-agent pass <repo> <pr#> --by NAME --head SHA --review URL --checklist URL (--visible | --not-visible)
+                [--tests "command: result"] [--project P] [--dry-run]
+
+The answer belongs to the project; --repo answers for one repo where it differs. Until one is given it is
+"not answered". It never changes the settings: "yes" without agent-QC ports is a QC Agent that can't start.
+
+Alerts: 30 minutes at LABEL_QC_READY when no QC Agent can take the PR (none runs, "no", or no answer), 4 hours when
+one runs but hasn't reached it. A project whose lead isn't open is switched off; it and a paused one
+(`pdo floor P1`) never alert.
+
+pass: only where no QC Agent checks the repo ("no", or no ports for it). The Repo Manager arranges the check, by a
+session that didn't build the PR, and that session records it. All of it is for the PR's newest commit: green CI (with
+no CI, --tests), a review and the QC checklist's result as comments on the PR made after that commit. A visible change
+goes to the human's UX review, like agent QC's pass-ux. It replaces no rule the human or the project has set.
+
+Files: $PDO_FLEET_DIR/qc-agents.json (default ~/.local/state/pdo-fleet), qc-passes.jsonl.
+"""
+import argparse
+import contextlib
+import fcntl
+import glob
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from datetime import datetime
+
+sys.dont_write_bytecode = True  # keep the engine checkout free of __pycache__
+BIN = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, BIN)
+import pdo_config  # noqa: E402
+
+BLIND_MIN, BUSY_MIN, ESCALATE_H = 30, 240, 2
+QUERY = """query waiting($q:String!){search(query:$q,type:ISSUE,first:100){nodes{... on PullRequest{number title url createdAt
+ repository{name owner{login}} labels(first:50){nodes{name}}
+ timelineItems(itemTypes:LABELED_EVENT,last:50){nodes{... on LabeledEvent{createdAt label{name}}}}}}}}"""
+
+
+def die(msg, code=1):
+    print(f"qc-agent: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def path():
+    return os.path.join(pdo_config.fleet_dir(), "qc-agents.json")
+
+
+def stored():
+    try:
+        with open(path(), encoding="utf-8") as fh:
+            return {"schema": 1, "answers": {}, "told": {}, **json.load(fh)}
+    except FileNotFoundError:
+        return {"schema": 1, "answers": {}, "told": {}}
+    except ValueError:
+        die(f"{path()} is damaged; nothing was changed")
+
+
+@contextlib.contextmanager
+def changing():
+    with open(path() + ".lock", "w", encoding="utf-8") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        data = stored()
+        yield data
+        pdo_config.write_atomic(path(), data)
+
+
+def full_projects(only=None):
+    out = []
+    for p in pdo_config.projects():
+        if only and p != only:
+            continue
+        cfg, err = pdo_config.try_load(p)
+        if not cfg:
+            print(f"qc-agent: {p} left out: {err}", file=sys.stderr)
+        elif (cfg.get("team_kind") or "full") == "full":
+            out.append(cfg)
+    return out
+
+
+def repos_of(cfg):
+    return sorted(set(cfg.get("repo_root") or {}) - pdo_config.managed_elsewhere(cfg))
+
+
+def can_run(cfg, repo):
+    return bool(cfg.get("agent_qc_ports")) and repo in (cfg.get("agent_qc_repos") or [])
+
+
+def answer(data, project, repo=None):
+    a = data["answers"].get(project) or {}
+    return a.get(repo) or a.get("*")
+
+
+def leads(cfg, repo):
+    """The Repo Manager to tell: a self-managed repo's own, else the project's."""
+    own = (cfg.get("repo_manager") or {}).get(repo) if repo in (cfg.get("self_managed_repos") or []) else None
+    return own or cfg.get("manager")
+
+
+def open_tabs(slots):
+    return {n for s in slots if s.get("agent") for n in (s.get("name"), s.get("workspace")) if n}
+
+
+def rows(cfgs, data, tabs):
+    out = []
+    for cfg in cfgs:
+        p, a = cfg["project"], data["answers"].get(cfg["project"]) or {}
+        shown = {k: a.get(k) for k in ["*"] + sorted(k for k in a if k != "*")}
+        out.append({"project": p, "answers": shown, "running": f"QC Agent ({p})" in tabs, "ports": bool(cfg.get("agent_qc_ports")),
+                    "repos": repos_of(cfg), "agent_repos": [r for r in repos_of(cfg) if can_run(cfg, r)]})
+    return out
+
+
+def said(a):
+    if not a:
+        return "not answered"
+    day = time.strftime("%Y-%m-%d", time.localtime(a["at"]))
+    return f"{a['answer']}{', because ' + a['because'] if a.get('because') else ''} ({a['by']}, {day})"
+
+
+def lines(row):
+    """For the team list: the project's answer, then each repo's own."""
+    out = [f"QC Agent: {said(row['answers']['*'])}" + ("" if row["running"] else
+           ", not running" + ("" if row["ports"] else ": no agent-QC ports are set") if (row["answers"]["*"] or {}).get("answer") == "yes" else "")]
+    return out + [f"QC Agent for {r}: {said(a)}" for r, a in row["answers"].items() if r != "*"]
+
+
+def missing(cfg, data, slots):
+    """What a start should say: every expected standing agent that isn't running, with the reason."""
+    import pdo_loops
+    p, tabs, out = cfg["project"], open_tabs(slots), []
+    for r in pdo_loops.teams([cfg], slots, []):
+        if r["status"] == "not open" and r["project"] == p and r["role"] != "QC agent":
+            out.append(f"{r['workspace']}: not running")
+    a = answer(data, p)
+    if f"QC Agent ({p})" not in tabs:
+        if not a:
+            out.append(f"QC Agent ({p}): not running, and nobody has said whether it should. Answer with `pdo qc-agent yes --by NAME` "
+                       f"or `pdo qc-agent no --because WHY --by NAME` (--project {p})")
+        elif a["answer"] == "yes":
+            out.append(f"QC Agent ({p}): not running; " + (f"`pdo start-agent-qc --project {p}`" if cfg.get("agent_qc_ports")
+                                                           else "no agent-QC ports are set (AGENT_QC_PORTS), so it can't start"))
+        else:
+            out.append(f"QC Agent ({p}): off on purpose, because {a['because']} ({a['by']})")
+    return out
+
+
+def epoch(iso):
+    return datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp()
+
+
+def gh(cfg, *args):
+    env = dict(os.environ)
+    if cfg.get("gh_user"):
+        r = subprocess.run(["gh", "auth", "token", "-u", cfg["gh_user"]], capture_output=True, text=True, timeout=15)
+        if r.returncode != 0:
+            raise OSError(f"no gh login for {cfg['gh_user']}")
+        env["GH_TOKEN"] = r.stdout.strip()
+    r = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=60, env=env)
+    if r.returncode != 0:
+        raise OSError(r.stderr.strip()[:200] or "gh failed")
+    return r.stdout
+
+
+def waiting(cfgs, data, tabs, now):
+    """(rows, errors): every open PR at LABEL_QC_READY of the teams that are switched on, longest wait first."""
+    out, errors = [], []
+    for cfg in cfgs:
+        ready = cfg["label_qc_ready"]
+        past = {cfg[k].lower() for k in ("label_qc_done", "label_merge_ready", "label_qc_escalated") if cfg.get(k)}
+        repos = [r for r in repos_of(cfg) if leads(cfg, r) in tabs]
+        try:
+            with open(os.path.join(cfg["state_dir"], f"{cfg['project']}-floor"), encoding="utf-8") as fh:
+                if fh.read().strip() == "P1":
+                    continue
+        except OSError:
+            pass
+        if not repos:
+            continue
+        try:
+            found = json.loads(gh(cfg, "api", "graphql", "-f", f"query={QUERY}", "-f", "q=is:pr is:open draft:false label:\"%s\" %s" % (
+                ready, " ".join(f"repo:{cfg['org']}/{r}" for r in repos))))["data"]["search"]["nodes"]
+        except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as e:
+            errors.append(f"{cfg['project']}: {e}")
+            continue
+        for pr in found:
+            if past & {l["name"].lower() for l in pr["labels"]["nodes"]}:
+                continue
+            repo = pr["repository"]["name"]
+            at = [epoch(e["createdAt"]) for e in pr["timelineItems"]["nodes"] if (e.get("label") or {}).get("name", "").lower() == ready.lower()]
+            since = max(at) if at else epoch(pr["createdAt"])
+            a = answer(data, cfg["project"], repo)
+            runs = f"QC Agent ({cfg['project']})" in tabs and can_run(cfg, repo) and (a or {}).get("answer") != "no"
+            why = ("the QC Agent runs but hasn't reached it" if runs else
+                   f"no QC Agent checks this repo ({said(a)})" if a and a["answer"] == "no" else
+                   "nobody has said whether a QC Agent should check this repo" if not a and not can_run(cfg, repo) else
+                   "the QC Agent isn't running" if can_run(cfg, repo) else "the QC Agent isn't set up for this repo")
+            out.append({"project": cfg["project"], "repo": repo, "number": pr["number"], "title": pr["title"], "url": pr["url"], "since": int(since),
+                        "waited_min": int((now - since) // 60), "manager": leads(cfg, repo), "why": why, "agent_runs": runs,
+                        "alert": now - since >= (BUSY_MIN if runs else BLIND_MIN) * 60})
+    return sorted(out, key=lambda x: x["since"]), errors
+
+
+def span(minutes):
+    return f"{minutes} minutes" if minutes < 120 else f"{minutes / 60:.1f} hours"
+
+
+def note(prs):
+    head = "From pdo qc-agent: " + ("a PR waits" if len(prs) == 1 else f"{len(prs)} PRs wait") + " for QC with no check in sight: "
+    body = "; ".join(f"{x['repo']}#{x['number']} for {span(x['waited_min'])} ({x['why']})" for x in prs)
+    return head + body + (". Where a QC Agent should run, look at why it doesn't take them. Where none runs, arrange the check by a session "
+                          "that didn't build the PR (`pdo qc-agent --help`, \"pass\"). Never pass a PR in the session that built it.")
+
+
+def tell(cfgs, slots, now):
+    import pdo_herdr
+    late, errors = [], []
+    with changing() as data:
+        prs, errors = waiting(cfgs, data, open_tabs(slots), now)
+        key = lambda x: f"{x['project']}:{x['repo']}#{x['number']}@{x['since']}"  # noqa: E731  (a new label is a new wait)
+        broken = {e.split(":", 1)[0] for e in errors}
+        keep = {key(x) for x in prs}
+        data["told"] = {k: v for k, v in data["told"].items() if k in keep or k.split(":", 1)[0] in broken}
+        due = {}
+        for x in prs:
+            if x["alert"] and key(x) not in data["told"]:
+                due.setdefault(x["manager"], []).append(x)
+        for name, mine in due.items():
+            slot = pdo_herdr.find(name, slots)
+            agent = (slot or {}).get("agent") or {}
+            sent = agent.get("agent") == "claude" and agent.get("agent_status") in ("idle", "done") and not pdo_herdr.question_pending(slot) \
+                and pdo_herdr.call("agent", "prompt", slot["pane_id"], note(mine)) is not None
+            for x in mine:  # a busy tab: the note waits, but the clock to the CEO doesn't
+                if sent:
+                    data["told"][key(x)] = {"at": int(now), "ceo": False}
+        for x in prs:
+            t = data["told"].get(key(x))
+            first = x["since"] + (BUSY_MIN if x["agent_runs"] else BLIND_MIN) * 60
+            if x["alert"] and not (t or {}).get("ceo") and now - max(first, (t or {}).get("at", 0)) >= ESCALATE_H * 3600:
+                data["told"][key(x)] = {"at": (t or {}).get("at", int(now)), "ceo": True}
+                late.append(f"{x['repo']}#{x['number']} has waited {span(x['waited_min'])} for QC: {x['why']}. " +
+                            (f"{x['manager']} was told" if t else f"{x['manager']} was too busy to be told"))
+    return late, errors
+
+
+def agent_qc():
+    spec = importlib.util.spec_from_loader("agent_qc", importlib.machinery.SourceFileLoader("agent_qc", os.path.join(BIN, "agent-qc")))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+def built_here(cfg, repo, pr, session):
+    """Why this session counts as the PR's builder, or None. Its agent record, or its own transcript: a commit or a
+    push of one of the PR's commits, or opening the PR."""
+    d = os.path.join(cfg["state_dir"], "agents")
+    for f in os.listdir(d) if os.path.isdir(d) else []:
+        try:
+            with open(os.path.join(d, f), encoding="utf-8") as fh:
+                m = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        if m.get("session_id") == session and m.get("repo") == repo and (
+                m.get("branch") == pr["headRefName"] or m.get("number") in {i["number"] for i in pr.get("closingIssuesReferences") or []}):
+            return f"it is the PR's own agent ({repo}-{m.get('number')})"
+    root = os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"), "projects", "*", glob.escape(session))
+    files = glob.glob(root + ".jsonl")
+    if not files:
+        return "its transcript can't be found, so that can't be checked"
+    shas, calls = {c["oid"][:7] for c in pr["commits"]}, {}
+    for file in files + glob.glob(os.path.join(root, "**", "*.jsonl"), recursive=True):  # its sub-agents' work is its own
+        for line in open(file, encoding="utf-8", errors="replace"):
+            if '"tool_use"' not in line and '"tool_result"' not in line:
+                continue
+            try:
+                content = json.loads(line)["message"]["content"]
+            except (ValueError, KeyError, TypeError):
+                continue
+            for c in content if isinstance(content, list) else []:
+                if c.get("type") == "tool_use":
+                    calls[c.get("id")] = json.dumps(c.get("input"))
+                elif c.get("type") == "tool_result":
+                    cmd, text = calls.pop(c.get("tool_use_id"), ""), json.dumps(c.get("content"))
+                    if re.search(r"\bgit\b[^|;&]*\b(commit|push)\b", cmd) and any(s in text for s in shas):
+                        return "it committed or pushed the PR's commits"
+                    if re.search(r"\bgh pr create\b", cmd) and re.search(re.escape(pr["url"]) + r"(?!\d)", text):
+                        return "it opened the PR"
+    return None
+
+
+def check_pass(cfg, data, a, session, aq):
+    """Everything the check needs, or die with what's missing. Returns (pr, facts, visible)."""
+    if a.repo_arg not in repos_of(cfg):
+        die(f"unknown repo '{a.repo_arg}' in project {cfg['project']}")
+    said_ = answer(data, cfg["project"], a.repo_arg)
+    if can_run(cfg, a.repo_arg) and (said_ or {}).get("answer") != "no":
+        die(f"{a.repo_arg} has a QC Agent, so its PRs go through it", 3)
+    pr = json.loads(gh(cfg, "pr", "view", str(a.pr), "-R", f"{cfg['org']}/{a.repo_arg}", "--json",
+                       "number,url,state,isDraft,headRefName,headRefOid,labels,commits,statusCheckRollup,closingIssuesReferences"))
+    if pr["state"] != "OPEN" or pr["isDraft"]:
+        die("the PR isn't open and ready", 3)
+    if cfg["label_qc_ready"].lower() not in {l["name"].lower() for l in pr["labels"]}:
+        die(f"the PR isn't labeled \"{cfg['label_qc_ready']}\"", 3)
+    if len(a.head) < 7 or not pr["headRefOid"].startswith(a.head.lower()):
+        die(f"the PR's newest commit is {pr['headRefOid'][:10]}, not {a.head[:10]}: check that one", 3)
+    if not session:
+        die("run it in the session that did the check (no session id here)", 3)
+    why = built_here(cfg, a.repo_arg, pr, session)
+    if why:
+        die(f"this session can't pass the PR: {why}. Another session has to check it", 3)
+    checks = pr.get("statusCheckRollup") or []
+    state = lambda c: (c.get("conclusion") or c.get("state") or c.get("status") or "").upper()  # noqa: E731
+    bad = [f"{c.get('name') or c.get('context')}: {state(c).lower()}" for c in checks if state(c) not in ("SUCCESS", "NEUTRAL", "SKIPPED")]
+    if bad:
+        die("CI isn't green: " + "; ".join(bad[:5]), 3)
+    if not checks and not a.tests:
+        die("the PR has no CI, so run the project's own tests on this commit and give --tests \"command: result\"", 3)
+    os.environ["GH_TOKEN"] = subprocess.run(["gh", "auth", "token", "-u", cfg["gh_user"]], capture_output=True, text=True).stdout.strip() \
+        if cfg.get("gh_user") else os.environ.get("GH_TOKEN", "")
+    if not os.environ["GH_TOKEN"]:
+        del os.environ["GH_TOKEN"]
+    facts = aq.facts(cfg, a.repo_arg, a.pr)
+    made = {c["html_url"]: c["created_at"] for c in aq.comments(cfg, a.repo_arg, a.pr)}
+    for r in json.loads(gh(cfg, "api", f"repos/{cfg['org']}/{a.repo_arg}/pulls/{a.pr}/reviews")):
+        made[r["html_url"]] = r["submitted_at"]
+    pushed = epoch(pr["commits"][-1]["committedDate"])
+    for name, url in (("review", a.review), ("checklist", a.checklist)):
+        if url not in made:
+            die(f"--{name} must be the link of a comment or review on this PR", 3)
+        if epoch(made[url]) < pushed:
+            die(f"the {name} is older than the PR's newest commit", 3)
+    forced = facts["needs_ux_forced"]["pr_label"] or facts["needs_ux_forced"]["issue_label"]
+    return pr, facts, bool(a.visible or forced)
+
+
+def main():
+    ap = argparse.ArgumentParser(description="QC Agent answers, PRs that wait for QC with nobody to check them, and the check where none runs")
+    ap.add_argument("cmd", nargs="?", default="list", choices=["list", "yes", "no", "missing", "waiting", "tell", "pass"])
+    ap.add_argument("repo_arg", nargs="?")
+    ap.add_argument("pr", nargs="?", type=lambda s: int(s.lstrip("#")))
+    for o in ("project", "repo", "because", "by", "head", "review", "checklist", "tests"):
+        ap.add_argument("--" + o)
+    for o in ("json", "visible", "not-visible", "dry-run"):
+        ap.add_argument("--" + o, action="store_true")
+    a = ap.parse_args()
+    now = time.time()
+    if a.cmd in ("yes", "no"):
+        cfg = pdo_config.load(a.project, "qc-agent")
+        if (cfg.get("team_kind") or "full") != "full":
+            die(f"{cfg['project']} has no builders of its own, so it needs no answer")
+        if a.repo and a.repo not in repos_of(cfg):
+            die(f"unknown repo '{a.repo}' in project {cfg['project']}")
+        if not (a.by or "").strip():
+            die("say who answers: --by NAME")
+        if a.cmd == "no" and not (a.because or "").strip():
+            die("a \"no\" needs its reason: --because WHY")
+        with changing() as data:
+            data["answers"].setdefault(cfg["project"], {})[a.repo or "*"] = {
+                "answer": a.cmd, "because": " ".join(a.because.split()) if a.because else None, "by": a.by.strip(), "at": int(now)}
+        print(f"{cfg['project']}{' ' + a.repo if a.repo else ''}: QC Agent: {said(answer(data, cfg['project'], a.repo))}")
+        return 0
+    if a.cmd == "pass":
+        if not (a.repo_arg and a.pr and a.by and a.head and a.review and a.checklist) or a.visible == a.not_visible:
+            die("usage: qc-agent pass <repo> <pr#> --by NAME --head SHA --review URL --checklist URL (--visible | --not-visible)")
+        cfg, aq = pdo_config.load(a.project, "qc-agent"), agent_qc()
+        session = os.environ.get("CLAUDE_CODE_SESSION_ID")
+        pr, _, visible = check_pass(cfg, stored(), a, session, aq)
+        add = [cfg["label_qc_done"]] if visible else [cfg["label_merge_ready"], cfg["label_ux_skipped"]]
+        text = (f"<!-- agent-qc:pass -->\n**QC check passed** at {pr['headRefOid'][:10]}, by {a.by.strip()}, who didn't build this PR. "
+                f"This repo has no QC Agent.\n\n- Review: {a.review}\n- QC checklist: {a.checklist}\n"
+                f"- {'Tests: ' + a.tests if a.tests else 'CI is green'}\n- "
+                + ("Users will see a change, so the human's UX review is next." if visible else "Users see no change."))
+        if a.dry_run:
+            print(text)
+        else:
+            gh(cfg, "pr", "comment", str(a.pr), "-R", f"{cfg['org']}/{a.repo_arg}", "--body", text)
+        aq.edit_labels(cfg, a.repo_arg, a.pr, [l for l in add if l], [cfg["label_qc_ready"]], a.dry_run)
+        if not a.dry_run:
+            with open(os.path.join(pdo_config.fleet_dir(), "qc-passes.jsonl"), "a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"at": int(now), "project": cfg["project"], "repo": a.repo_arg, "pr": a.pr, "head": pr["headRefOid"], "by": a.by,
+                                     "session": session, "visible": visible, "review": a.review, "checklist": a.checklist, "tests": a.tests}) + "\n")
+            print(f"{a.repo_arg}#{a.pr}: passed at {pr['headRefOid'][:10]}; " + ("waits for the human's UX review" if visible else "ready for merge"))
+        return 0
+    import pdo_herdr
+    if pdo_herdr.call("agent", "list") is None:
+        die("herdr isn't running, so the open agents are unknown")
+    slots = pdo_herdr.slots()
+    if a.cmd == "missing":
+        for x in missing(pdo_config.load(a.project, "qc-agent"), stored(), slots):
+            print(x)
+        return 0
+    cfgs = full_projects(a.project)
+    if a.cmd == "tell":
+        late, errors = tell(cfgs, slots, now)
+        for x in late:
+            print(x)
+        for e in errors:
+            print(f"qc-agent: couldn't read {e}", file=sys.stderr)
+        return 1 if errors else 0
+    data = stored()
+    if a.cmd == "waiting":
+        prs, errors = waiting(cfgs, data, open_tabs(slots), now)
+        if a.json:
+            print(json.dumps({"schema": 1, "prs": prs, "errors": errors}, ensure_ascii=False))
+        else:
+            for x in prs:
+                print(f"{'ALERT ' if x['alert'] else ''}{x['repo']}#{x['number']}  {span(x['waited_min'])}  {x['why']}  {x['title'][:70]}")
+            print("\n".join(f"couldn't read {e}" for e in errors) if errors else "" if prs else "no PR waits for QC")
+        return 1 if errors else 0
+    got = rows(cfgs, data, open_tabs(slots))
+    if a.json:
+        print(json.dumps({"schema": 1, "projects": got}, ensure_ascii=False))
+    for r in [] if a.json else got:
+        print(r["project"])
+        print("\n".join("  " + x for x in lines(r)))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

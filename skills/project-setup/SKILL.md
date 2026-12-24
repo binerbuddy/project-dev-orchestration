@@ -324,7 +324,8 @@ GH_USER="<login>"               # the gh login this project's agents use (gh and
 # declare -A FIXTURE_EXT_BY_REPO=([<other repo>]=".<ext>")   # repos with another format
 # QC_PORTS="<ports>"            # the ports QC serves on, from round 3 (own ports, not the human's dev servers')
 # QC_PORTS_SHARED=1             # only when the human chose to share their dev ports with QC (qc may stop their servers)
-# AGENT_QC_PORTS="<ports>"      # agent QC (QC Agent workspace) ports, distinct from QC_PORTS and agents' ranges; off when unset
+# AGENT_QC_PORTS="<ports>"      # agent QC (QC Agent workspace) ports, distinct from QC_PORTS and agents' ranges; off when unset.
+#                                 Either way, record the human's answer: pdo qc-agent yes|no --because "<why>" --by "<who>" --project <name>
 # AGENT_QC_NOTES="docs/agent-qc-<name>.md"   # the project's agent-QC know-how (login, seed users, browser notes)
 # declare -A AGENT_QC_NOTES_BY_REPO=([<repo>]="docs/agent-qc-<repo>.md")   # a repo with its own recipe or pass rule
 # AGENT_QC_REVIEW_HOOK="hooks/<name>"         # run with <repo> <pr#> after a UX-review pass (e.g. request a preview)

@@ -43,6 +43,9 @@ else
   [[ "$NAME" != "Orchestrator ($PROJECT)" ]] \
     || die "MANAGER is the orchestrator: use pdo start-orchestrator, or set MANAGER=\"Repo Manager ($PROJECT)\""
 fi
+not_running() {  # a team that starts without its other agents says so, instead of leaving them forgotten
+  [[ "$TEAM_KIND" != full ]] || "$HERE/bin/qc-agent" missing --project "$PROJECT" 2>/dev/null | sed 's/^/  /' || true
+}
 HOME_EXISTED=0
 herdr workspace list 2>/dev/null | jq -e --arg h "$HOME_WS" '.result.workspaces[] | select(.label == $h)' >/dev/null \
   && HOME_EXISTED=1
@@ -50,7 +53,7 @@ PLACE_TAB=""
 CONTROL_DIR="$CWD" pdo_standing "$NAME" "$HOME_WS" || die "could not open a herdr tab for \"$NAME\" in \"$HOME_WS\""
 if (( STAND_ALIVE )); then
   echo "$NAME already running in $STAND_WHERE"
-  exit 0
+  not_running; exit 0
 fi
 if [[ "$TEAM_KIND" == special || "$TEAM_KIND" == epic ]] && [[ -z "$REPO" ]]; then PROMPT="$SPECIAL_TEAM_SKILL project=$PROJECT"
 else PROMPT="$REPO_MANAGER_SKILL project=$PROJECT${REPO:+ repo=$REPO}"; fi
@@ -61,3 +64,4 @@ echo "$NAME running in $STAND_WHERE"
 if (( HOME_EXISTED )) && [[ -n "$PLACE_TAB" ]]; then
   echo "note: \"$HOME_WS\" already existed, so $NAME is a later tab, not tab 1"
 fi
+not_running

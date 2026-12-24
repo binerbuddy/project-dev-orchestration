@@ -460,6 +460,11 @@ watcher).
   so the agent is told to wrap up exactly once, at the first pass. Feedback on a PR at QC complete
   removes that label, so the next pass fires again. A PR carrying `ready for QC` and a pass label
   counts as passed.
+- **Whether a project runs a QC Agent** is recorded, never assumed (`bin/qc-agent yes|no`, with a name, and a reason for
+  "no"). `team-up` and `start-manager` name every expected agent that isn't running. `bin/qc-agent tell` (run it from a
+  timer: a watcher only exists where an orchestrator runs) tells the Repo Manager about a PR that waits at `ready for QC`
+  with nobody to check it, after 30 minutes, or 4 hours when a QC Agent runs, and prints it after 2 more hours for the CEO.
+  Where none runs, `bin/qc-agent pass` records the check by a session that didn't build the PR.
 - **Agent QC** (on when `AGENT_QC_PORTS` is set). A standing "QC Agent (<project>)" workspace
   (`bin/start-agent-qc`, started by `team-up`, `/loop` over the `project-agent-qc` skill) QCs every
   `ready for QC` PR in `AGENT_QC_REPOS` before a human sees it, one at a time, highest P-label first

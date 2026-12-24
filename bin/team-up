@@ -84,6 +84,10 @@ step "intake";                 "$HERE/bin/start-intake" --project "$PROJECT" 2>&
 step "Human Review ($PROJECT)"; "$HERE/bin/start-qc" --project "$PROJECT" 2>&1 | result
 if [[ -n "${AGENT_QC_PORTS:-}" ]]; then
   step "QC Agent ($PROJECT)";  "$HERE/bin/start-agent-qc" --project "$PROJECT" 2>&1 | result
+else
+  step "QC Agent ($PROJECT)"
+  why="$("$HERE/bin/qc-agent" missing --project "$PROJECT" 2>/dev/null | sed -n "s/^QC Agent ($PROJECT): //p")"
+  echo "${why:-not started: no agent-QC ports are set (AGENT_QC_PORTS)}"
 fi
 [[ "${MANAGER:-}" == "$ORCH" ]] || start_orchestrator
 
