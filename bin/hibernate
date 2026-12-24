@@ -60,7 +60,7 @@ import pdo_herdr  # noqa: E402
 
 HERE = pdo_config.ENGINE_HOME
 PAUSE_REASONS = ("question", "ux-gate", "decision", "blocked", "parked")
-PAUSE_LABELS = {"ux-gate": {"awaiting-ux-gate"}, "decision": {"awaiting-decision"}, "parked": {"likely-fixed", "on-hold"}}
+PAUSE_LABELS = {"ux-gate": {"awaiting-ux-gate", "ux-answered"}, "decision": {"awaiting-decision", "decision-answered"}, "parked": {"likely-fixed", "on-hold"}}
 QC_PORTS = set()  # the project's QC_PORTS + AGENT_QC_PORTS: never stopped (the human's and the QC Agent's servers)
 QC_READY, QC_DONE = "ready for QC", "QC complete - ready to review"  # LABEL_QC_READY / LABEL_QC_DONE
 MERGE_READY, QC_ESCALATED = "Ready for Merge", "QC escalated"  # LABEL_MERGE_READY / LABEL_QC_ESCALATED

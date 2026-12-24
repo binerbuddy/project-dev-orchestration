@@ -121,7 +121,9 @@ def main():
         no = pdo_config.human_answered(meta, held.get("asked_at"))
         if no:
             conflict(no)
+    by, revision = "lead" if a.design_lead else "human", pdo_config.question_revision(meta)
     if meta.get("paused") and meta.get("hibernated_at"):
+        pdo_config.mark_answered(meta, meta["paused"].get("reason"), by, a.text, None, revision)
         meta["paused"].update(answer=f"{who} answered: {a.text}" if a.design_lead else a.text, answered_at=int(time.time()),
                               answered_by_lead=dl["name"] if a.design_lead else None)
         write_meta(meta_file, meta)
@@ -140,6 +142,9 @@ def main():
             conflict({"why": "the human already answered in its tab", "at": after["at"], "answer": after["answer"]})
     r = subprocess.run([os.path.join(pdo_config.BIN, "resume-agent"), a.repo, str(a.number), "--project", cfg["project"],
                         "--prompt", f"{who} answered: {a.text}"], text=True)
+    if r.returncode == 0 and revision:
+        kind = (pdo_config.gate_open(meta) or {}).get("kind") or "question"
+        change_meta(cfg, a.repo, a.number, lambda m: pdo_config.mark_answered(m, kind, by, a.text, None, revision, picked=True))
     if a.design_lead and r.returncode == 0:
         st = pdo_config.design_lead_state(cfg)
         (st.get("held") or {}).pop(f"{a.repo}#{a.number}", None)  # answered

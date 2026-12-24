@@ -24,6 +24,8 @@ difference; never rename it.
 | `needs UX review` | `LABEL_NEEDS_UX` | `d0d7de` | Change is visible to users or design-sensitive: a human UX review is required after agent QC | intake, agent-qc, pr-priority (via `CARRY_LABELS`) |
 | `QC escalated` | `LABEL_QC_ESCALATED` | `fbca04` | Agent QC failed twice; waiting on the human to decide | agent-qc, watch, hibernate, fleet |
 | `client-requested` | `CARRY_LABELS` (each) | `0052cc` | A client or customer asked for it; carried onto PRs | pr-priority, intake |
+| `decision-answered` | | `d0d7de` | The human answered; the agent hasn't picked it up yet | watch (replaces `awaiting-decision`), resume-agent (removes it) |
+| `ux-answered` | | `d0d7de` | The human answered; the agent hasn't picked it up yet | watch (replaces `awaiting-ux-gate`), resume-agent (removes it) |
 | `needs-triage` | | `d0d7de` | Not yet reviewed by a human; the queue skips it | queue, intake, collaborators |
 | `epic-phase` | | `c5def5` | A phase of an epic; worked only by the epic's build agent | queue, spawn, feature-design |
 | `awaiting-ux-gate` | | `fbca04` | An agent waits for a human's prototype sign-off (on the issue and its PR) | hibernate, watch, feature-build, dispatch brief |

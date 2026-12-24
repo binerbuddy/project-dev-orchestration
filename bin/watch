@@ -119,6 +119,7 @@ STALL_ESCALATE_MIN = 24 * 60  # idle this long with unpushed work, or with nothi
 PAUSE_GRACE_MIN = 10  # a parked or blocked agent idle this long is paused (bin/hibernate --pause)
 QUESTION_GRACE_MIN = 60  # QUESTION_GRACE_MIN: a question or gate stays live this long, so a quick answer lands in the tab; then it is paused
 GATE_LABELS = {"ux-gate": "awaiting-ux-gate", "decision": "awaiting-decision"}
+ANSWERED = {"ux-gate": pdo_config.ANSWERED_LABELS["ux"], "decision": pdo_config.ANSWERED_LABELS["decision"]}
 HIBERNATE_AFTER_MIN = 5  # grace for the agent's final turn after it labels 'ready for QC'
 QUIET_EVENTS = {"hibernated", "paused", "closed_out", "hibernate_failed", "event_hook_failed", "claim_released", "claim_release_failed"}  # reported on the next wake; never wake by themselves
 SEEN_KEEP = 500  # review ids remembered for dedupe (ids only grow, so the newest are kept)
@@ -363,8 +364,10 @@ def agents(org, repos, prev):
         # parked = waiting on the human's QC, closure or on-hold decision, or handed off; frees the slot
         # a declared UX sign-off wait frees the slot only while the agent is idle: once it
         # resumes work it counts as active again, even if it forgot to drop the label
-        ux_gate = "awaiting-ux-gate" in issue_labels and status != "working"
-        decision_gate = "awaiting-decision" in issue_labels and status != "working"
+        # answered by its label while the agent is still in its tab: it is paused at once, and resumed with the answer
+        marked = {r for r in GATE_LABELS if ANSWERED[r] in issue_labels and pdo_config.gate_open(meta)}
+        ux_gate = ("awaiting-ux-gate" in issue_labels or "ux-gate" in marked) and status != "working"
+        decision_gate = ("awaiting-decision" in issue_labels or "decision" in marked) and status != "working"
         parked = bool(pr and pr["state"] == "OPEN" and PARKED_LABELS & set(pr["labels"])) \
             or likely_fixed or design_ready or ux_gate or decision_gate or "on-hold" in issue_labels or issue.get("state") == "closed"
         kept = meta.get("keep_open")  # one session, several PRs in a row: a finished PR isn't the end of its work
@@ -373,6 +376,8 @@ def agents(org, repos, prev):
         idle_min = int((time.time() - changed_at) / 60)
         if meta.get("hibernated_at") and pane:  # resumed by hand; resume-agent normally clears this
             meta["hibernated_at"] = meta["paused"] = None
+            if meta.get("answered") and not meta["answered"].get("picked_up_at"):
+                meta["answered"]["picked_up_at"] = int(time.time())
             mf = os.path.join(STATE_DIR, "agents", f"{repo}-{num}.json")
             with open(mf + ".tmp", "w", encoding="utf-8") as fh:
                 json.dump(meta, fh, indent=1)
@@ -396,6 +401,13 @@ def agents(org, repos, prev):
         a = out[key]
         a["gate_label"] = bool(set(GATE_LABELS.values()) & issue_labels) if issue.get("state") else None
         a["gate_note"], a["gate_note_key"] = gate_note(org, repo, num, meta, issue, pr, old)
+        a["gate_replied"] = bool(marked) or bool(old.get("gate_replied") and a["gate_note_key"] == old.get("gate_note_key"))
+        if (ux_gate or decision_gate) and not a["gate_replied"] and pdo_config.gate_open(meta) \
+                and a["gate_note_key"] != old.get("gate_note_key"):  # something changed on GitHub: the human's comment?
+            try:
+                a["gate_replied"] = bool(human_comment(org, repo, num, pr, meta["gate"]["since"]))
+            except LookupError:
+                a["gate_note_key"] = None  # try again next poll
         a["design_lead_held"] = key in held  # handed to the Design Lead by peer message (bin/design-lead ask)
         if a["design_lead_held"]:
             a["stalled"] = False
@@ -445,13 +457,17 @@ def hibernated_agents(org, repos, seen, prev=None):
         paused = meta.get("paused")
         if paused and not meta.get("done_tracking") and issue_ok:
             old = paused.get("reply")
+            try:
+                got = reply_for(org, repo, num, paused, ilabels, pr, meta.get("gate")) \
+                    if not old or old.get("kind") in ("gate cleared", "marked answered", "unparked", "comment") else old
+            except LookupError:
+                got = old  # GitHub didn't answer: nothing changes until the next poll
             if not old:
-                reply = reply_for(org, repo, num, paused, ilabels, pr)
-            elif old.get("kind") in ("gate cleared", "unparked", "comment"):
+                reply = got
+            elif old.get("kind") in ("gate cleared", "marked answered", "unparked", "comment"):
                 # re-checked each poll: a label put back, or a comment the engine or an agent wrote (older
                 # watchers counted those), is no reply; the human's own reply stays
-                reply = reply_for(org, repo, num, paused, ilabels, pr)
-                reply = old if reply else None
+                reply = old if got else None
             else:
                 reply = old
             if reply != old:
@@ -460,21 +476,29 @@ def hibernated_agents(org, repos, seen, prev=None):
                     if json.dumps(pz, sort_keys=True) != was:
                         return False  # answered, closed or resumed since it was read: that wins
                     if reply:
+                        if not old and pz.get("reason") in ("ux-gate", "decision", "question"):
+                            text = reply["detail"] if reply["kind"] in ("answer", "comment") and pdo_config.UNSURE not in reply["detail"] else None
+                            pdo_config.mark_answered(m, pz["reason"], "label" if not text else "lead" if pz.get("answered_by_lead")
+                                                     else "human", text, reply.get("at"), (m.get("answered") or {}).get("revision")
+                                                     if pz.get("answer") else pdo_config.question_revision(m))
                         pz["reply"] = reply
                     else:
                         pz.pop("reply", None)
+                        m.pop("answered", None)
                         pz["false_reply"] = {"kind": old.get("kind"), "url": old.get("url"), "at": int(time.time())}
                 meta = update_meta(os.path.join(STATE_DIR, "agents", f), record)
                 paused = meta.get("paused")
                 if not meta.get("hibernated_at"):
                     continue  # resumed meanwhile: the next poll finds its tab
+                if not old and (paused or {}).get("reply") and paused.get("reason") in GATE_LABELS and ANSWERED[paused["reason"]] not in ilabels:
+                    swap_label(org, repo, num, pr, paused["reason"])
         out[key] = {
             "repo": repo, "number": num, "brief": (meta.get("name") or "").split(" ", 1)[-1],
             "workspace": meta.get("name"), "workspace_id": None, "pane_id": None,
             "status": "hibernated", "question_pending": False, "branch": meta.get("branch"), "pr": pr,
             "transcript_missing": pdo_config.transcript_missing(meta),
             "parked": True, "merged": bool(pr and pr["state"] == "MERGED"),
-            "likely_fixed": "likely-fixed" in ilabels,
+            "likely_fixed": "likely-fixed" in ilabels, "on_hold": "on-hold" in ilabels,
             # a hibernated agent (e.g. `bin/hibernate --ux-gate`) is still waiting at its UX sign-off
             "route": meta.get("route"), "design_ready": False, "ux_gate": "awaiting-ux-gate" in ilabels,
             "stalled": False,
@@ -488,36 +512,72 @@ def hibernated_agents(org, repos, seen, prev=None):
     return out
 
 
-def reply_for(org, repo, num, paused, ilabels, pr):
-    """The human's reply to a paused agent, or None: its gate or parked label came off, its last
-    blocker closed, a trusted comment on the issue or PR since the pause, or `pdo answer` (recorded
-    as paused.answer). Returns {kind, detail, at}."""
+def reply_for(org, repo, num, paused, ilabels, pr, gate=None):
+    """The human's reply to a paused agent, or None: `pdo answer` (recorded as paused.answer), a trusted comment
+    on the issue or PR (at a gate: since the gate opened), its gate label came off or its answered label came on,
+    its parked label came off, or its last blocker closed. A comment goes before the label: the agent needs the
+    text, and a label has none. Returns {kind, detail, at}."""
     now = int(time.time())
     reason = paused.get("reason")
     if paused.get("answer"):
         return {"kind": "answer", "detail": paused["answer"], "at": paused.get("answered_at") or now}
-    if reason in GATE_LABELS and GATE_LABELS[reason] not in ilabels:
-        return {"kind": "gate cleared", "detail": f"'{GATE_LABELS[reason]}' was removed", "at": now}
+    said = human_comment(org, repo, num, pr, min(paused.get("since") or now, (gate or {}).get("since") or now)
+                         if reason in GATE_LABELS else paused.get("since") or now)
+    if said:
+        return said
+    if reason in GATE_LABELS:
+        if ANSWERED[reason] in ilabels:
+            return {"kind": "marked answered", "detail": f"'{ANSWERED[reason]}': {pdo_config.NO_TEXT}", "at": now}
+        if GATE_LABELS[reason] not in ilabels:
+            return {"kind": "gate cleared", "detail": f"'{GATE_LABELS[reason]}' was removed: {pdo_config.NO_TEXT}", "at": now}
     if reason == "parked" and not {"likely-fixed", "on-hold"} & ilabels:
         return {"kind": "unparked", "detail": "its likely-fixed / on-hold label was removed", "at": now}
     if reason == "blocked":
         left = pdo_config.open_blockers(org, repo, num)
         if left == []:
             return {"kind": "unblocked", "detail": "every blocker closed: " + ", ".join(paused.get("blockers") or []), "at": now}
-    since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(paused.get("since") or now))
+    return None
+
+
+COMMENT_BY = {}  # a comment's URL -> posted_by_agent(), checked once
+
+
+def human_comment(org, repo, num, pr, since):
+    """The human's comments on the issue or its PR since then (epoch), as a reply with all their text, or None.
+    Never one that the engine, a lead or an agent wrote; one that may be an agent's says so."""
+    since, found = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(since)), []
     for n in {num, (pr or {}).get("number")} - {None}:
         out = run(["gh", "api", f"repos/{org}/{repo}/issues/{n}/comments?since={since}&per_page=50", "--jq",
                    '[.[] | select(.author_association == "OWNER" or .author_association == "MEMBER" or '
-                   '.author_association == "COLLABORATOR") | {url: .html_url, body: .body[:600], created_at}]'])
+                   '.author_association == "COLLABORATOR") | {url: .html_url, body: .body[:4000], created_at}]'])
         try:
-            fresh = [c for c in json.loads(out or "[]") if c["created_at"] >= since]
+            fresh = [c for c in json.loads(out) if c["created_at"] >= since]
         except ValueError:
-            fresh = []
-        fresh = [c for c in fresh if not agent_comment(c.get("body"))]
-        if fresh:
-            c = fresh[-1]
-            return {"kind": "comment", "detail": c["body"], "url": c["url"], "at": now}
-    return None
+            raise LookupError(f"could not read the comments of {repo}#{n}") from None  # not the same as "no comments"
+        for c in fresh:
+            if agent_comment(c.get("body")) or lead_comment(c.get("body")):
+                continue
+            if c["url"] not in COMMENT_BY:
+                COMMENT_BY[c["url"]] = pdo_config.posted_by_agent(c["body"], epoch(c["created_at"]))
+            if COMMENT_BY[c["url"]] is not True:
+                found.append(c)
+    if not found:
+        return None
+    found.sort(key=lambda c: c["created_at"])
+    text = "\n\n".join(c["body"] for c in found)[-4000:]
+    if any(COMMENT_BY[c["url"]] is None for c in found):
+        text += "\n\n" + pdo_config.UNSURE
+    return {"kind": "comment", "detail": text, "url": found[-1]["url"], "at": epoch(found[-1]["created_at"])}
+
+
+def swap_label(org, repo, num, pr, reason):
+    """An answered gate: its waiting label makes way for the answered one, on the issue and its open PR."""
+    old, new = GATE_LABELS[reason], ANSWERED[reason]
+    run(["gh", "label", "create", new, "-R", f"{org}/{repo}", "--color", "d0d7de", "--description",
+         "The human answered; the agent hasn't picked it up yet"])  # fails when it exists, which is fine
+    for kind, n in [("issue", num)] + ([("pr", pr["number"])] if pr and pr.get("state") == "OPEN" else []):
+        run(["gh", kind, "edit", str(n), "-R", f"{org}/{repo}", "--add-label", new])
+        run(["gh", kind, "edit", str(n), "-R", f"{org}/{repo}", "--remove-label", old])
 
 
 AGENT_MARK = "<!-- pdo:agent -->"
@@ -526,7 +586,7 @@ AGENT_MARK = "<!-- pdo:agent -->"
 AGENT_TEXT = re.compile(
     r"<!--\s*pdo[:\s]|^\s*\*\*(UX gate|Design decision gate)\b|The agent has stopped and waits for you|"
     r"To let it continue: reply here|^\s*\*\*Open (design )?decisions\b|listed here so they can be answered|"
-    r"I've copied (the|its) questions|^[\s#*>_]*Gate correct(ion|ed)\b|^\s*(Agent QC findings|QC feedback) \(round \d+\)|^\s*From [^\n:]{1,80}:",
+    r"I've copied (the|its) questions|answering for the human|^[\s#*>_]*(Design Lead|Repo Manager) \([^)\n]*\)|^[\s#*>_]*Gate correct(ion|ed)\b|^\s*(Agent QC findings|QC feedback) \(round \d+\)|^\s*From [^\n:]{1,80}:",
     re.I | re.M)
 
 
@@ -613,7 +673,7 @@ def pause_reason(a):
         return None
     if at_desk(a) or a.get("keep_open"):
         return None
-    waited = a["unchanged_min"] >= QUESTION_GRACE_MIN
+    waited = a["unchanged_min"] >= QUESTION_GRACE_MIN or a.get("gate_replied")
     gate = "ux-gate" if a.get("ux_gate") else "decision" if a.get("decision_gate") else None
     if gate and a["status"] in ("idle", "done", "blocked") and not finished(a):
         # an agent at a gate asks the gate's questions (that prompt is the human's

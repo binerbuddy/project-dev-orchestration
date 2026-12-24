@@ -346,6 +346,58 @@ def human_answered(meta, held_at=None):
     return None
 
 
+ANSWERED_LABELS = {"ux": "ux-answered", "decision": "decision-answered"}
+ANSWERED_KEEP = 3600  # an entry stays this long after the agent picked the answer up
+NO_TEXT = ("marked as answered, but with no answer text, and nothing shows who did it. Don't guess: ask the human what "
+           "they decided, with the gate's questions")
+UNSURE = ("It couldn't be checked that the human wrote this (agents post with the same GitHub account). "
+          "Ask the human to confirm it before you act on it.")
+
+
+def mark_answered(meta, kind, by, text=None, at=None, revision=None, picked=False):
+    """Record in the agent's metadata ("answered") that what it asked has its answer, for pdo answered. by: "human",
+    "lead", or "label" (only a label says so). revision: question_revision() while it was still being asked."""
+    now = int(time.time())
+    meta["answered"] = {"kind": {"ux-gate": "ux"}.get(kind, kind), "answered_at": int(at or now), "revision": revision, "by": by,
+                        "text": text, "picked_up_at": now if picked else None}
+
+
+def posted_by_agent(body, created, config_dir=None, timeout=60):
+    """Did an agent session on this machine post this comment? True, False, or None when that can't be told. Agents
+    post with the human's GitHub account, but the text is first in one of their tool calls, in their own transcript.
+    created: when the comment was posted (epoch)."""
+    import calendar
+    import glob
+    root = config_dir or os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+    files = [f for f in glob.glob(os.path.join(root, "projects", "**", "*.jsonl"), recursive=True)
+             if os.path.getmtime(f) >= created - 60]
+    words = max(re.split(r"[^\w ,.()-]+", body or ""), key=len, default="").strip()[:80]  # the same text however it is quoted
+    if not words or not files:
+        return None
+    short = len(words) < 25  # "Option 2" is in many calls: only one that posts a comment about then counts
+    try:
+        r = subprocess.run(["grep", "-hF", "-e", words, *files], capture_output=True, text=True, errors="replace", timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if r.returncode > 1:
+        return None
+    for line in r.stdout.splitlines():
+        if '"tool_use"' not in line:
+            continue
+        try:
+            rec = json.loads(line)
+            at = calendar.timegm(time.strptime(rec["timestamp"][:19], "%Y-%m-%dT%H:%M:%S"))
+        except (ValueError, KeyError, TypeError):
+            continue
+        content = (rec.get("message") or {}).get("content")
+        calls = [json.dumps(c.get("input"), ensure_ascii=False) for c in content if isinstance(c, dict) and c.get("type") == "tool_use"] \
+            if rec.get("type") == "assistant" and isinstance(content, list) else []
+        for c in calls:
+            if words in c and at <= created + 5 and (not short or (at >= created - 600 and "comment" in c)):
+                return True
+    return False
+
+
 def add_conflict(meta, lead, text, no):
     """Keep a lead's refused answer next to what the human answered (metadata answer_conflicts, the last 5)."""
     meta["answer_conflicts"] = ((meta.get("answer_conflicts") or []) + [

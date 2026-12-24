@@ -1545,6 +1545,84 @@ PY
 [None, 'question', None, None, 'ux-gate', None, 'decision', None, 'decision', None, 'parked', 'blocked', None, None, None, None, 'ux-gate']
 question
 [('reply_arrived', 'answer', 'yes')] []"
+# an answered gate: the comment's text goes before the label, an agent's own comment never counts, a label is no answer
+AN="$T/answered"; mkdir -p "$AN/projects/x"
+python3 - "$AN/projects/x/s.jsonl" <<'PY'
+import json, sys, time
+at = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() - 100))
+use = lambda cmd: {"type": "assistant", "timestamp": at, "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": cmd}}]}}
+with open(sys.argv[1], "w") as f:
+    for r in (use("gh issue comment 1 --body 'The parser now keeps both of the old formats, see the tests'"), use("gh issue comment 1 --body 'Option 2'"), use("ls 'Option 3'"),
+              {"type": "user", "timestamp": at, "message": {"content": [{"type": "tool_result", "content": "Go with the second storage layout, but keep the index"}]}}):
+        f.write(json.dumps(r) + "\n")
+PY
+eq "watch: an answer is the human's comment, with its text; an agent's or lead's never; a label alone asks again" "$(CLAUDE_CONFIG_DIR="$AN" python3 - "$BIN/watch" <<'PY'
+import importlib.machinery, importlib.util, json, sys, time
+spec = importlib.util.spec_from_loader("watch", importlib.machinery.SourceFileLoader("watch", sys.argv[1]))
+w = importlib.util.module_from_spec(spec); spec.loader.exec_module(w)
+P, now = w.pdo_config.posted_by_agent, time.time()
+print([P(b, now - 95) for b in ("The parser now keeps both of the old formats, see the tests", "Option 2", "Option 3",
+                                "Go with the second storage layout, but keep the index", "")], P("Option 2", now - 200))
+iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+said = []
+w.run = lambda cmd, **k: json.dumps([{"url": f"u{i}", "body": b, "created_at": iso(now - 95)} for i, b in enumerate(said)])
+def R(*bodies, labels=(), reason="decision", since=now - 300):
+    said[:] = bodies; w.COMMENT_BY.clear()
+    r = w.reply_for("o", "r", 1, {"reason": reason, "since": now - 10}, set(labels), None, {"since": since}) or {}
+    return r.get("kind"), (r.get("detail") or "")[:34]
+W = ["awaiting-decision"]
+print(R("Go with the second storage layout, but keep the index", labels=W))        # said between the gate and the pause
+print(R("Go with the second storage layout, but keep the index"))                   # and the label is off: still the text
+print(R("Option 2", "Option 3", labels=W))
+print(R("Option 2", "**From Repo Manager (x):** go with A", "Note (from the Repo Manager): B", labels=W))
+print(R(labels=["decision-answered"]), R(labels=["ux-answered"], reason="ux-gate"), R(labels=W + ["ux-answered"]))
+w.pdo_config.posted_by_agent = lambda *a, **k: None
+said[:] = ["Use A"]; w.COMMENT_BY.clear()
+print(w.pdo_config.UNSURE in w.reply_for("o", "r", 1, {"reason": "decision", "since": 1}, set(W), None)["detail"])
+w.run = lambda *a, **k: ""
+try:
+    w.reply_for("o", "r", 1, {"reason": "decision", "since": 1}, set(), None)
+except LookupError:
+    print("a failed read is no answer")
+PY
+)" "[True, True, False, False, None] False
+('comment', 'Go with the second storage layout,')
+('comment', 'Go with the second storage layout,')
+('comment', 'Option 3')
+(None, '')
+('marked answered', \"'decision-answered': marked as ans\") ('marked answered', \"'ux-answered': marked as answered,\") (None, '')
+True
+a failed read is no answer"
+eq "answered: open entries with why they wait, an hour after pickup, none by an unreadable file" "$(python3 - "$BIN" "$AN" <<'PY'
+import importlib.machinery, importlib.util, json, os, sys, time
+sys.path.insert(0, sys.argv[1])
+spec = importlib.util.spec_from_loader("answered", importlib.machinery.SourceFileLoader("answered", sys.argv[1] + "/answered"))
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+sd, now = sys.argv[2] + "/state", int(time.time())
+os.makedirs(sd + "/agents")
+m.pdo_config.try_load = lambda p: ({"state_dir": sd, "repo_root": {"widget": "/x"}, "org": "acme"}, None)
+m.pdo_config.managed_elsewhere = lambda cfg: set()
+m.pdo_config.transcript_missing = lambda meta: meta.get("session_id") == "gone"
+def agent(n, picked=None, by="human", text="A", repo="widget", **kw):
+    meta = {"repo": repo, "number": n, "session_id": "s", **kw}
+    m.pdo_config.mark_answered(meta, "ux-gate" if n == 2 else "decision", by, text, now - 1000 + n, "abc")
+    meta["answered"]["picked_up_at"] = picked
+    json.dump(meta, open(f"{sd}/agents/{repo}-{n}.json", "w"))
+agent(1, hibernated_at=1); agent(2, hibernated_at=1, by="label", text=None); agent(3, hibernated_at=1, session_id="gone"); agent(4); agent(5)
+agent(6, picked=now - 60); agent(7, picked=now - 4000); agent(8, repo="other")
+json.dump({"agents": {"widget#2": {"on_hold": True}}}, open(sd + "/acme-watch.json", "w"))
+rows = m.collect("acme", slots=[{"name": "widget-5 thing", "agent": {"pane_id": "p"}}])
+print([(r["number"], r["kind"], r["by"], r["blocked"], bool(r["picked_up_at"])) for r in rows])
+print(sorted(rows[0]))
+open(sd + "/agents/widget-9.json", "w").write("{")
+try:
+    m.collect("acme", slots=[])
+except ValueError:
+    print("unreadable: an error")
+PY
+)" "[(1, 'decision', 'human', None, False), (2, 'ux', 'label', 'on-hold', False), (3, 'decision', 'human', 'session-gone', False), (4, 'decision', 'human', 'no-agent', False), (5, 'decision', 'human', None, False), (6, 'decision', 'human', None, True)]
+['answered_at', 'blocked', 'by', 'kind', 'number', 'picked_up_at', 'project', 'repo', 'revision', 'text']
+unreadable: an error"
 # a standing loop that is down: an auth error in its latest reply, or no tick past its interval
 LD="$T/loopstate"; mkdir -p "$LD/agent-qc" "$LD/design-lead"
 touch -d '-3 hours' "$LD/acme-watch.json"; touch "$LD/agent-qc/heartbeat"; touch -d '-2 hours' "$LD/design-lead/acme.heartbeat"
@@ -2007,7 +2085,7 @@ f = w.STATE_DIR + "/agents/widget-1.json"
 def put(**kw): json.dump(dict({"repo": "widget", "number": 1, "hibernated_at": 100, "paused": {"reason": "decision", "since": 100}}, **kw), open(f, "w"))
 def run(args, timeout=60):
     if close: put(paused=None, paused_closed={"reason": "decision"})  # `gate clear --no-resume` lands mid-poll
-    return '{"state": "open", "labels": []}'
+    return "[]" if "/comments?" in " ".join(args) else '{"state": "open", "labels": []}'
 w.run = run
 kind = lambda m: ((m.get("paused") or {}).get("reply") or {}).get("kind")
 for close in (False, True):
@@ -2708,7 +2786,7 @@ has "fleet text: a category lead gets a compact line and no advice (no crash)" "
 has "fleet text: ... the category lead line" "$out" "category lead (Sec Lead"
 
 # --- resume: the engine's and agents' own comments are no reply; a gone session is a fresh restart ---
-eq "watch: engine and agent comments are never the human's reply; the human's are" "$(python3 - "$BIN/watch" <<'PY'
+eq "watch: engine, agent and lead comments are never the human's reply; the human's are" "$(python3 - "$BIN/watch" <<'PY'
 import importlib.machinery, importlib.util, sys
 spec = importlib.util.spec_from_loader("w", importlib.machinery.SourceFileLoader("w", sys.argv[1]))
 w = importlib.util.module_from_spec(spec); spec.loader.exec_module(w)
@@ -2718,7 +2796,7 @@ print([w.agent_comment(b) for b in (
     "Status update.\n\n<!-- pdo:agent -->", "Agent QC findings (round 2)\n- x", "From widget-12 fix: done",
     "Q1=2; Q2=1", "Go with the second layout.", "Security Design Lead, answering for the human: B")])
 PY
-)" "[True, True, True, True, True, False, False, False]"
+)" "[True, True, True, True, True, False, False, True]"
 echo '{"repo":"widget","number":90,"name":"widget-90 gone","branch":"feat/90","session_id":"no-such-session","hibernated_at":5}' >"$T/state/agents/widget-90.json"
 out="$(CLAUDE_CONFIG_DIR="$CC" "$BIN/resume-agent" widget 90 --prompt "go on" --project acme 2>&1)"; rc=$?
 has "resume-agent: a gone agent whose saved session is gone is refused (exit 5), pointing at --fresh" "$rc $out" "5 resume-agent: widget#90's saved session is gone"

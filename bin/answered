@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""answered — answers the agents have been given: picked up yet, or not, and why not (read-only, no GitHub calls).
+
+Usage: answered --json [--project P]
+
+For a dashboard that must stop showing a decision as waiting as soon as it is answered. Prints a JSON list ([]
+when there is nothing), read from local files only (each agent's metadata, "answered"; the watcher's last poll;
+herdr's tabs). Exits 1, printing nothing, when a file can't be read: an empty list always means "none".
+Fields per entry:
+  project, repo, number, kind (decision, ux or question)
+  answered_at   epoch seconds
+  revision      of the question that was answered, as in pdo questions; null when the engine had none
+  picked_up_at  epoch seconds when the agent resumed with it (or was given it live), else null
+  by            human, lead, or label: marked as answered, but with no text the engine can tell is the human's.
+                "label" is never a decision: the agent resumes and asks again
+  text          the answer, or null
+  blocked       null, or why no agent can pick it up now: on-hold (the issue's label), session-gone (its saved
+                session is gone: restart the work), no-agent (neither paused nor in a tab)
+An entry stays for an hour after it was picked up. A new answer replaces the agent's earlier one.
+"""
+import argparse
+import glob
+import json
+import os
+import sys
+import time
+
+sys.dont_write_bytecode = True  # keep the engine checkout free of __pycache__
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import pdo_config  # noqa: E402
+import pdo_herdr  # noqa: E402
+
+
+def read(path):
+    with open(path, encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def collect(only=None, now=None, slots=None):
+    now, out = now or time.time(), []
+    if slots is None:
+        try:
+            slots = pdo_herdr.slots()
+        except Exception:  # noqa: BLE001 - no herdr: whether a tab is there is unknown, so "no-agent" isn't claimed
+            slots = None
+    tabs = None if slots is None else {" ".join((s.get("name") or "").split(" ")[:1]) for s in slots if s.get("agent")}
+    for p in [only] if only else pdo_config.projects():
+        cfg, why = pdo_config.try_load(p)
+        if not cfg:
+            if only:
+                raise ValueError(why or f"cannot load project {p}")
+            continue
+        repos = set(cfg.get("repo_root") or {}) - pdo_config.managed_elsewhere(cfg)
+        watch = os.path.join(cfg["state_dir"], f"{p}-watch.json")
+        polled = read(watch) if os.path.exists(watch) else {}
+        agents = dict(polled.get("self_managed_agents") or {}, **(polled.get("agents") or {}))
+        for f in sorted(glob.glob(os.path.join(cfg["state_dir"], "agents", "*.json"))):
+            m = read(f)
+            a, repo, num = m.get("answered"), m.get("repo"), m.get("number")
+            if not a or repo not in repos or m.get("done_tracking"):
+                continue
+            if a.get("picked_up_at") and now - a["picked_up_at"] > pdo_config.ANSWERED_KEEP:
+                continue
+            blocked = None
+            if not a.get("picked_up_at"):
+                if m.get("hibernated_at"):
+                    blocked = "session-gone" if pdo_config.transcript_missing(m) else \
+                        "on-hold" if (agents.get(f"{repo}#{num}") or {}).get("on_hold") else None
+                elif tabs is not None and f"{repo}-{num}" not in tabs:
+                    blocked = "no-agent"
+            out.append(dict({"project": p, "repo": repo, "number": num}, blocked=blocked,
+                            **{k: a.get(k) for k in ("kind", "answered_at", "revision", "picked_up_at", "by", "text")}))
+    return sorted(out, key=lambda e: e["answered_at"])
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="pdo answered", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--json", action="store_true", help="the only output format")
+    ap.add_argument("--project")
+    a = ap.parse_args()
+    try:
+        rows = collect(a.project)
+    except (OSError, ValueError) as e:
+        sys.exit(f"answered: {e}")
+    print(json.dumps(rows, indent=1, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()

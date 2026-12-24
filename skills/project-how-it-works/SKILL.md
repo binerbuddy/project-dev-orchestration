@@ -112,7 +112,7 @@ the queue status, the P-labels and the QC labels.
   `awaiting-ux-gate` / `awaiting-decision` to the issue and its PR by hand), then ask the same questions with your
   question UI (never a bare "reviewed it? / Not yet"); once answered, `pdo gate clear <repo> <n>` and continue. To change what an open gate asks, use `pdo gate ask --replace` and `pdo gate brief`, never a comment alone. An agent waiting on the human (a gate, a question menu, likely-fixed /
   on-hold, open blockers) is paused, after an hour for a question or gate (QUESTION_GRACE_MIN; `gate enter --desk`
-  never pauses) and 10 idle minutes otherwise, and resumed first when the human replies: in the tab before then, by a comment on the issue or PR, by removing the gate label, or via `pdo answer`.
+  never pauses) and 10 idle minutes otherwise, and resumed first when the human replies: in the tab before then, by a comment on the issue or PR, by the `decision-answered` / `ux-answered` label (without a comment the agent asks again), or via `pdo answer`.
   What the human chose in your tab stands: if a lead's answer arrives after it, don't change the decision or who it is credited to; tell the lead what the human chose.
 - **Pin gh and git, never switch the account.** If the project env sets `GH_USER`, use
   `pdo with-gh-user gh …` (or `GH_TOKEN=$(gh auth token -u <user>) gh …`). `git push`/`fetch` over

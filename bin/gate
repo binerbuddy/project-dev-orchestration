@@ -71,7 +71,7 @@ then clear without a note), or none at all, clear refuses (exit 3) and changes n
 bringing its agent back: the pause moves to metadata paused_closed, so it leaves the waiting, resume and
 restart lists and stays hibernated (`pdo resume-agent` still can); no --force needed when its session is gone.
 --if-revision REV clears only while the gate is open and still at that revision; else nothing changes, the
-current revision is printed and the exit code is 6. The human can also clear a gate by removing the label or replying in
+current revision is printed and the exit code is 6. The human can also answer by a comment on the issue or PR (a label alone, `decision-answered` / `ux-answered`, makes the agent ask again), or in
 the agent's tab before it pauses.
 """
 import argparse
@@ -353,6 +353,8 @@ def main():
         for kind, n in targets:
             if gh(kind, "edit", str(n), "-R", slug, "--add-label", label) is None:
                 die(f"could not label {kind} #{n} '{label}'")
+        for kind, n in targets:  # an earlier gate's answer is not this one's
+            gh(kind, "edit", str(n), "-R", slug, "--remove-label", pdo_config.ANSWERED_LABELS[a.kind])
         what = "UX gate" if a.kind == "ux" else "Design decision gate"
         body = (f"**{what}: {a.name}**. The agent has stopped and waits for you"
                 + (" at its tab (answer at the desk)." if a.desk else ".")
@@ -361,7 +363,7 @@ def main():
                 + "\n\n" + "\n".join(f"**Q{i}.** {q['question']}\n" + "\n".join(f"{j}. {o['label']}" for j, o in enumerate(q["options"], 1))
                                     for i, q in enumerate(questions, 1))
                 + ("\n\nAnswer with one line, e.g. `Q1=2; Q2=1`." if len(questions) > 1 else "")
-                + f"\n\nTo let it continue: reply here (or in its tab), or remove the `{label}` label."
+                + f"\n\nTo let it continue: reply here (or in its tab) with your answer. A label can't carry it: without a reply it asks you again."
                 + " A paused agent resumes on its own, ahead of new work."
                 + "\n\n<!-- pdo:agent -->")  # the watcher never takes this comment for the human's reply
         kind, n = targets[-1]
@@ -428,9 +430,15 @@ def main():
     for k in kinds:
         for kind, n in targets:
             gh(kind, "edit", str(n), "-R", slug, "--remove-label", LABELS[k][0])
+            gh(kind, "edit", str(n), "-R", slug, "--remove-label", pdo_config.ANSWERED_LABELS[k])
     if gate:
         if not gate.get("cleared_at"):
-            gate["answered_by"] = who_answered(meta, gate, a.note, lead)
+            revision = pdo_config.question_revision(meta)
+            gate["answered_by"] = who = who_answered(meta, gate, a.note, lead)
+            # a paused agent still has to pick it up; a live one has it in its tab
+            if not a.no_resume and not (meta.get("answered") or {}).get("revision") == revision:
+                pdo_config.mark_answered(meta, gate.get("kind"), "lead" if lead or "Lead" in who["who"] else "human" if who["answer"]
+                                         else "label", who["answer"], who["at"], revision, picked=not meta.get("hibernated_at"))
         gate["cleared_at"] = int(time.time())
     if label_rec:
         write_meta(os.path.join(cfg["state_dir"], "gate-briefs", f"{a.repo}-{a.number}.json"), dict(label_rec, cleared_at=int(time.time())))

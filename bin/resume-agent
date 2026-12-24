@@ -46,6 +46,12 @@ META_FILE="$PDO_STATE_DIR/agents/$REPO-$NUM.json"
 META="$(cat "$META_FILE")"
 m() { jq -r --arg k "$1" '.[$k] // empty' <<<"$META"; }
 
+# the human's reply goes along word for word, whatever the caller's prompt says about it
+if [[ "$(jq -r '.paused.reply.kind // (if .paused.answer then "answer" else "" end)' <<<"$META")" != "" ]]; then
+  REPLY="$(jq -r '.paused.answer // .paused.reply.detail // ""' <<<"$META")"
+  [[ -z "$REPLY" || "$PROMPT" == *"$REPLY"* ]] || PROMPT+=$'\n\nThe reply as recorded, word for word:\n'"$REPLY"
+fi
+
 # --- alive: prompt in place ---
 # find it by name (its tab label, or an old-layout workspace label): herdr reuses ids after a close,
 # and a stale id once sent one agent's prompt into another agent's live session
@@ -117,4 +123,12 @@ pdo_name_agent "$PANE_ID" "$(python3 "$HERE/bin/pdo_herdr.py" agent-name --issue
 write_meta "$REPO" "$NUM" "$(jq -n --arg ws "$WS_ID" --arg tab "$TAB_ID" --arg home "$HOME_WS" --arg pane "$PANE_ID" \
   --arg cwd "$CWD" --arg session "$(session_of "$PANE_ID")" '{workspace_id: $ws, tab_id: $tab, home: $home, pane_id: $pane,
     cwd: $cwd, session_id: $session, hibernated_at: null, paused: null}')"
+# picked up: the entry in pdo answered says so, and the answered label has done its work
+if jq -e '.answered and (.answered.picked_up_at | not)' >/dev/null <<<"$META"; then
+  write_meta "$REPO" "$NUM" "$(jq -n '{answered: {picked_up_at: (now | floor)}}')"
+fi
+if L="$(jq -er '{"ux-gate": "ux-answered", decision: "decision-answered"}[.paused.reason // ""] // empty' <<<"$META")"; then
+  PRN="$([[ -z "$BRANCH" ]] || gh pr list -R "$ORG/$REPO" --head "$BRANCH" --state open --json number --jq '.[0].number // empty' 2>/dev/null || true)"
+  for n in "$NUM" $PRN; do gh api -X DELETE "repos/$ORG/$REPO/issues/$n/labels/$L" >/dev/null 2>&1 || true; done
+fi
 jq -cn --arg a "$ACTION" --arg name "$NAME" --arg ws "$WS_ID" --arg pane "$PANE_ID" '{action: $a, workspace: $name, workspace_id: $ws, pane_id: $pane}'
