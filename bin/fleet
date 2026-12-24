@@ -213,14 +213,13 @@ def rate_limits(users):
     for user in users:
         e = {"user": user or "(active gh account)", "graphql": None, "core": None}
         env = gh_env(user)
-        raw = run(["gh", "api", "rate_limit"], timeout=20, env=env) if env is not None else None
-        try:
-            res = json.loads(raw)["resources"]
-            for k in ("graphql", "core"):
-                r = res[k]
-                e[k] = {"remaining": r["remaining"], "limit": r["limit"],
-                        "reset_min": max(0, int((r["reset"] - time.time()) / 60))}
-        except Exception:
+        try:  # from the headers of a real reply: the rate_limit endpoint has shown 4,998 left with the limit used up
+            for k, call in (("graphql", ["graphql", "-f", "query={viewer{login}}"]), ("core", ["user"])):
+                _, raw, _ = run_full(["gh", "api", "-i", *call], timeout=20, env=env) if env is not None else (1, "", "")
+                h = dict(re.findall(r"^x-ratelimit-(\w+): *(\d+)", raw.lower(), re.M))  # also there when it refuses
+                e[k] = {"remaining": int(h["remaining"]), "limit": int(h["limit"]),
+                        "reset_min": max(0, int((int(h["reset"]) - time.time()) / 60))}
+        except KeyError:
             warn(f"gh: rate_limit unavailable for {e['user']}" + ("" if env is not None else " (no token)"))
         out.append(e)
     return out
@@ -246,7 +245,8 @@ def herdr_state():
 
 FLEET_Q = """query fleet($o:String!,$r:String!){repository(owner:$o,name:$r){
   pullRequests(states:OPEN,first:100){totalCount nodes{number title url isDraft headRefName labels(first:30){nodes{name}}}}
-  gates: issues(states:OPEN,labels:["awaiting-ux-gate","awaiting-decision"],first:50){nodes{number title url labels(first:20){nodes{name}}}}
+  gates: issues(states:OPEN,labels:["awaiting-ux-gate","awaiting-decision"],first:50){nodes{number title url labels(first:20){nodes{name}}}}}}"""
+CLAIMS_Q = """query fleetclaims($o:String!,$r:String!){repository(owner:$o,name:$r){
   claims: labels(first:50,query:"managed-by:"){nodes{name issues(states:OPEN,first:100){totalCount nodes{number title url}}}}}}"""
 # native dependencies: every open issue's open blockers, 100 issues a page (~1 point a page)
 DEPS_Q = """query fleetdeps($o:String!,$r:String!,$c:String){repository(owner:$o,name:$r){
@@ -279,7 +279,56 @@ def native_edges(org, repo, env):
     return out
 
 
-def repo_facts(org, repo, env):
+SLOW_SEC = int(os.environ.get("FLEET_SLOW_SEC") or 300)
+
+
+def slow_path():
+    return os.path.join(pdo_config.fleet_dir(), "slow-facts.json")
+
+
+def slow_facts(org, repo, env, cache):
+    """The claims and native dependencies, which change slowly and cost more than half of a run's GraphQL points: read
+    at most every SLOW_SEC (a dashboard runs this every minute or so). A failed read isn't kept."""
+    key, now = f"{org}/{repo}".lower(), time.time()
+    old = cache.get(key) or {}
+    if 0 <= now - old.get("at", 0) < SLOW_SEC:
+        return old
+    raw = run(["gh", "api", "graphql", "-f", f"query={CLAIMS_Q}", "-F", f"o={org}", "-F", f"r={repo}"],
+              timeout=30, env=env) if env is not None else None
+    try:
+        claims = [{"label": l["name"], "slug": l["name"].split(":", 1)[1], "total": l["issues"]["totalCount"],
+                   "issues": [{"number": i["number"], "title": i["title"], "url": i["url"]} for i in l["issues"]["nodes"]]}
+                  for l in ((json.loads(raw)["data"]["repository"].get("claims") or {}).get("nodes") or [])
+                  if l["name"].lower().startswith("managed-by:")]
+    except Exception:
+        claims = None
+        warn(f"gh: claims read failed for {org}/{repo}")
+    native = native_edges(org, repo, env)
+    if native is None:
+        warn(f"gh: native dependency read failed for {org}/{repo}")
+    if claims is not None and native is not None:
+        cache[key] = {"at": now, "claims": claims, "native_deps": native}
+    return {"claims": claims or [], "native_deps": native or []}
+
+
+def slow_load():
+    try:
+        with open(slow_path(), encoding="utf-8") as fh:
+            d = json.load(fh)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def slow_forget():
+    """A dependency was just added or removed here: the next run reads them again."""
+    try:
+        os.remove(slow_path())
+    except OSError:
+        pass
+
+
+def repo_facts(org, repo, env, cache):
     raw = run(["gh", "api", "graphql", "-f", f"query={FLEET_Q}", "-F", f"o={org}", "-F", f"r={repo}"],
               timeout=30, env=env) if env is not None else None
     try:
@@ -290,14 +339,9 @@ def repo_facts(org, repo, env):
         gates = [{"number": n["number"], "title": n["title"], "url": n["url"],
                   "kind": "ux" if "awaiting-ux-gate" in {l["name"] for l in ((n.get("labels") or {}).get("nodes") or [])}
                   or not n.get("labels") else "decision"} for n in d["gates"]["nodes"]]
-        claims = [{"label": l["name"], "slug": l["name"].split(":", 1)[1], "total": l["issues"]["totalCount"],
-                   "issues": [{"number": i["number"], "title": i["title"], "url": i["url"]} for i in l["issues"]["nodes"]]}
-                  for l in ((d.get("claims") or {}).get("nodes") or []) if l["name"].lower().startswith("managed-by:")]
-        native = native_edges(org, repo, env)
-        if native is None:
-            warn(f"gh: native dependency read failed for {org}/{repo}")
-        return {"prs": prs, "open_total": d["pullRequests"]["totalCount"], "gates": gates, "claims": claims,
-                "native_deps": native or []}
+        slow = slow_facts(org, repo, env, cache)
+        return {"prs": prs, "open_total": d["pullRequests"]["totalCount"], "gates": gates, "claims": slow["claims"],
+                "native_deps": slow["native_deps"]}
     except Exception:
         warn(f"gh: PR/gate fetch failed for {org}/{repo}")
         return None
@@ -856,6 +900,7 @@ def native_add(blocker, blocked, envs):
                              f"repos/{md.group(1)}/{md.group(2)}/issues/{md.group(3)}/dependencies/blocked_by",
                              "-F", f"issue_id={bid}"], env=env_for(blocked, envs))
     if rc == 0 or "already been taken" in err:
+        slow_forget()
         return True, int(bid)
     return False, (err.strip().splitlines() or [f"exit {rc}"])[-1][:200]
 
@@ -866,6 +911,7 @@ def native_remove(d, envs):
     rc, _, err = run_full(["gh", "api", "-X", "DELETE",
                            f"repos/{md.group(1)}/{md.group(2)}/issues/{md.group(3)}/dependencies/blocked_by/{d['blocker_id']}"],
                           env=env_for(d["blocked"], envs))
+    slow_forget()
     return (True, None) if rc == 0 or "404" in err else (False, (err.strip().splitlines() or [f"exit {rc}"])[-1][:200])
 
 
@@ -1279,7 +1325,12 @@ def main():
         for repo in sorted(c["repo_root"]):
             todo.setdefault((c["org"], repo), envs.get(c.get("gh_user") or ""))
     with concurrent.futures.ThreadPoolExecutor(4) as pool:  # one read after another took over half a minute
-        facts = dict(zip(todo, pool.map(lambda k: repo_facts(k[0], k[1], todo[k]), todo)))
+        cache = slow_load()
+        facts = dict(zip(todo, pool.map(lambda k: repo_facts(k[0], k[1], todo[k], cache), todo)))
+    try:
+        pdo_config.write_atomic(slow_path(), cache)
+    except OSError:
+        pass
 
     special = {c["project"]: special_facts(c, envs.get(c.get("gh_user") or "")) for c in cfgs
                if c.get("team_kind") in ("special", "epic")}

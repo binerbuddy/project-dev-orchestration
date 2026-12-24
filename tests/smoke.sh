@@ -22,6 +22,7 @@ export HOME="$T/home" XDG_CONFIG_HOME="$T/home/.config" XDG_STATE_HOME="$T/home/
 mkdir -p "$HOME"
 export PDO_CONFIG_DIRS="$T/cfg-a:$T/cfg-b" PDO_STATE_DIR="$T/state" PYTHONDONTWRITEBYTECODE=1
 export PDO_GATE_DIR="$T/gate"   # never the machine's shared gate (/var/lib/pdo-gate)
+export FLEET_SLOW_SEC=0  # fleet reads claims and dependencies on every run
 export PDO_BROWSER_SWEEP=0  # the watcher's browser-sweep: never the real machine's browsers
 export TMP_SWEEP_ROOT="$T/tmproot"  # the watcher and hibernate run tmp-sweep: never the real /tmp
 export PDO_GATE_DIR="$T/gate" PDO_MEM_AVAIL_MB=64000  # the memory gate: never the machine's real lock or RAM
@@ -112,9 +113,11 @@ case "$*" in
   "api repos/alpha/tool/issues/5") echo '{"state":"closed"}' ;;
   "api repos/alpha/tool/issues/8") echo '{"state":"closed","pull_request":{"merged_at":"2026-01-01T00:00:00Z"}}' ;;
   "api repos/gamma/lib/issues/7") echo '{"state":"open"}' ;;
+  "api -i "*)
+    [[ -n "${SMOKE_GH_RATE_FAIL:-}" ]] && exit 1
+    printf 'HTTP/2.0 403 Forbidden\r\nX-Ratelimit-Limit: 5000\r\nX-Ratelimit-Remaining: %s\r\nX-Ratelimit-Reset: 4102444800\r\n\r\n{}' "$([[ "$*" == *graphql* ]] && echo 4000 || echo 0)"; exit 1 ;;
   "api rate_limit --jq"*) echo 4000 ;;
   "api rate_limit")
-    [[ -n "${SMOKE_GH_RATE_FAIL:-}" ]] && exit 1
     echo '{"resources":{"graphql":{"limit":5000,"remaining":4000,"reset":4102444800},"core":{"limit":5000,"remaining":4900,"reset":4102444800}}}' ;;
   "api graphql"*"query fleet"*)
     if [[ "$*" == *"r=tool"* ]]; then cat "$SMOKE_DIR/fleet-tool.json"
@@ -1053,6 +1056,10 @@ out="$("${F[@]}" PDO_FLEET_MEM_AVAIL_MB=20000 SMOKE_HERDR_FAIL=1 SMOKE_GH_RATE_F
 eq "fleet: herdr and gh failures don't crash" "$rc" 0
 has "fleet: herdr failure is a warning" "$out" "herdr: workspace/agent list failed"
 has "fleet: gh failure is a warning" "$out" "gh: rate_limit unavailable"
+eq "fleet: GitHub's limits come from the headers of a real reply, a refusal included" "$("${F[@]}" "$BIN/fleet" --json 2>/dev/null | jq -c '[.system.gh[0] | .graphql.remaining, .core.remaining, .core.limit]')" "[4000,0,5000]"
+slow() { : >"$SMOKE_LOG"; "${F[@]}" FLEET_SLOW_SEC=300 "$BIN/fleet" --json 2>/dev/null | jq -cS '[.projects[].claims, .native_deps]' | md5sum; grep -cE "query fleet(claims|deps)" "$SMOKE_LOG"; }
+rm -f "$XDG_STATE_HOME/pdo-fleet/slow-facts.json"; one="$(slow)"; two="$(slow)"
+eq "fleet: claims and dependencies are read again only after a while, with the same result" "$(head -1 <<<"$one") $([[ $(tail -1 <<<"$one") -gt 0 ]] && echo read) $(tail -1 <<<"$two")" "$(head -1 <<<"$two") read 0"
 out="$("${F[@]}" PDO_FLEET_MEM_AVAIL_MB=20000 "$BIN/fleet" --project gamma --json 2>/dev/null)"
 eq "fleet --project limits the sections" "$(jq -c '[.projects[].project, (.advice | keys)]' <<<"$out" 2>/dev/null)" '["gamma",["alpha","gamma"]]'
 "${F[@]}" "$BIN/fleet" --project nope >/dev/null 2>&1; eq "fleet --project unknown fails" "$?" 1
@@ -1066,6 +1073,7 @@ has "deps add: a PR blocker falls back with a warning" "$err" "native dependency
 check "deps add: the fallback comments on the blocked issue" grep -q "api repos/gamma/lib/issues/7/comments -f body=\*\*Coordination (CEO):\*\* Blocked by alpha/tool#8" "$SMOKE_LOG"
 eq "deps add: an existing native link counts as added" "$("${F[@]}" "$BIN/fleet" deps add gamma/lib#7 blocks alpha/tool#1 --as "Lib Lead" 2>/dev/null)" "added #3: gamma/lib#7 blocks alpha/tool#1 (native)"
 eq "deps: native flag recorded" "$("${F[@]}" "$BIN/fleet" deps list --json | jq -c 'map("\(.id):\(.native):\(.by)")')" '["1:true:CEO","2:false:CEO","3:true:Lib Lead"]'
+check "deps add: the next fleet run reads the dependencies again" test ! -e "$XDG_STATE_HOME/pdo-fleet/slow-facts.json"
 has "deps add duplicate" "$("${F[@]}" "$BIN/fleet" deps add alpha/tool#5 blocks gamma/lib#7)" "already recorded"
 "${F[@]}" "$BIN/fleet" deps add "tool#5" blocks gamma/lib#7 >/dev/null 2>&1; eq "deps add rejects a bare ref" "$?" 1
 has "deps list" "$("${F[@]}" "$BIN/fleet" deps list)" "#1 alpha/tool#5 blocks gamma/lib#7 [native]  - needs the API"
