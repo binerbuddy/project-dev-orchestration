@@ -322,6 +322,11 @@ has "project-env all keys" "$("$BIN/project-env")" "REPO_ROOT[widget]=$T/repos/w
 "$BIN/project-env" NO_SUCH_KEY >/dev/null 2>&1; eq "project-env unknown key exits 1" "$?" 1
 eq "project-env FIXTURE_EXT_BY_REPO entry" "$("$BIN/project-env" 'FIXTURE_EXT_BY_REPO[docs]')" .dump
 eq "project-env AGENT_QC_NOTES_BY_REPO entry" "$("$BIN/project-env" 'AGENT_QC_NOTES_BY_REPO[docs]')" "$T/cfg-a/notes/agent-qc-docs.md"
+mkdir -p "$T/unregistered"
+eq "project-env: the inbox and state dir resolve in a repo no project holds" "$(cd "$T/unregistered" && "$BIN/project-env" PDO_INBOX && "$BIN/project-env" PDO_STATE_DIR)" "$T/state/intake-inbox
+$T/state"
+has "project-env: ... any other key still fails there" "$(cd "$T/unregistered" && "$BIN/project-env" ORG 2>&1)" "no project matches"
+has "project-env: ... and an unknown --project still fails for them" "$(cd "$T/unregistered" && "$BIN/project-env" --project nope PDO_INBOX 2>&1)" "unknown project 'nope'"
 out="$("$BIN/project-env" --board 2>&1)"
 has "project-env --board prints the board node id" "$out" "BOARD_ID=PVT_b7"
 has "project-env --board prints Status option ids" "$out" "STATUS_OPTION[Claude Work This]=o2"

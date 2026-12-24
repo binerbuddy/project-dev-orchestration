@@ -18,6 +18,10 @@ board), `REPO_ROOT` (the repos), `GH_USER`, and `SPEC_REPO` / `SPEC_SCOPE` (spec
 (what each related repo holds, so you can route an item to the right repo), `## Docs` (design-doc
 locations) and `## Conventions` (its list of business-critical areas, if any).
 
+**A repo no project holds** (`pdo project-env ORG` says "no project matches"): intake still works. The inbox is
+`pdo project-env PDO_INBOX`, the repo is `gh repo view --json nameWithOwner`, there is no board, and filing uses
+plain `gh` (section 5).
+
 **gh identity.** If `GH_USER` is set, run gh through `pdo with-gh-user gh …`. Never `gh auth switch`.
 
 ## Arguments
@@ -179,6 +183,10 @@ It validates labels (unknown ones fail loudly), attaches the parent, and adds th
 For an **Epic with obvious parts**, file the Epic first, then each part with `--parent <epic#>`;
 otherwise one Epic with `needs-design` and `route:design`. For a **duplicate**, post the approved
 comment with `gh issue comment` instead.
+
+In a **repo no project holds**, `pdo file-issue` can't run. File with
+`gh issue create -R <org>/<repo> --title "<title>" --body-file <file> --label needs-triage` (leave the label out when
+the repo doesn't have it, and say so), adding only labels that exist there.
 
 For a **spec-first pair**, file the spec issue first, then the code issue (its body links the spec
 issue: "Blocked by <org>/<spec repo>#<n>: the spec changes first"), then link them:

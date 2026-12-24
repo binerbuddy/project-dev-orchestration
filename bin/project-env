@@ -14,6 +14,7 @@
 # AGENT_QC_NOTES_BY_REPO[<repo>]=<file>, SPEC_REPO[<repo>]=<spec repo>, SPEC_SCOPE[<repo>]=<text>.
 # GH_REVIEW_GUARD prints its entries space-separated.
 # `project-env REPO_ROOT` prints "<repo>=<path>" lines; `project-env 'REPO_ROOT[x]'` one value.
+# In a repo no project holds, PDO_INBOX, PDO_STATE_DIR and PDO_HOME still print the engine's defaults.
 # Project: --project, else $PDO_PROJECT, else the project whose REPO_ROOT holds the cwd's repo.
 set -euo pipefail
 HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
@@ -25,11 +26,20 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --project) PROJECT="$2"; shift 2 ;;
     --board) KEY="--board"; shift ;;
-    -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
     -*) pdo_die "unknown option: $1" ;;
     *) KEY="$1"; shift ;;
   esac
 done
+if [[ -z "$PROJECT${PDO_PROJECT:-}" ]]; then
+  case "$KEY" in  # a repo that isn't registered yet: these three don't depend on a project
+    PDO_INBOX|PDO_STATE_DIR|PDO_HOME)
+      if ! pdo_detect_project "$PWD" >/dev/null; then
+        case "$KEY" in PDO_INBOX) pdo_inbox ;; PDO_STATE_DIR) pdo_state_dir ;; *) printf '%s' "$HERE" ;; esac
+        echo; exit 0
+      fi ;;
+  esac
+fi
 pdo_resolve_project "$PROJECT"
 # shellcheck source=/dev/null
 HERE="$PDO_ENV_DIR" source "$PDO_ENV_FILE"; pdo_finalize
