@@ -1253,7 +1253,15 @@ eq "tmp-sweep --dry-run: only finished agents and old unmatched folders, with th
 check "tmp-sweep --dry-run: deletes nothing" test -e "$C/s/$(num n-done)/scratchpad/f"
 echo '{' >"$NW/agents/widget-10.json"
 eq "tmp-sweep: an unreadable record stops the 7-day rule, which can't tell whose a folder is" "$(ns --dry-run)" '["widget#1","widget#2"]'
-rm "$NW/agents/widget-10.json"; eq "tmp-sweep: the real run removes the same" "$(ns)" "$WANT"
+rm "$NW/agents/widget-10.json"
+mkdir -p "$NW/fl"; nk() { PDO_FLEET_DIR="$NW/fl" ns "$@"; }
+printf '# a comment\n%s\n%s\n' "$C/s/$(num n-done)/scratchpad/f" "$C/s/888888888888/" >"$NW/fl/tmp-keep.txt"
+eq "tmp-sweep: a path in tmp-keep.txt stays, with the folder that holds it; the others go" "$(nk --dry-run)" '["widget#2"]'
+eq "tmp-sweep --whole: tmp-keep.txt holds there too" "$(nk --dry-run --session 888888888888 --whole)" '[]'
+rm "$NW/fl/tmp-keep.txt"; mkdir "$NW/fl/tmp-keep.txt"
+out="$(PDO_FLEET_DIR="$NW/fl" PDO_STATE_DIR="$NW" CLAUDE_CONFIG_DIR="$NW/cc" "$BIN/tmp-sweep" --project acme 2>&1)"; rc=$?
+has "tmp-sweep: a keep list that can't be read stops the sweep" "$rc $out" "1 tmp-sweep: can't read tmp-keep.txt, so nothing is removed"
+eq "tmp-sweep: the real run removes the same" "$(ns)" "$WANT"
 left=""; for x in n-merged n-tab n-qcdone n-hib n-paused n-run n-kept n-open n-back; do [[ -e "$C/s/$(num $x)/scratchpad/f" ]] || left+="$x "; done
 eq "tmp-sweep: merged but only hibernated or still open, passed but unmerged, hibernated, paused, running, kept open, open file, and resumed agents keep theirs" "$left" ""
 check "tmp-sweep: a link is never followed" test -e "$OUT/file" -a -L "$C/s/777777777777" -a -e "$C/s/999999999999"

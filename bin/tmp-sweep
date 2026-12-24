@@ -21,6 +21,8 @@ Default (every engine project's watcher runs it at most hourly):
   3. a session scratchpad that matches no agent and no running session, not in use and untouched for TMP_SWEEP_ORPHAN_DAYS (7) days;
   4. files older than a day in shared tool caches in /tmp (jest, node and v8 compile caches,
      tsx, playwright transforms): they rebuild on demand.
+A path listed in tmp-keep.txt in the fleet folder (~/.local/state/pdo-fleet, one absolute path per line, # for a comment)
+is never removed, nor is anything inside it or any folder that holds it, whatever the rules above say.
 --session ID   only step 1, for one session (bin/hibernate runs this after stopping its processes)
 --whole        with --session: the session's whole scratchpad, unless it is an unfinished agent's (bin/
                recycle-agent-qc runs this for the QC Agent session it just ended: nothing resumes it)
@@ -166,6 +168,18 @@ def owners():
     return {n: w for n, w in finished.items() if n not in kept}, kept, agents, complete
 
 
+def keep_list():
+    """The paths in tmp-keep.txt. No file: none. A file that can't be read stops the sweep: it may protect anything."""
+    try:
+        with open(os.path.join(pdo_config.fleet_dir(), "tmp-keep.txt"), encoding="utf-8") as fh:
+            rows = [ln.strip() for ln in fh]
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError) as e:
+        sys.exit(f"tmp-sweep: can't read tmp-keep.txt, so nothing is removed: {e}")
+    return [os.path.normpath(r) for r in rows if r.startswith("/")]
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--project")
@@ -176,7 +190,11 @@ def main():
     a = ap.parse_args()
     now, procs, plan = time.time(), live_places(), []
 
+    keep = keep_list()
+
     def add(path, why):
+        if any(path == k or path.startswith(k + "/") or k.startswith(path + "/") for k in keep):
+            return
         if any(path == p or path.startswith(p + "/") for p, _ in plan):
             return
         plan.append((path, why))
