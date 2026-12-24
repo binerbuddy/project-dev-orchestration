@@ -245,6 +245,93 @@ def pending_question(session_id, config_dir=None):
     return {"questions": qs, "asked_at": asked} if qs else None
 
 
+def last_question(session_id, config_dir=None):
+    """What the agent's transcript says about its newest AskUserQuestion: {"found": a transcript exists, "id",
+    "state": "pending" | "answered" (a person chose in its tab) | "dismissed" (closed without a choice) | None (never
+    asked), "at": when it was answered or dismissed, "answer": the choice as text, "typed_at": the last text typed or
+    sent into the tab}. Times are epochs, None when unknown. Copies of earlier turns (other record types) don't count."""
+    import calendar
+    import glob
+    out = {"found": False, "id": None, "state": None, "at": None, "answer": None, "typed_at": None}
+    root = config_dir or os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+    files = glob.glob(os.path.join(root, "projects", "*", f"{session_id}.jsonl")) if session_id else []
+    if not files:
+        return out
+    out["found"] = True
+    with open(max(files, key=os.path.getmtime), encoding="utf-8", errors="replace") as f:
+        for line in f:
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(rec, dict) or rec.get("type") not in ("user", "assistant") or rec.get("isSidechain"):
+                continue
+            try:
+                at = calendar.timegm(time.strptime((rec.get("timestamp") or "")[:19], "%Y-%m-%dT%H:%M:%S"))
+            except ValueError:
+                at = None
+            content = (rec.get("message") or {}).get("content")
+            blocks = [{"type": "text", "text": content}] if isinstance(content, str) else content if isinstance(content, list) else []
+            for c in blocks:
+                if not isinstance(c, dict):
+                    continue
+                if c.get("type") == "tool_use" and c.get("name") == "AskUserQuestion":
+                    out.update(id=c.get("id"), state="pending", at=None, answer=None)
+                elif c.get("type") == "tool_result" and out["id"] and c.get("tool_use_id") == out["id"]:
+                    said = c.get("content")
+                    said = said if isinstance(said, str) else " ".join(x.get("text", "") for x in said or [] if isinstance(x, dict))
+                    picked = (rec.get("toolUseResult") or {}).get("answers") if isinstance(rec.get("toolUseResult"), dict) else None
+                    out.update(state="dismissed" if c.get("is_error") else "answered", at=at, answer=None if c.get("is_error") else
+                               ("; ".join(map(str, picked.values())) if isinstance(picked, dict) and picked else said)[:300])
+                elif c.get("type") == "text" and rec["type"] == "user" and not rec.get("isMeta") and not rec.get("isCompactSummary") \
+                        and not (c.get("text") or "").lstrip().startswith(("<", "[Request interrupted", "Another Claude session")):
+                    out["typed_at"] = at or out["typed_at"]
+    return out
+
+
+def human_answered(meta, held_at=None):
+    """Why a lead may not answer for the human here, as {"why", "at", "answer"}, or None when it may. The human's
+    answer always stands: a lead answers only what is certainly still open. The gate record alone can't tell, since
+    the agent clears its gate some seconds after the human chose, so the agent's transcript decides; when that
+    can't tell either, the answer is no. held_at: when the agent put its question to the lead itself."""
+    def no(why, at=None, answer=None):
+        return {"why": why, "at": at, "answer": answer}
+    g, pz = meta.get("gate") or {}, meta.get("paused") or {}
+    if meta.get("hibernated_at") and (pz.get("answer") or pz.get("reply")) and not pz.get("answered_by_lead"):
+        return no("the human already replied", pz.get("answered_at") or (pz.get("reply") or {}).get("at"),
+                  pz.get("answer") or (pz.get("reply") or {}).get("detail"))
+    q = last_question(meta.get("session_id"))
+    if q["state"] == "pending":
+        return None
+    since = max(g.get("since") or 0, held_at or 0)
+    if q["state"] == "answered" and (not q["at"] or q["at"] >= since):
+        return no("the human already answered in its tab", q["at"], q["answer"])
+    if held_at and held_at >= (g.get("since") or 0):
+        return None
+    if g.get("cleared_at"):
+        return no("its gate is already closed", g["cleared_at"], (g.get("answered_by") or {}).get("answer"))
+    if not q["found"]:
+        return no("its session record is gone, so nothing shows whether the human answered")
+    if q["state"] == "dismissed" and (not q["at"] or q["at"] >= since):
+        return no("its question menu was closed without a choice, and the human may have answered in words", q["at"])
+    if g.get("since") and (q["typed_at"] or 0) >= g["since"]:
+        return no("something was typed in its tab after the gate opened, which may be the human's answer", q["typed_at"])
+    return None
+
+
+def add_conflict(meta, lead, text, no):
+    """Keep a lead's refused answer next to what the human answered (metadata answer_conflicts, the last 5)."""
+    meta["answer_conflicts"] = ((meta.get("answer_conflicts") or []) + [
+        {"at": int(time.time()), "lead": lead, "lead_answer": text[:500], "why": no["why"], "human_at": no["at"],
+         "human_answer": no["answer"]}])[-5:]
+
+
+def conflict_text(key, no):
+    when = time.strftime(" at %H:%M on %B %-d", time.localtime(no["at"])) if no["at"] else ""
+    return (f"{key}: {no['why']}{when}" + (f" (\"{no['answer']}\")" if no["answer"] else "") + ". The human's answer stands and "
+            "nothing was sent. If yours differs, send both to the Repo Manager; a new question comes back to you by itself")
+
+
 # RESOURCE_PROFILE defaults: RAM one active agent holds (agent CLI, MCP servers, dev servers,
 # browser) and its relative draw on the shared usage budget. AGENT_MB / AGENT_USAGE_WEIGHT override.
 PROFILES = {"light": (400, 0.5), "medium": (900, 1.0), "heavy": (1800, 2.0)}

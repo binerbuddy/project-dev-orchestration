@@ -94,6 +94,19 @@ def ask(a, cfg, repo, num, question):
     return 3
 
 
+def conflicts(cfg, days=7):
+    """Answers a lead was refused because the human had answered, or may have (bin/answer), newest first."""
+    out, home = [], os.path.join(cfg["state_dir"], "agents")
+    for f in os.listdir(home) if os.path.isdir(home) else []:
+        try:
+            meta = json.load(open(os.path.join(home, f), encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        out += [dict(c, agent=f"{meta.get('repo')}#{meta.get('number')}") for c in (meta.get("answer_conflicts") or [])
+                if c.get("at", 0) > time.time() - days * 86400]
+    return sorted(out, key=lambda c: -c["at"])
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("action", choices=("status", "address", "ask", "reply", "escalate"))
@@ -132,6 +145,7 @@ def main():
                "branch": dl["branch"], "intent": dl["intent"], "log": dl["log"], "notes": dl.get("notes") or None,
                "live_answer": dl.get("live_answer"), "address": address(dl),
                **{k: st.get(k) or {} for k in ("held", "escalated")}}
+        out["conflicts"] = conflicts(cfg)
         if a.json:
             print(json.dumps(out))
         else:
@@ -140,6 +154,9 @@ def main():
             for k in ("held", "escalated"):
                 for q, v in out[k].items():
                     print(f"  {k} {q}: {v.get('question') or v.get('reason')}")
+            for c in out["conflicts"]:
+                print(f"  conflict {c['agent']}: {c['lead']}'s answer was refused ({c['why']}): \"{c['lead_answer'][:120]}\""
+                      + (f"; the human's: \"{c['human_answer'][:120]}\"" if c.get("human_answer") else ""))
         return 0
     if a.action == "address":
         addr = address(dl)

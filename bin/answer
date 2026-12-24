@@ -13,6 +13,9 @@ intent doc is approved: bin/design-lead), and the agent is told who answered. Wi
 DESIGN_LEAD_LIVE_ANSWER=1 it may also answer a question menu on a live agent's screen: only an
 AskUserQuestion the agent's transcript shows unanswered, never a permission or tool prompt, and never
 over a person's unsent text. It presses Esc to close the menu, then types the answer.
+The human's own answer always stands. A lead's answer is refused (exit 3) when the human already answered, in the
+agent's tab or otherwise, and also when the records can't show that they didn't. The refused answer is kept
+(metadata answer_conflicts) and listed by pdo design-lead status.
 
 --if-revision REV: answer only while the agent still asks what the row with that "revision" showed (pdo
 questions --json); if the question changed or a paused one is already answered, nothing is recorded or
@@ -36,6 +39,20 @@ REFUSED = 3
 def refuse(msg):
     print(f"answer: {msg}", file=sys.stderr)
     sys.exit(REFUSED)
+
+
+def write_meta(path, meta):
+    with open(path + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(meta, f, indent=1)
+    os.replace(path + ".tmp", path)
+
+
+def change_meta(cfg, repo, number, change):
+    path = os.path.join(cfg["state_dir"], "agents", f"{repo}-{number}.json")
+    with pdo_config.meta_lock(cfg["state_dir"], repo, number):
+        meta = json.load(open(path, encoding="utf-8"))
+        change(meta)
+        write_meta(path, meta)
 
 
 def dismiss_menu(cfg, meta, repo, number):
@@ -94,22 +111,44 @@ def main():
         if not pdo_config.design_lead_active(cfg):
             refuse(f"{dl['name']}'s intent doc isn't approved yet: the human answers")
         who = f"{dl['name']}, answering for the human,"
+        held = (pdo_config.design_lead_state(cfg).get("held") or {}).get(f"{a.repo}#{a.number}") or {}
+
+        def conflict(no):
+            lock.close()
+            change_meta(cfg, a.repo, a.number, lambda m: pdo_config.add_conflict(m, dl["name"], a.text, no))
+            refuse(pdo_config.conflict_text(f"{a.repo}#{a.number}", no))
+
+        no = pdo_config.human_answered(meta, held.get("asked_at"))
+        if no:
+            conflict(no)
     if meta.get("paused") and meta.get("hibernated_at"):
-        meta["paused"].update(answer=f"{who} answered: {a.text}" if a.design_lead else a.text, answered_at=int(time.time()))
-        with open(meta_file + ".tmp", "w", encoding="utf-8") as f:
-            json.dump(meta, f, indent=1)
-        os.replace(meta_file + ".tmp", meta_file)
+        meta["paused"].update(answer=f"{who} answered: {a.text}" if a.design_lead else a.text, answered_at=int(time.time()),
+                              answered_by_lead=dl["name"] if a.design_lead else None)
+        write_meta(meta_file, meta)
         print(json.dumps({"answer": "recorded", "next": "the orchestrator resumes it on its next tick, first in line"}))
         return
     lock.close()
     if a.design_lead:
+        before = pdo_config.last_question(meta.get("session_id"))
+        slot = pdo_herdr.find(meta.get("name") or "")
+        if before["state"] == "pending" and slot and (slot.get("agent") or {}).get("agent") == "claude" \
+                and not pdo_herdr.question_pending(slot):
+            conflict({"why": "its question menu was just closed, and its answer isn't on record yet", "at": None, "answer": None})
         dismiss_menu(cfg, meta, a.repo, a.number)
+        after = pdo_config.last_question(meta.get("session_id"))  # the human may have chosen as the menu was closing
+        if after["state"] == "answered" and before["state"] == "pending":
+            conflict({"why": "the human already answered in its tab", "at": after["at"], "answer": after["answer"]})
     r = subprocess.run([os.path.join(pdo_config.BIN, "resume-agent"), a.repo, str(a.number), "--project", cfg["project"],
                         "--prompt", f"{who} answered: {a.text}"], text=True)
     if a.design_lead and r.returncode == 0:
         st = pdo_config.design_lead_state(cfg)
         (st.get("held") or {}).pop(f"{a.repo}#{a.number}", None)  # answered
         pdo_config.design_lead_write_state(cfg, st)
+
+        def credit(m):
+            if pdo_config.gate_open(m):
+                m["gate"]["answered_by"] = {"who": dl["name"], "at": int(time.time()), "answer": a.text[:300]}
+        change_meta(cfg, a.repo, a.number, credit)
     sys.exit(r.returncode)
 
 

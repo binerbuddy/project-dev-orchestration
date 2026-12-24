@@ -119,8 +119,10 @@ Questions reach you two ways:
        `pdo design-lead reply <r> <n> answered "<answer>" --project <p>`;
      - a menu on a worker's screen (only with `live_answer` on): `pdo answer <r> <n> "<answer>" --project <p>
        --design-lead`. It closes the menu and types the answer, and it refuses permission and tool
-       prompts and a person's unsent text (exit 3). On exit 3, escalate it with your recommendation;
-     - a paused gate: `pdo gate clear <r> <n> --note "<your name>, for the human: <answer>" --project <p>`.
+       prompts and a person's unsent text (exit 3). On exit 3, escalate it with your recommendation, unless it says the
+       human answered or may have: their answer stands. Don't send yours another way; if it differs, send both to
+       the Repo Manager;
+     - a paused gate: `pdo gate clear <r> <n> --note "<your name>, for the human: <answer>" --design-lead --project <p>`.
        For a UX gate, look at the prototype (the gate's link) before you sign it off. Add `--no-resume` when the
        answer parks or drops the work, so its agent stays hibernated.
      - a gate whose question is wrong or out of date: change it with `pdo gate ask <r> <n> --replace --question

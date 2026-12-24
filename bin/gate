@@ -6,7 +6,7 @@ Usage: gate enter <repo> <issue#> --kind ux|decision --name "<what is decided>" 
        gate ask <repo> <issue#> --question "<q> | <opt> | ..."... [--replace] [BRIEF] [--project P]
        gate brief <repo> <issue#> BRIEF [--name "<what is decided>"] [--question "<q> | <opt> | ..."]... [--project P]
        gate desk <repo> <issue#> [--project P]
-       gate clear <repo> <issue#> [--note TEXT] [--no-resume] [--if-revision REV] [--force] [--project P]
+       gate clear <repo> <issue#> [--note TEXT] [--design-lead] [--no-resume] [--if-revision REV] [--force] [--project P]
   BRIEF: --context "<2-3 plain sentences>" --option "<label>::<consequence>" (2 or more)
          --recommend "<an option's label>::<why, one line>" --link <deep link>, or --brief-file F (JSON)
 
@@ -60,7 +60,9 @@ chain (bin/route), or the fallback (the CEO), which brings it to the human.
 (they say go there and approve each step). It is never paused, and pdo questions shows it as
 "answer at the desk". `gate desk` only records the mark: no label or comment changes.
 
-clear: removes the label from the issue and the PR and records cleared_at. A paused agent whose saved
+clear: removes the label from the issue and the PR and records cleared_at and answered_by {who, at, answer}: the
+human in its tab (read from the agent's session), a lead, a note, or "not recorded". --design-lead: a Design Lead
+closes it for the human; refused (exit 3) when the human already answered or nothing shows that they didn't. A paused agent whose saved
 session is gone can't be resumed, so clear refuses it (exit 3): restart the work through the project's
 Repo Manager; --force removes the label anyway. A paused agent is
 resumed by the orchestrator (the watcher sees the label go: reply_arrived); --note is passed to
@@ -203,12 +205,23 @@ def write_meta(path, meta):
     os.replace(path + ".tmp", path)
 
 
+def who_answered(meta, gate, note, lead):
+    """Who answered a gate, as far as the records show: a choice the human made in the tab goes before anything else."""
+    q = pdo_config.last_question(meta.get("session_id"))
+    if q["state"] == "answered" and (q["at"] or 0) >= gate["since"]:
+        return {"who": "the human, in its tab", "at": q["at"], "answer": q["answer"]}
+    if lead or note:
+        return {"who": lead or "a note (gate clear --note)", "at": int(time.time()), "answer": (note or "")[:300] or None}
+    return gate.get("answered_by") or {"who": "not recorded", "at": None, "answer": None}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("action", choices=("enter", "ask", "brief", "desk", "clear"))
     ap.add_argument("repo")
     ap.add_argument("number", type=lambda s: int(s.lstrip("#")))
     ap.add_argument("--kind", choices=tuple(LABELS))
+    ap.add_argument("--design-lead", action="store_true")
     ap.add_argument("--name")
     ap.add_argument("--link")
     ap.add_argument("--note")
@@ -399,12 +412,25 @@ def main():
         die(f"{a.repo}#{a.number}'s saved session is gone, so clearing can't resume it (it would only hold a memory "
             "slot): restart the work through the project's Repo Manager, or close the gate for good with --no-resume "
             "(--force clears it and leaves it listed for a restart)", 3)
+    lead = None
+    if a.design_lead:
+        if not pdo_config.design_lead_in_scope(cfg, a.repo) or not pdo_config.design_lead_active(cfg):
+            die(f"{a.repo} has no active Design Lead: the human closes its gates", 3)
+        lead = cfg["design_lead"]["name"]
+        no = pdo_config.human_answered(meta)
+        if no:
+            if os.path.exists(meta_file):
+                pdo_config.add_conflict(meta, lead, a.note or "(closed the gate)", no)
+                write_meta(meta_file, meta)
+            die(pdo_config.conflict_text(f"{a.repo}#{a.number}", no), 3)
     gate = meta.get("gate") or {}
     kinds = [gate["kind"]] if gate.get("kind") in LABELS else list(LABELS)
     for k in kinds:
         for kind, n in targets:
             gh(kind, "edit", str(n), "-R", slug, "--remove-label", LABELS[k][0])
     if gate:
+        if not gate.get("cleared_at"):
+            gate["answered_by"] = who_answered(meta, gate, a.note, lead)
         gate["cleared_at"] = int(time.time())
     if label_rec:
         write_meta(os.path.join(cfg["state_dir"], "gate-briefs", f"{a.repo}-{a.number}.json"), dict(label_rec, cleared_at=int(time.time())))
@@ -422,7 +448,7 @@ def main():
                           if meta.get("hibernated_at") else "its agent is live: tell it in its tab what was decided"}))
         return
     if a.note and meta.get("paused"):
-        meta["paused"].update(answer=a.note, answered_at=int(time.time()))
+        meta["paused"].update(answer=a.note, answered_at=int(time.time()), answered_by_lead=lead)
     if os.path.exists(meta_file):
         write_meta(meta_file, meta)
     print(json.dumps({"gate": "cleared", "paused": bool(meta.get("paused")),

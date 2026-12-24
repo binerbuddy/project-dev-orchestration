@@ -40,7 +40,16 @@ done
 
 ARGS=(-f "title=$TITLE" -F "body=@$BODY_FILE" -f "type=$TYPE")
 for l in ${LABELS[@]+"${LABELS[@]}"}; do ARGS+=(-f "labels[]=$l"); done
-NEW="$(gh api "repos/$ORG/$REPO/issues" "${ARGS[@]}" --jq '{number, id, node_id, html_url, type: .type.name}')"
+create() { gh api "repos/$ORG/$REPO/issues" "$@" --jq '{number, id, node_id, html_url, type: .type.name}'; }
+ERR="$(mktemp)"
+if ! NEW="$(create "${ARGS[@]}" 2>"$ERR")"; then
+  # GitHub refuses the type (422, nothing created) on a repo a person owns: only organizations have issue types
+  if grep -q 'HTTP 422' "$ERR" && [[ "$(gh api "repos/$ORG/$REPO" --jq .owner.type)" == User ]]; then
+    for i in "${!ARGS[@]}"; do [[ "${ARGS[i]}" != "type=$TYPE" ]] || unset "ARGS[i]" "ARGS[i-1]"; done
+    NEW="$(create "${ARGS[@]}")"
+  else cat "$ERR" >&2; rm -f "$ERR"; exit 1; fi
+fi
+rm -f "$ERR"
 URL="$(jq -r .html_url <<<"$NEW")"
 [[ "$(jq -r '.type // empty' <<<"$NEW")" == "$TYPE" ]] \
   || echo "file-issue: WARNING $URL was created without issue type '$TYPE' (issue types exist only on org repos)" >&2

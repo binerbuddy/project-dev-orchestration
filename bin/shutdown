@@ -65,7 +65,7 @@ def plan(cfg, snapshot):
     never = NEVER | {cfg.get("system_manager_workspace") or "System Manager"}
     managers = [cfg.get("manager")] + list((cfg.get("repo_manager") or {}).values())
     managers = [m for i, m in enumerate(managers) if m and m not in managers[:i] and m not in never]
-    repos = set(cfg["repo_root"])
+    repos = set(cfg["repo_root"]) - pdo_config.managed_elsewhere(cfg)  # another project's own pass stops those agents
     steps = []
 
     def add(kind, name, **extra):

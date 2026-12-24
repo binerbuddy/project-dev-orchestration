@@ -1712,6 +1712,57 @@ DESIGN_LEAD=1 "$BIN/design-lead" status --project acme --json | jq -c '[.active,
 DESIGN_LEAD=1 "$BIN/design-lead" reply widget 12 answered "B" --project acme >/dev/null
 DESIGN_LEAD=1 "$BIN/design-lead" status --project acme --json | jq -c '[.held, .escalated]')" '[false,["widget#12"],null]
 [{},{}]'
+# A lead's answer never replaces the human's (the December 3 case: the human chose in the tab, the lead's answer
+# went out 5 seconds later, and the agent cleared its gate only after that)
+LA="$T/lead-answer"; mkdir -p "$LA/cfg/projects" "$LA/claude/projects/-w" "$LA/state/agents"
+printf 'ORG="acme"\ndeclare -A REPO_ROOT=([widget]="%s")\nPRIMARY_REPO="widget"\nDESIGN_LEAD=1\nDESIGN_LEAD_LIVE_ANSWER=1\n' "$DLR" >"$LA/cfg/projects/leadco.env"
+echo '{"result":{"workspaces":[{"label":"leadco","workspace_id":"wL","agent_status":"idle"}]}}' >"$LA/ws.json"
+echo '{"result":{"tabs":[{"label":"widget-29 zero","number":1,"tab_id":"wL:t1","workspace_id":"wL","agent_status":"idle"}]}}' >"$LA/tabs.json"
+echo '{"result":{"agents":[{"agent":"claude","workspace_id":"wL","tab_id":"wL:t1","pane_id":"wL:p1","agent_status":"idle"}]}}' >"$LA/agents.json"
+LE=(env PDO_CONFIG_DIRS="$LA/cfg" PDO_STATE_DIR="$LA/state" CLAUDE_CONFIG_DIR="$LA/claude" SMOKE_HERDR_WS="$LA/ws.json" SMOKE_HERDR_TABS="$LA/tabs.json" SMOKE_HERDR_AGENTS="$LA/agents.json")
+LM="$LA/state/agents/widget-29.json" LT="$LA/claude/projects/-w/s29.jsonl"
+# lrec <seconds after 2026-12-03 01:13:00 UTC> asked|answered|dismissed|typed|copy [id]: one transcript record
+lrec() { python3 - "$@" >>"$LT" <<'PY'
+import json, sys, time
+t = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(1796260380 + int(sys.argv[1]))); i = sys.argv[3] if len(sys.argv) > 3 else "q1"
+ask = {"type": "tool_use", "id": i, "name": "AskUserQuestion", "input": {"questions": [{"question": "NEQ 0?", "options": [{"label": "0NEW first"}, {"label": "Stop"}]}]}}
+print(json.dumps({"asked": {"type": "assistant", "timestamp": t, "message": {"content": [ask]}},
+    "copy": {"type": "request-copy", "message": {"content": [ask]}},
+    "answered": {"type": "user", "timestamp": t, "toolUseResult": {"answers": {"NEQ 0?": "0NEW first"}}, "message": {"content": [{"type": "tool_result", "tool_use_id": i, "content": "Your questions have been answered"}]}},
+    "dismissed": {"type": "user", "timestamp": t, "message": {"content": [{"type": "tool_result", "tool_use_id": i, "is_error": True, "content": "The user doesn't want to proceed"}]}},
+    "typed": {"type": "user", "timestamp": t, "message": {"content": "take the first one"}}}[sys.argv[2]]))
+PY
+}
+# lmeta [more gate fields] [more fields]: a fresh agent at an open gate, an empty transcript, an empty log
+lmeta() { echo '{"repo":"widget","number":29,"name":"widget-29 zero","session_id":"s29","gate":{"kind":"decision","name":"NEQ 0","since":1796260413'"${1:-}"'}'"${2:-}"'}' >"$LM"; : >"$LT"; : >"$SMOKE_LOG"; }
+lans() { "${LE[@]}" "$BIN/answer" widget 29 "${1:-Stop, PROVISIONAL}" --project leadco --design-lead 2>&1; }
+sent() { grep -cE 'agent prompt|send-keys' "$SMOKE_LOG"; }
+lmeta; lrec 25 asked; lrec 196 answered; lrec 197 copy
+out="$(lans)"; rc=$?
+eq "lead answer, December 3 replay: refused while the gate is still open, nothing typed" "$rc $(sent)" "3 0"
+has "lead answer: the refusal says the human answered" "$out" 'the human already answered in its tab'
+eq "lead answer: both answers are kept" "$(jq -c '.answer_conflicts[0] | [.lead, .lead_answer, .human_answer, .human_at]' "$LM")" '["Design Lead (leadco)","Stop, PROVISIONAL","0NEW first",1796260576]'
+has "lead answer: the conflict shows in design-lead status" "$("${LE[@]}" "$BIN/design-lead" status --project leadco)" 'conflict widget#29: Design Lead (leadco)'
+"${LE[@]}" "$BIN/gate" clear widget 29 --design-lead --project leadco >/dev/null 2>&1; rc=$?
+eq "gate clear --design-lead: refused too, the gate stays open" "$rc $(jq -c .gate.cleared_at "$LM")" "3 null"
+"${LE[@]}" "$BIN/gate" clear widget 29 --project leadco >/dev/null 2>&1
+eq "gate clear: records that the human answered, and what" "$(jq -c '.gate.answered_by | [.who, .answer, .at]' "$LM")" '["the human, in its tab","0NEW first",1796260576]'
+lans >/dev/null; rc=$?; eq "lead answer: refused once the gate is closed" "$rc $(sent)" "3 0"
+lmeta; rm "$LT"; lans >/dev/null; rc=$?; eq "lead answer: refused when the session record is gone" "$rc $(sent)" "3 0"
+lmeta; lrec 25 asked; lrec 60 dismissed; lans >/dev/null; rc=$?; eq "lead answer: refused after a menu closed without a choice" "$rc $(sent)" "3 0"
+lmeta; lrec 60 typed; lans >/dev/null; rc=$?; eq "lead answer: refused after text typed in the tab since the gate opened" "$rc $(sent)" "3 0"
+lmeta; lrec 25 asked; lans >/dev/null; rc=$?; eq "lead answer: refused when the menu is gone but its answer isn't on record yet" "$rc $(sent)" "3 0"
+lmeta ',"cleared_at":1796260587'; lrec 25 asked; lrec 196 answered; lrec 300 asked q2
+eq "lead answer: a new question after an answered one may be answered" "$(CLAUDE_CONFIG_DIR="$LA/claude" python3 -c 'import sys, json; sys.path.insert(0, sys.argv[1]); import pdo_config as c; print(c.human_answered(json.load(open(sys.argv[2]))))' "$BIN" "$LM" 2>&1)" "None"
+lmeta; lrec 5 asked; lrec 10 answered; lans "Grid" >/dev/null; rc=$?
+eq "lead answer: an open gate nobody answered is still the lead's to answer" "$rc $(sent)" "0 1"
+eq "lead answer: ... and the gate says who answered" "$(jq -c '.gate.answered_by | [.who, .answer]' "$LM")" '["Design Lead (leadco)","Grid"]'
+lmeta "" ',"hibernated_at":1796264000,"paused":{"reason":"decision","since":1796264000,"answer":"0NEW first","answered_at":1796264100}'
+lans >/dev/null; rc=$?; eq "lead answer: a paused agent's recorded human answer is never overwritten" "$rc $(jq -r .paused.answer "$LM")" "3 0NEW first"
+lmeta "" ',"hibernated_at":1796264000,"paused":{"reason":"decision","since":1796264000}'
+lans "Grid" >/dev/null; lans "List" >/dev/null; rc=$?; eq "lead answer: a lead may correct its own recorded answer" "$rc $(jq -r .paused.answer "$LM" | tail -c 5)" "0 List"
+"${LE[@]}" "$BIN/answer" widget 29 "0NEW first" --project leadco >/dev/null 2>&1; lans "List" >/dev/null; rc=$?
+eq "lead answer: ... until the human answers" "$rc $(jq -r .paused.answer "$LM")" "3 0NEW first"
 echo '{"repo":"widget","number":4,"name":"widget-4 at a gate","hibernated_at":1794139200,"gate":{"kind":"decision","name":"layout","since":1794139200}}' >"$QS/agents/widget-4.json"
 echo '{"repo":"widget","number":3,"name":"widget-3 asked it","session_id":"s-done"}' >"$QS/agents/widget-3.json"
 mkdir -p "$QS/design-lead"; echo '{"held": {"widget#3": {"question": "Grid or list?", "asked_at": 1794139200}}}' >"$QS/design-lead/acme.json"
@@ -2046,6 +2097,40 @@ eq "shutdown --apply: never the CEO, the System Manager or the human's own" "$(g
 eq "shutdown --apply: never closes a workspace" "$(grep -c 'workspace close' "$SMOKE_LOG")" 0
 eq "shutdown --apply: the agent is hibernated (reason shutdown), session and resumability kept" "$(jq -c '[(.hibernated_at > 0), .hibernate_reason, .session_id, .tab_id]' "$T/state/agents/widget-78.json")" '[true,"shutdown","sess78",null]'
 eq "shutdown: the Repo Manager exits after everything else" "$(grep -E '/exit$' "$SMOKE_LOG" | tail -1)" "herdr agent prompt wH:p1 /exit"
+
+eq "shutdown: a repo another project runs is left to that project's own pass" "$(python3 - "$BIN" <<'PY'
+import importlib.machinery, importlib.util, sys
+spec = importlib.util.spec_from_loader("shutdown", importlib.machinery.SourceFileLoader("shutdown", sys.argv[1] + "/shutdown"))
+s = importlib.util.module_from_spec(spec); spec.loader.exec_module(s)
+snap = [{"name": n, "status": "idle", "pane_id": None, "agent": {}} for n in ("widget-5 a", "rules-377 b")]
+s.watcher_pids = lambda p: []; s.qc_served = lambda c, a: None
+s.pdo_herdr.find = lambda n, snap=snap: next((x for x in snap if x["name"] == n), None)
+cfg = {"project": "acme", "repo_root": {"widget": "/x", "rules": "/y"}, "self_managed_repos": ["rules"]}
+for other in (set(), {"rules"}):
+    s.pdo_config.managed_elsewhere = lambda c: other
+    print([x["name"] for x in s.plan(cfg, snap) if x["kind"] == "agent"])
+PY
+)" "['widget-5 a', 'rules-377 b']
+['widget-5 a']"
+# file-issue in a repo a person owns: GitHub refuses the type, so the issue is made without it
+mkdir -p "$T/fi"; cat >"$T/fi/gh" <<'EOF'
+#!/usr/bin/env bash
+echo "gh $*" >>"$SMOKE_LOG"
+case "$*" in
+  "label list"*) echo bug ;;
+  "api repos/acme/widget --jq .owner.type") echo "${OWNER:-User}" ;;
+  *"type=Epic"*) echo 'gh: Validation Failed (HTTP 422)' >&2; exit 1 ;;
+  "api repos/acme/widget/issues "*) echo '{"number":5,"id":5,"node_id":"n","html_url":"https://github.com/acme/widget/issues/5","type":null}' ;;
+  *) exit 1 ;;
+esac
+EOF
+chmod +x "$T/fi/gh"; echo body >"$T/fi/body"
+FI=("$BIN/file-issue" widget --title "T x" --body-file "$T/fi/body" --type Epic --label bug --project leadco)
+: >"$SMOKE_LOG"; out="$("${LE[@]}" PATH="$T/fi:$PATH" "${FI[@]}" 2>"$T/fi/err")"; rc=$?
+eq "file-issue: a user-owned repo gets the issue without a type, title and label kept" "$rc $out $(grep -c 'title=T x.*labels\[\]=bug' "$SMOKE_LOG")" "0 https://github.com/acme/widget/issues/5 2"
+has "file-issue: ... and says so" "$(cat "$T/fi/err")" "was created without issue type 'Epic'"
+out="$("${LE[@]}" OWNER=Organization PATH="$T/fi:$PATH" "${FI[@]}" 2>&1)"; rc=$?
+eq "file-issue: any other 422 still fails with GitHub's message" "$rc $(grep -c 'Validation Failed' <<<"$out")" "1 1"
 
 # relayout: rename an idle old-layout manager workspace into its home; a busy one waits; dry run first
 echo '{"result":{"workspaces":[{"label":"Orchestrator (acme)","workspace_id":"wM","agent_status":"idle"},{"label":"widget-5 old fix","workspace_id":"wO","agent_status":"working"},{"label":"CEO","workspace_id":"wC","agent_status":"idle"}]}}' >"$HL/rl-ws.json"
