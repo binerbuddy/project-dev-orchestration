@@ -843,6 +843,19 @@ def native_remove(d, envs):
     return (True, None) if rc == 0 or "404" in err else (False, (err.strip().splitlines() or [f"exit {rc}"])[-1][:200])
 
 
+def native_blocker_id(blocker, blocked, envs):
+    """The issue id of <blocker> when GitHub itself lists it as blocking <blocked>, else None."""
+    md = REF_RE.match(blocked)
+    rc, out, _ = run_full(["gh", "api", "--paginate", f"repos/{md.group(1)}/{md.group(2)}/issues/{md.group(3)}/dependencies/blocked_by",
+                           "--jq", '.[] | [.id, (.repository_url | split("/") | .[-2:] | join("/")) + "#" + (.number | tostring)] | @tsv'],
+                          env=env_for(blocked, envs))
+    for ln in out.splitlines() if rc == 0 else []:
+        i, _, ref = ln.partition("\t")
+        if ref.lower() == blocker.lower():
+            return int(i)
+    return None
+
+
 def note_cmd(argv):
     ap = argparse.ArgumentParser(prog="fleet note")
     ap.add_argument("ref")
@@ -911,7 +924,17 @@ def deps_cmd(argv):
             blocker, blocked = pair()
             hits = [d for d in deps if d["blocker"] == blocker and d["blocked"] == blocked and not d.get("done_at")]
         if not hits:
-            sys.exit("fleet deps: no open dependency matches")
+            envs = org_envs()
+            by_ref = not (len(a.refs) == 1 and a.refs[0].lstrip("#").isdigit())
+            bid = native_blocker_id(blocker, blocked, envs) if by_ref else None  # added on GitHub, so not in our list
+            if not bid:
+                sys.exit("fleet deps: no open dependency matches")
+            ok, why = native_remove({"blocked": blocked, "blocker_id": bid}, envs)
+            if not ok:
+                sys.exit(f"fleet deps: GitHub's dependency on {blocked} not removed ({why})")
+            coord_log({"kind": "dep_done", "blocker": blocker, "blocked": blocked, "by": who})
+            print(f"done: {blocker} blocks {blocked} (GitHub only)")
+            return
         envs = org_envs()
         for d in hits:
             d["done_at"] = int(time.time())

@@ -302,6 +302,25 @@ def gate_note(org, repo, num, meta, issue, pr, old):
     return ({"url": last["url"], "at": epoch(last["at"])} if last else None), key
 
 
+RULE = re.compile(r"^\s*\u2500{20,}\s*$")
+
+
+def screen_digest(tail):
+    """A hash of what the agent and a person wrote on its screen, which times how long it has been idle. Claude Code
+    redraws the rest by itself while nothing happens (the status lines and banners under the input box, the recap
+    it adds later), and each redraw used to restart the idle time and raise `stalled` again."""
+    lines = tail.splitlines()
+    rules = [i for i, ln in enumerate(lines) if RULE.match(ln)]
+    if len(rules) >= 2 and lines[rules[-2] + 1].lstrip().startswith("\u276f") and not any(q in tail for q in QUESTION_MARKERS):
+        lines = lines[:rules[-1]]  # the input box stays: an unsent draft is a person at work
+    kept, recap = [], False
+    for ln in lines:
+        recap = ln.lstrip().startswith("\u203b recap") or (recap and bool(ln.strip()) and not RULE.match(ln))
+        if not recap and ln.strip():
+            kept.append(ln.rstrip())
+    return hashlib.sha1(re.sub(r"\d+[hms]\b|\d+%|\(\d[^)]*\)", "", "\n".join(kept)).encode()).hexdigest()
+
+
 def agents(org, repos, prev):
     out = {}
     held = set((pdo_config.design_lead_state(CFG).get("held") or {}) if CFG.get("design_lead") else ())
@@ -319,7 +338,7 @@ def agents(org, repos, prev):
         pane = a.get("pane_id")
         screen = run(["herdr", "pane", "read", pane], timeout=15) if pane else ""
         tail = "\n".join(screen.splitlines()[-60:])
-        digest = hashlib.sha1(re.sub(r"\d+[hms]\b|\d+%|\(\d[^)]*\)", "", tail).encode()).hexdigest()
+        digest = screen_digest(tail)
         cwd = a.get("foreground_cwd") or a.get("cwd") or ""
         branch = run(["git", "-C", cwd, "branch", "--show-current"]).strip() if cwd else ""
         pr = None

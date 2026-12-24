@@ -683,6 +683,16 @@ agent_command() {
   printf '%s' "$cmd"
 }
 
+# pdo_default_branch <repo root>: the branch origin's HEAD names (main, master, ...). Asks origin when the clone
+# doesn't record it (bare clones often don't); "main" when origin can't say.
+pdo_default_branch() {
+  local b
+  b="$(git -C "$1" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null)" || b=""
+  b="${b#origin/}"
+  [[ -n "$b" ]] || b="$(git -C "$1" ls-remote --symref origin HEAD 2>/dev/null | sed -n 's#^ref: refs/heads/\(.*\)\tHEAD$#\1#p' | head -1)" || b=""
+  printf '%s' "${b:-main}"
+}
+
 # pdo_deps_link_bg <repo> <worktree> <log tag>: link the worktree's node_modules from the shared
 # cache (bin/deps-link) in the background, so a cache-miss `npm ci` never holds up a launch. The
 # agent's own `pdo deps-link` waits on the same per-lockfile lock, so it never races the build.

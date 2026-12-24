@@ -228,6 +228,12 @@ def main():
     if (a.no_resume or a.if_revision) and a.action != "clear":
         die("--no-resume and --if-revision go with clear")
     cfg = pdo_config.load(a.project, "gate")
+    if "/" in a.repo:  # <org>/<repo>, as gh takes it
+        org, a.repo = a.repo.split("/", 1)
+        if org.lower() != cfg["org"].lower():
+            die(f"{org}/{a.repo} isn't in {cfg['org']}, this project's org")
+    if a.repo not in cfg["repo_root"]:
+        die(f"{a.repo} isn't one of project {cfg['project']}'s repos ({', '.join(sorted(cfg['repo_root']))})")
     slug = f"{cfg['org']}/{a.repo}"
     meta_file = os.path.join(cfg["state_dir"], "agents", f"{a.repo}-{a.number}.json")
     lock = pdo_config.meta_lock(cfg["state_dir"], a.repo, a.number)  # noqa: F841 - held until exit

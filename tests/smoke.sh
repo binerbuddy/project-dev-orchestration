@@ -507,6 +507,12 @@ GH_USER=octo SMOKE_TOKEN_LOG="$T/tokens.log" "$BIN/spawn" widget 12 --dry-run >/
 eq "spawn reads the issue as GH_USER (no with-gh-user wrapping)" "$(grep -c '^token-for-octo api repos/acme/widget/issues/12$' "$T/tokens.log")" 1
 SMOKE_TOKEN_LOG="$T/tokens-q.log" GH_USER=octo "$BIN/queue" --json >/dev/null 2>&1
 eq "queue (python) reads the board as GH_USER" "$(grep -c '^token-for-octo api graphql --paginate -f query=query queueBoard' "$T/tokens-q.log")" 1
+# the base is origin's default branch, whatever it is called
+git clone -q --bare "$T/repos/widget.git" "$T/trunk-origin.git"; git -C "$T/trunk-origin.git" branch -m main trunk; git -C "$T/trunk-origin.git" symbolic-ref HEAD refs/heads/trunk
+git clone -q --bare "$T/trunk-origin.git" "$T/trunk-bare.git"; git clone -q "$T/trunk-origin.git" "$T/trunk-clone"
+db() { bash -c 'source "$1/lib.sh"; pdo_default_branch "$2"' _ "$BIN" "$1"; }
+eq "default branch: from a clone, a bare clone that must ask origin, and main when unknown" "$(db "$T/trunk-clone") $(db "$T/trunk-bare.git") $(db "$T")" "trunk trunk main"
+eq "spawn: neither route assumes main" "$(grep -c 'origin/main' "$BIN/spawn")" 0
 "$BIN/spawn" nosuchrepo 12 >/dev/null 2>&1
 check "spawn failure is logged" grep -q '"repo":"nosuchrepo"' "$T/state/spawn-failures.jsonl"
 
@@ -1022,6 +1028,14 @@ check "deps done on a fallback dependency posts the matching comment" grep -q "N
 eq "deps list shows open only" "$("${F[@]}" "$BIN/fleet" deps list --json | jq -c 'map(.id)')" "[3]"
 eq "deps list --all" "$("${F[@]}" "$BIN/fleet" deps list --all --json | jq -c 'map(.id)')" "[1,2,3]"
 "${F[@]}" "$BIN/fleet" deps done 2 >/dev/null 2>&1; eq "deps done twice fails" "$?" 1
+cat >"$T/fakebin/gh-native" <<'EOF'
+#!/usr/bin/env bash
+if [[ "$*" == *"issues/9/dependencies/blocked_by --jq"* ]]; then echo "gh $*" >>"$SMOKE_LOG"; printf '777\talpha/tool#6\n'; else exec "$(dirname "$0")/../fakebin/gh" "$@"; fi
+EOF
+mkdir -p "$T/ghn"; mv "$T/fakebin/gh-native" "$T/ghn/gh"; chmod +x "$T/ghn/gh"
+eq "deps done: a link that exists only on GitHub is removed there" "$("${F[@]}" PATH="$T/ghn:$PATH" "$BIN/fleet" deps done alpha/tool#6 blocks gamma/lib#9 2>&1)" "done: alpha/tool#6 blocks gamma/lib#9 (GitHub only)"
+check "deps done: ... by its issue id" grep -q "api -X DELETE repos/gamma/lib/issues/9/dependencies/blocked_by/777" "$SMOKE_LOG"
+has "deps done: a pair neither list has still fails" "$("${F[@]}" PATH="$T/ghn:$PATH" "$BIN/fleet" deps done alpha/tool#4 blocks gamma/lib#9 2>&1)" "no open dependency matches"
 out="$("${F[@]}" "$BIN/fleet" note alpha/tool#1 "alpha ships the API first; gamma starts after" 2>&1)"
 has "fleet note posts and prints the link" "$out" "noted on alpha/tool#1 (CEO): https://"
 check "fleet note heads the comment" grep -q "api repos/alpha/tool/issues/1/comments -f body=\*\*Coordination (CEO):\*\* alpha ships the API first" "$SMOKE_LOG"
@@ -1235,6 +1249,20 @@ a = fleet(True)["merged"]; w.classify(a); print(a["idle_reason"])
 PY
 )" "0 0 6 5 idle"
 ko 7 --off >/dev/null; eq "keep-open --off: the record is as before" "$(jq -c 'has("keep_open")' "$KO/agents/widget-7.json")" false
+eq "watch: Claude Code's own redraws don't restart the idle time; new text, a draft, and a changed menu do" "$(python3 - "$BIN/watch" <<'PY'
+import importlib.machinery, importlib.util, sys
+spec = importlib.util.spec_from_loader("watch", importlib.machinery.SourceFileLoader("watch", sys.argv[1]))
+w = importlib.util.module_from_spec(spec); spec.loader.exec_module(w)
+R = "\u2500" * 60
+def scr(body="Which do you want? 1/2/3", recap="", draft="", foot="  ctx 20% | wk 59%\n  auto mode on"):
+    return f"\u25cf {body}\n\n\u273b Cooked for 8s\n\n{recap}{R}\n\u276f {draft}\n{R}\n{foot}"
+a = w.screen_digest(scr())
+print([w.screen_digest(x) == a for x in (scr(foot="  Update available! Run x\n  ctx 31% | Model: y"), scr(recap="\u203b recap: the agent asked\n  and waits\n\n"),
+       scr(body="Done."), scr(draft="take 2"))], end=" ")
+menu = lambda o: f"text\n{R}\n\u276f 1. A\n{R}\n  2. {o}\nEnter to select"
+print(w.screen_digest(menu("B")) == w.screen_digest(menu("C")), w.screen_digest("") == w.screen_digest(""))
+PY
+)" "[True, True, False, False] False True"
 eq "watch: idle reasons and long stalls" "$(python3 - "$BIN/watch" <<'PY'
 import importlib.machinery, importlib.util, sys
 spec = importlib.util.spec_from_loader("watch", importlib.machinery.SourceFileLoader("watch", sys.argv[1]))
@@ -1713,6 +1741,9 @@ eq "answer: ... in its metadata" "$(jq -r .paused.answer "$T/state/agents/widget
 check "gate enter: a generic name is refused" bash -c '! "$0" enter widget 81 --kind decision --name "design decisions" --question "a? | x | y" --project acme 2>/dev/null' "$BIN/gate"
 check "gate enter: refused without a question" bash -c '! "$0" enter widget 81 --kind decision --name "storage layout" --project acme 2>/dev/null' "$BIN/gate"
 BR=(--context "Rows need a home before the import lands." --option "One table::simple joins" --option "A table per tenant::harder migrations" --recommend "one table::fewer moving parts")
+has "gate: another org's repo is refused" "$("$BIN/gate" enter other/widget 81 --kind ux --name "storage layout" --project acme 2>&1)" "isn't in acme"
+has "gate: a repo the project doesn't have is refused" "$("$BIN/gate" enter nope 81 --kind ux --name "storage layout" --project acme 2>&1)" "isn't one of project acme's repos"
+has "gate: <org>/<repo> works like <repo>" "$("$BIN/gate" enter acme/widget 81 --kind decision --name "decision" --project acme 2>&1)" "doesn't say what is being decided"
 out="$("$BIN/gate" enter widget 81 --kind decision --name "storage layout" --link https://example.com/doc --question "a? | x | y" --project acme 2>&1)"
 eq "gate enter: refused without a brief (exit 2), naming what is missing" "$? $(grep -c 'add-label' "$SMOKE_LOG")" "2 0"
 has "gate enter: ... with the flag to add" "$out" "missing: context, options, recommendation"

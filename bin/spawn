@@ -152,9 +152,9 @@ PREFIX="${PREFIX:-${PREFIX_OF[default]:-feat}}"
 case "$ROUTE" in
   small)
     BRANCH="$PREFIX/$SLUG"
-    BASE="${BASE:-origin/main}" ;;
+    BASE="${BASE:-origin/$(pdo_default_branch "$ROOT")}" ;;
   design)
-    BRANCH="docs/$SLUG-design"; BASE="${BASE:-origin/main}" ;;
+    BRANCH="docs/$SLUG-design"; BASE="${BASE:-origin/$(pdo_default_branch "$ROOT")}" ;;
   build)
     BRANCH="feat/$SLUG"
     if [[ -z "$BASE" ]]; then
