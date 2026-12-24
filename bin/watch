@@ -371,6 +371,8 @@ def agents(org, repos, prev):
     held = set((pdo_config.design_lead_state(CFG).get("held") or {}) if CFG.get("design_lead") else ())
     # both layouts: a tab labelled "<Repo>-<n> <brief>" in its manager's home, or (old) a workspace
     slots = pdo_herdr.slots()
+    if not COMMENTS_READ:
+        load_comments_read()
     load_issues(org, repos, slots)
     for w in sorted(slots, key=lambda x: x["layout"] != "tab"):
         m = re.match(r"^(\S+)-(\d+) (.+)$", w["name"] or "")
@@ -460,6 +462,7 @@ def agents(org, repos, prev):
             a["git_hold"] = pdo_config.git_hold(a["worktree"], pr.get("head_sha") if pr and pr["state"] == "OPEN" else None)
         classify(a)
     out.update(hibernated_agents(org, repos, set(out), prev))
+    save_comments_read(repos, out)
     return out
 
 
@@ -583,7 +586,31 @@ def reply_for(org, repo, num, paused, ilabels, pr, gate=None):
     return None
 
 
-COMMENTS_READ = {}  # (repo, issue) -> (what it and its PR looked like, human_comment's result then)
+COMMENTS_READ = {}  # "repo#issue" -> [what it and its PR looked like, human_comment's result then]
+
+
+def comments_file():
+    return os.path.join(STATE_DIR, f"{CFG['project']}-comments-read.json")
+
+
+def load_comments_read():
+    """A watcher ends at every event, and the next one would read every comment again."""
+    try:
+        with open(comments_file(), encoding="utf-8") as fh:
+            COMMENTS_READ.update({k: v for k, v in json.load(fh).items() if isinstance(v, list) and len(v) == 2})
+    except (OSError, ValueError, AttributeError):
+        pass
+
+
+def save_comments_read(repos, tracked):
+    for k in [k for k in COMMENTS_READ if k.rsplit("#", 1)[0] in repos and k not in tracked]:
+        del COMMENTS_READ[k]
+    try:
+        pdo_config.write_atomic(comments_file(), COMMENTS_READ)
+    except OSError:
+        pass
+
+
 COMMENT_BY = {}  # a comment's URL -> posted_by_agent(), checked once
 
 
@@ -593,10 +620,11 @@ def human_comment(org, repo, num, pr, since):
     issue's or PR's updated_at, so nothing is read again while both stay the same."""
     at = (ISSUES.get((repo, num)) or {}).get("updated_at")
     seen = json.dumps([since, at, (pr or {}).get("number"), (pr or {}).get("updated_at")])
-    if at and COMMENTS_READ.get((repo, num), (None,))[0] == seen:
-        return COMMENTS_READ[(repo, num)][1]
+    key = f"{repo}#{num}"
+    if at and COMMENTS_READ.get(key, [None])[0] == seen:
+        return COMMENTS_READ[key][1]
     found = read_comments(org, repo, num, pr, since)
-    COMMENTS_READ[(repo, num)] = (seen, found)
+    COMMENTS_READ[key] = [seen, found]
     return found
 
 

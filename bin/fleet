@@ -747,6 +747,32 @@ def deps_save(deps):
     os.replace(p + ".tmp", p)
 
 
+STATES_Q = """query states($o:String!,$r:String!){repository(owner:$o,name:$r){%s}}"""
+
+
+def ref_states(refs, envs):
+    """{ref: ref_state} for many refs, in one query per 50 of a repo; one that can't be read that way is read alone."""
+    out, by_repo = {}, {}
+    for ref in set(refs):
+        m = REF_RE.match(ref)
+        if m:
+            by_repo.setdefault((m.group(1), m.group(2)), {})[ref] = int(m.group(3))
+    for (org, repo), mine in by_repo.items():
+        nums = sorted(set(mine.values()))
+        got = {}
+        for i in range(0, len(nums), 50):
+            part = " ".join(f"i{n}: issueOrPullRequest(number:{n}){{... on Issue{{state}} ... on PullRequest{{state}}}}" for n in nums[i:i + 50])
+            _, raw, _ = run_full(["gh", "api", "graphql", "-f", f"query={STATES_Q % part}", "-F", f"o={org}", "-F", f"r={repo}"],
+                                 env=envs.get(org.lower()))  # gh fails when one is gone, but prints the others
+            try:
+                got.update({k: v["state"].lower() for k, v in json.loads(raw)["data"]["repository"].items() if v})
+            except (ValueError, KeyError, TypeError, AttributeError):
+                pass
+        for ref, n in mine.items():
+            out[ref] = got.get(f"i{n}") or ref_state(ref, envs)
+    return out
+
+
 def ref_state(ref, envs):
     """'open' | 'closed' | 'merged' | None for an org/repo#n issue or PR."""
     m = REF_RE.match(ref)
@@ -1284,8 +1310,9 @@ def main():
         cnt, ps = inboxes.get(v["inbox"], (inbox_count(v["inbox"]), []))
         inboxes[v["inbox"]] = (cnt, ps + [v["project"]])
     deps = [d for d in deps_load() if not d.get("done_at")]
+    states = ref_states([d["blocker"] for d in deps], org_env)
     for d in deps:
-        d["blocker_state"] = ref_state(d["blocker"], org_env)
+        d["blocker_state"] = states.get(d["blocker"])
     # native dependencies across repos (within one repo they are that project's own business)
     local_pairs = {(d["blocker"].lower(), d["blocked"].lower()) for d in deps}
     native, seen_edges = [], set()

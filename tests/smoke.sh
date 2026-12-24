@@ -3255,11 +3255,33 @@ out[0] = json.dumps([{"url": "u", "body": "Use A", "created_at": "2030-01-01T00:
 print(C("t2"), C("t2"), C("t2", since=2), C("t2", {"number": 5, "updated_at": "p1"}), C("t2", {"number": 5, "updated_at": "p2"}))
 print(C(None), C(None))
 out[0] = ""; print(C("t3"), C("t3"))
+import os, tempfile
+w.STATE_DIR, w.CFG = tempfile.mkdtemp(), {"project": "p"}
+out[0] = "[]"; C("t4"); w.COMMENTS_READ["docs#9"] = ["x", None]; w.COMMENTS_READ["widget#8"] = ["x", None]
+w.save_comments_read(["widget"], {"widget#1": {}}); w.COMMENTS_READ.clear(); w.load_comments_read()
+print(sorted(w.COMMENTS_READ), C("t4"), C("t5"))
+open(w.comments_file(), "w").write("{"); w.COMMENTS_READ.clear(); w.load_comments_read(); print(C("t5"))
 PY
 )" "(None, 1) (None, 0)
 ('Use A', 1) ('Use A', 0) ('Use A', 1) ('Use A\\n\\nUse A', 2) ('Use A\\n\\nUse A', 2)
 ('Use A', 1) ('Use A', 1)
-('failed', 1) ('failed', 1)"
+('failed', 1) ('failed', 1)
+['docs#9', 'widget#1'] (None, 0) (None, 1)
+(None, 1)"
+eq "fleet: the issues that block others are read in one query per repo; one that is missing there is read alone" "$(python3 - "$BIN" <<'PY'
+import importlib.machinery, importlib.util, json, sys
+sys.dont_write_bytecode = True; sys.path.insert(0, sys.argv[1])
+spec = importlib.util.spec_from_loader("fleet", importlib.machinery.SourceFileLoader("fleet", sys.argv[1] + "/fleet"))
+f = importlib.util.module_from_spec(spec); spec.loader.exec_module(f)
+calls = []
+def full(args, **k):
+    calls.append("graphql")
+    return 1, json.dumps({"data": {"repository": {"i1": {"state": "OPEN"}, "i2": {"state": "MERGED"}, "i3": None}}} if "r=widget" in args else {"data": None}), "x"
+f.run_full = full
+f.run = lambda args, **k: calls.append(args[2]) or json.dumps({"state": "closed"})
+print(sorted(f.ref_states(["acme/widget#1", "acme/widget#2", "acme/widget#3", "acme/docs#4", "acme/widget#1", "bad"], {}).items()), calls.count("graphql"), sorted(set(calls) - {"graphql"}))
+PY
+)" "[('acme/docs#4', 'closed'), ('acme/widget#1', 'open'), ('acme/widget#2', 'merged'), ('acme/widget#3', 'closed')] 2 ['repos/acme/docs/issues/4', 'repos/acme/widget/issues/3']"
 eq "queue: one query per repo finds what the blockers hold up; REST only when it fails" "$(python3 - "$BIN" <<'PY'
 import importlib.machinery, importlib.util, json, sys, types
 sys.dont_write_bytecode = True; sys.path.insert(0, sys.argv[1]); sys.argv = ["queue"]
