@@ -44,13 +44,17 @@ def collect(only=None, now=None, slots=None):
         except Exception:  # noqa: BLE001 - no herdr: whether a tab is there is unknown, so "no-agent" isn't claimed
             slots = None
     tabs = None if slots is None else {" ".join((s.get("name") or "").split(" ")[:1]) for s in slots if s.get("agent")}
-    for p in [only] if only else pdo_config.projects():
-        cfg, why = pdo_config.try_load(p)
-        if not cfg:
-            if only:
-                raise ValueError(why or f"cannot load project {p}")
+    index = pdo_config.team_index()
+    if only and only not in {t["project"] for t in index}:
+        raise ValueError(f"unknown project {only}")
+    for cfg in index:
+        p = cfg["project"]
+        if only and p != only:
             continue
-        repos = set(cfg.get("repo_root") or {}) - pdo_config.managed_elsewhere(cfg)
+        mine = set(cfg["self_managed_repos"] or [])
+        # a self-managed repo that another project runs (pdo_config.managed_elsewhere) is that project's
+        theirs = {r for o in index if o is not cfg and o["org"] == cfg["org"] for r in set(o["repos"]) - set(o["self_managed_repos"] or [])}
+        repos = set(cfg["repos"]) - (theirs & mine)
         watch = os.path.join(cfg["state_dir"], f"{p}-watch.json")
         polled = read(watch) if os.path.exists(watch) else {}
         agents = dict(polled.get("self_managed_agents") or {}, **(polled.get("agents") or {}))

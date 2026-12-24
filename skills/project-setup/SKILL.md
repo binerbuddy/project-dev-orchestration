@@ -365,6 +365,10 @@ recommend skipping it.
   issues labelled `QUEUE_LABEL` (default `queue:work`; create that label in step 4's loop), ranked by P-label, and
   `pdo spawn` still claims (the `managed-by:` label and claim comment; only the board move is skipped).
 
+**Merge plan.** Give the project its first one, so "merge next" works from the start. Ask who merges (recommended: the human):
+`echo '{"merged_by": "human", "groups": []}' | pdo merge-plan set --by "<manager>" --project <name>`, or `"team"` when the team
+merges its own PRs. The Repo Manager keeps it current from then on.
+
 **Verify.**
 - `pdo project-env --project <name>`: every key resolves as intended (`REPO_ROOT`, `PRIMARY_REPO`, `GH_USER`, the
   `ROUTE_SKILL` entries, `FIXTURE_EXT_BY_REPO`); and `pdo project-env` with no `--project`, run from the repo,

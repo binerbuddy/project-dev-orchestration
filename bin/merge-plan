@@ -23,6 +23,7 @@ Nothing here merges. The human pastes the printed command, which runs `gh pr mer
                                         this label: shown as "it needs your label", not as a failure
    "waits_on": ["widget#99"],           PRs that must merge first
    "hold": null}]}]}                    the reason it must not merge now
+A top-level "merged_by": "team" says that this team merges its own PRs (default "human"); its groups may be [].
 Groups and PRs are in merge order. A batch passes over waiting and held PRs, so put any real ordering in
 waits_on. after_previous: the group waits until the one before it is merged (held PRs aside) and `passed`.
 `set` keeps a group's passed mark while its PRs and holds stay the same.
@@ -153,7 +154,9 @@ def known(d, names, where):
 
 def validate(cfg, raw):
     """The plan's groups in stored form, or PlanError naming what is wrong."""
-    known(raw, ("groups", "schema", "updated_at", "updated_by"), "the plan")
+    known(raw, ("groups", "schema", "updated_at", "updated_by", "merged_by"), "the plan")
+    if raw.get("merged_by") not in (None, "human", "team"):
+        raise PlanError("the plan: merged_by must be human or team")
     if not isinstance(raw.get("groups"), list):
         raise PlanError("the plan: groups must be a list")
     repos, seen, groups = repos_of(cfg), set(), []
@@ -545,7 +548,7 @@ def view(cfg):
         else:
             none_why = "A name in this project's settings isn't safe to put in a command"
     planned = set(plan_keys(groups))
-    return {"project": cfg["project"], "updated_at": (plan or {}).get("updated_at"), "updated_by": (plan or {}).get("updated_by"),
+    return {"project": cfg["project"], "merged_by": (plan or {}).get("merged_by") or "human", "updated_at": (plan or {}).get("updated_at"), "updated_by": (plan or {}).get("updated_by"),
             "checked_at": chk.get("checked_at"), "check_error": err,
             "groups": [{"id": i, "title": g["title"], "note": g["note"], "after_previous": g["after_previous"],
                         "check_passed": bool(g.get("passed")), "check_passed_by": (g.get("passed") or {}).get("by"),
@@ -611,7 +614,7 @@ def cmd_set(cfg, a):
         n = sum(len(g["prs"]) for g in groups)
         if not a.dry_run:
             write_json(path_of(cfg, "plan"), {"schema": 1, "rev": time.time_ns(), "updated_at": int(time.time()),
-                                              "updated_by": by, "groups": groups})
+                                              "updated_by": by, "merged_by": raw.get("merged_by") or old.get("merged_by") or "human", "groups": groups})
     print(f"merge-plan: {cfg['project']}: {n} PRs in {len(groups)} groups {'are valid; nothing stored' if a.dry_run else 'stored'}")
     return 0
 
@@ -624,7 +627,9 @@ def stored(cfg):
 
 
 def cmd_export(cfg):
-    print(json.dumps({"groups": [{k: v for k, v in g.items() if k != "passed"} for g in stored(cfg)["groups"]]}, indent=1))
+    plan = stored(cfg)
+    print(json.dumps({"merged_by": plan.get("merged_by") or "human",
+                      "groups": [{k: v for k, v in g.items() if k != "passed"} for g in plan["groups"]]}, indent=1))
     return 0
 
 

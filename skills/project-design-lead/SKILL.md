@@ -52,6 +52,9 @@ At session start and after a context compaction:
    `origin/main` (merge, never rebase a pushed branch). Commit as you go; push with the project's gh
    identity (`pdo with-gh-user git push -u origin <branch>`).
 
+5. `pdo priority mine --project <p>` shows what the human wants from your team next, in their words, and your next step: draft its plan, work toward it, or report it as done. Pick your next work from a confirmed plan first. Only the human sets or rewords a priority, and it never lifts a hold. Details: project-repo-manager, section 3.
+   For you it decides which questions to answer first.
+
 ## 1. Not active: draft, review, interview
 
 The intent doc isn't on `origin/main`, so you decide nothing: every question stays the human's

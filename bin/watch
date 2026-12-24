@@ -830,6 +830,18 @@ def release_finished_claims(project, repos):
     return ev
 
 
+def priority_upkeep():
+    """Team priorities (bin/priority): count their linked issues, and tell the leads what changed. Any project's
+    watcher may do it; it does nothing while there are no priorities, or another one just did."""
+    if not os.path.exists(os.path.join(pdo_config.fleet_dir(), "priorities.json")):
+        return
+    for step in ("count", "tell"):
+        try:
+            subprocess.run([os.path.join(HERE, "bin", "priority"), step], capture_output=True, text=True, timeout=120)
+        except subprocess.TimeoutExpired:
+            pass
+
+
 def queue_top(project, prev_snapshot):
     last = prev_snapshot.get("queue_at", 0)
     if time.time() - last < QUEUE_EVERY_SEC and "queue" in prev_snapshot:
@@ -1489,6 +1501,7 @@ def main():
                                capture_output=True, text=True, timeout=180)
             except subprocess.TimeoutExpired:
                 pass
+            priority_upkeep()
         hook_wake, hook_quiet = event_hook(a.project, prev, cur, a.peek)
         quiet += hook_quiet
         if not a.peek:

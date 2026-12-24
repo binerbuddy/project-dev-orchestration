@@ -627,6 +627,86 @@ def gate_stale(meta, seen=None):
 _CFG_CACHE = {}
 
 
+def fleet_dir():
+    """Files about every team, whatever project's state dir a process runs with (PDO_FLEET_DIR moves it)."""
+    d = os.environ.get("PDO_FLEET_DIR") or os.path.join(
+        os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "pdo-fleet")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def write_atomic(path, data):
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, indent=1, ensure_ascii=False)
+    os.replace(tmp, path)
+
+
+INDEX_MAX_AGE = 900
+INDEX_KEYS = ("project", "team_kind", "org", "gh_user", "manager", "repo_manager", "self_managed_repos", "state_dir")
+
+
+def _config_stamp(dirs):
+    """What the projects' settings depend on: the size and time of every env file, and of lib.sh."""
+    out = []
+    for d in [BIN] + dirs:
+        for f in [os.path.join(d, "lib.sh")] if d == BIN else \
+                [os.path.join(d, "config.env")] + sorted(os.path.join(r, n) for r, _, ns in os.walk(os.path.join(d, "projects")) for n in ns):
+            try:
+                st = os.stat(f)
+                out.append([f, st.st_mtime_ns, st.st_size])
+            except OSError:
+                continue
+    return out
+
+
+def team_index():
+    """A few settings of every project (INDEX_KEYS, repos and the Design Lead's name), from a cache that any
+    changed env file ends: loading them all takes seconds, and a dashboard asks every few seconds."""
+    import hashlib
+    env = sorted((k, v) for k, v in os.environ.items() if k.startswith("PDO_") and "TOKEN" not in k and k not in ("PDO_GH_PIN", "PDO_PROJECT"))
+    path = os.path.join(fleet_dir(), "team-index-" + hashlib.sha1(json.dumps([BIN, env]).encode()).hexdigest()[:10] + ".json")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            c = json.load(fh)
+        if time.time() - c["at"] < INDEX_MAX_AGE and c["stamp"] == _config_stamp(c["dirs"]):
+            return c["teams"]
+    except (OSError, ValueError, KeyError):
+        pass
+    dirs, teams = config_dirs(), []
+    stamp = _config_stamp(dirs)
+    for p in projects():
+        cfg, err = try_load(p)
+        if not cfg:
+            print(f"team index: {err}", file=sys.stderr)
+            continue
+        teams.append(dict({k: cfg.get(k) for k in INDEX_KEYS}, repos=sorted(cfg.get("repo_root") or {}),
+                          lead=cfg.get("manager") or (cfg.get("design_lead") or {}).get("name")))
+    write_atomic(path, {"at": time.time(), "dirs": dirs, "stamp": stamp, "teams": teams})
+    return teams
+
+
+def priorities():
+    """The fleet's priorities file (bin/priority), {} when there is none. A damaged one is an error, never empty."""
+    path = os.path.join(fleet_dir(), "priorities.json")
+    if not os.path.exists(path):
+        return {}
+    with open(path, encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+ISSUE_URL = re.compile(r"https://github\.com/([\w.-]+)/([\w.-]+)/(?:issues|pull)/(\d+)")
+
+
+def priority_issues():
+    """({"org/repo#n"} linked by the plans the human confirmed and hasn't closed, the queue rule)."""
+    data = priorities()
+    urls = [x.get("url") for p in data.get("priorities") or [] if p.get("state") == "active"
+            for k in ("exists", "missing", "waiting") for x in (p.get("plan") or {}).get(k) or []]
+    found = [ISSUE_URL.match(u or "") for u in urls]
+    return {f"{m[1]}/{m[2]}#{m[3]}".lower() for m in found if m}, (data.get("settings") or {}).get("queue_rule") or "ahead"
+
+
 def cached_load(project):
     """try_load, once per process per project (routing reads the same leads' configs for every row)."""
     if project not in _CFG_CACHE:

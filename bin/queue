@@ -6,6 +6,8 @@ Usage: queue [--project P] [--repo NAME] [--limit N] [--json] [--all]
 Ranking uses only the human's vocabulary: P-levels (P1-urgent … P4-low; unlabelled sorts
 after P4) and Claude Work This (CWT).
   - CWT items come first, then by P-level.
+  - An issue linked from a team priority the human confirmed (bin/priority) goes after CWT and P1 and before
+    P2 to P4 (queue rule "ahead"), or first within its P-level ("tie-break"). Holds, claims, and the floor win.
   - Within a P-level: Security-labelled, then Bugs (logic bugs), then the rest.
 Auto-spawn (auto_spawn: true): CWT, P1, P2, P3. Only P4 and unprioritised items wait for `drain`.
 Priority inheritance: an issue that blocks others runs at the best P-level (and CWT) among the
@@ -357,7 +359,19 @@ def main():
         r["fleet_hold"] = fleet_held and not r["urgent_bypass"]
         r["auto_spawn"] = (r["cwt"] or r["p_level"] <= AUTO_MAX_P) and not r["below_floor"] and not r["fleet_hold"]
 
-    key = lambda r: (not r["cwt"], r["p_level"], not r["security"], not r["bug"], not r["parent_active"],
+    # the human's team priorities (bin/priority): after CWT and P1; "ahead" of P2 to P4, or first within a P-level
+    try:
+        wanted, rule = pdo_config.priority_issues()
+    except (OSError, ValueError) as e:
+        print(f"queue: can't read the team priorities, so they don't count: {e}", file=sys.stderr)
+        wanted, rule = set(), "ahead"
+    top = min(PRIORITIES.values())
+    for r in ranked + excluded:
+        r["team_priority"] = f"{org}/{r['repo']}#{r['number']}".lower() in wanted
+        if r["team_priority"] and rule == "ahead" and not r["below_floor"] and not r["fleet_hold"]:
+            r["auto_spawn"] = True  # it runs before P2, so a P4 one doesn't wait for drain; the floor still binds
+    ahead = lambda r: rule == "ahead" and r["team_priority"] and r["p_level"] > top
+    key = lambda r: (not r["cwt"], top + 0.5 if ahead(r) else r["p_level"], r["p_level"] if ahead(r) else 0, not r["team_priority"], not r["security"], not r["bug"], not r["parent_active"],
                      r["created"], r["repo"], r["number"])
     ranked.sort(key=key)
     excluded.sort(key=key)
@@ -378,7 +392,7 @@ def main():
             " [URGENT-BYPASS]" if r["urgent_bypass"] else "", " [SEC]" if r["security"] else "",
             f" route:{r['route']}" if r["route"] else "",
             f" unblocks:{','.join(r['unblocks'])} ({p_name(r['own_p_level'])}->{r['p']})" if lifted else "",
-            " epic-active" if r["parent_active"] else "",
+            " epic-active" if r["parent_active"] else "", " team-priority" if r["team_priority"] else "",
             "" if r["auto_spawn"] else (" (below floor)" if r["below_floor"] else
                                         " (fleet hold)" if r["fleet_hold"] else " (waits for drain)")])
         print(f"{pos:>3}. {r['p']:<2} {'CWT' if r['cwt'] else '   '} {r['ref']:<22} {r['type']:<7} {r['title'][:70]}{flags}")

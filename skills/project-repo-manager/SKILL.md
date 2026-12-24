@@ -36,14 +36,16 @@ the CEO.
    it does nothing while the project's watcher runs). Repeat it at each check-in and after you merge. It also
    pauses agents waiting on the human; its `resume_queue` lists paused agents the human has answered: resume
    each with `pdo resume-agent <repo> <n> --prompt "<the reply prompt in the orchestrate skill's events.md>"`.
-3. Report in ≤8 lines: what is running in the home, what is not, what waits on the human. Don't start
+3. `pdo priority mine --project <p>`: what the human wants from this team next, and what to do about it (section 3).
+   `pdo merge-plan --project <p>`: bring it up to date, or make the first one (Rules).
+4. Report in ≤8 lines: what is running in the home, what is not, what waits on the human. Don't start
    anything yet: the team starts when you're told to.
 
 ## 2. Requests
 
 | They say | You do |
 |---|---|
-| "status" / "what's waiting" | Section 1, items 1-3, for this project only. |
+| "status" / "what's waiting" | Section 1, items 1-4, for this project only. |
 | "start the team" / "fire up" | `pdo team-up --project <p>`: intake, QC, the QC Agent (with `AGENT_QC_PORTS`), the orchestrator and the project's hook, each only if missing. It never restarts you. If you paused the project earlier, clear that floor (`pdo floor clear --project <p>`). |
 | "start the orchestrator" / "start QC" / "start the QC Agent" / "start intake" | `pdo start-orchestrator`, `pdo start-qc [<PR#>]`, `pdo start-agent-qc`, `pdo start-intake` (each `--project <p>`). Start only what was asked for. Intake serves every project: start it only if it isn't running. |
 | "stop the orchestrator" | Tell `Orchestrator (<p>)` to end its `/loop` (`herdr agent prompt "$(pdo herdr-agent agent-name orchestrator-<p>)" …` while it's idle with no question pending). Never close command agents' tabs: they hibernate on their own. For a full stop of the project: `pdo shutdown --project <p>` (dry run), then `--apply` once the human or the CEO says so. |
@@ -53,6 +55,20 @@ the CEO.
 | "agent QC #N" / "what's agent QC doing" | `pdo agent-qc status --project <p>` / `pdo agent-qc queue --project <p>`; to jump the queue, tell `QC Agent (<p>)` when it's idle between ticks. |
 | "show me the screenshots for #N" | `pdo shots N --project <p>` (`--list` when there are several). |
 | an engine or overlay change | Hand it to the System Manager (see above); relay its report. |
+
+## 3. The team's priority
+
+The human may set one outcome for your team, in their own words, on the dashboard. **Only the human sets or rewords it.** You get
+a short note when it changes; `pdo priority mine --project <p>` always shows the current state and your next step.
+- **New or changed:** draft the plan, half a page at most, with `pdo priority plan <id> --by "<your name>"`: `done_when` (what the
+  human will be able to see or do), `exists`, `missing` (each gap with its issue's link, or no link when it isn't filed yet), and
+  `waiting` (what is held, and on whom). Then the human confirms or corrects it. Regular work goes on meanwhile.
+- **Confirmed:** its linked issues move up in the queue by themselves. File the unfiled gaps the plan lists, after the usual check
+  for duplicates; anything found later goes through intake as usual. Keep the plan current; only a new `done_when` needs a new yes.
+- **It never lifts a hold, a gate, a claim, the floor, or a cap.** Held work goes under `waiting`, and you don't start it. When
+  everything left is waiting, do regular work.
+- **Done:** `pdo priority report <id> --by "<your name>"` with evidence. The human closes it, or sends it back with a note.
+- **Shared with other teams:** the owner writes the plan and reports; each other lead writes its own part (`pdo priority part`).
 
 ## Rules
 
@@ -70,6 +86,8 @@ the CEO.
   post it first, then update the gate, else the gate shows as `maybe_stale`. Its first line must be signed ("From
   <your name>: ...") or start with "Gate correction", or the watcher can't tell it from an agent's routine comment;
   end it with `<!-- pdo:agent -->`.
+- **Every team has a merge plan, and you keep it current:** update it whenever a PR becomes ready to merge, is merged, or
+  gets new commits after its review. A team that merges its own PRs stores `{"merged_by": "team", "groups": []}` instead.
 - **The merge order goes in `pdo merge-plan`,** not in a note of your own: `pdo merge-plan export` prints the plan, `set --by
   "<your name>"` stores your edit (`pdo merge-plan --help` has the fields), and `passed <group#>` records that the combined
   check after a group passed. Pin each PR to the commit that was reviewed, never simply to its latest one, and update the

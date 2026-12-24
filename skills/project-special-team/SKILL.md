@@ -32,7 +32,9 @@ git is lost then, so write things down as you go, not at the end.
    `pdo start-manager` pins your session's gh and git to the team's `GH_USER`; if a call runs as the
    wrong login, use `pdo with-gh-user --user <GH_USER> <command>`. Never `gh auth switch`.
 3. Read the repo's own rules (`AGENTS.md`, `CLAUDE.md`, `README.md`) and any skill `STATUS.md` names.
-4. Report in at most 8 lines: current focus, the next step, what waits on the human, then carry on with
+4. `pdo priority mine --project <p>` shows what the human wants from your team next, in their words, and your next step: draft its plan, work toward it, or report it as done. Pick your next work from a confirmed plan first. Only the human sets or rewords a priority, and it never lifts a hold. Details: project-repo-manager, section 3.
+   `STATUS.md` points to it under "Current focus".
+5. Report in at most 8 lines: current focus, the next step, what waits on the human, then carry on with
    the next step unless `STATUS.md` says to wait.
 
 ## 2. Working

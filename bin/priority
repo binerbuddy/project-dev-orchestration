@@ -1,0 +1,408 @@
+#!/usr/bin/env python3
+"""priority — what the human wants from a team next: an outcome in their words, and the lead's plan for it.
+
+Usage: priority list --json                      every team, and every priority (local files only, no GitHub)
+       priority mine --project P                 for a team's lead: its priority and what to do now
+
+The human's, from the dashboard. Text on stdin. They refuse to run inside an agent's session (exit 3):
+       priority set --team A [--team B ...]      a new one; the first team owns it
+       priority edit ID --team A [--team B ...]  new words or teams: the lead looks at the plan again
+       priority confirm ID | correct ID | done ID | not-yet ID | clear ID
+       priority rule ahead|tie-break             how the queue uses them (bin/queue)
+  Each takes --if-revision R and prints the priority as JSON. Exit 6: it changed since, nothing saved.
+  Exit 3: refused, with the reason on stderr, nothing saved.
+
+The lead's (--by "<tab name>"):
+       priority plan ID --by NAME                the plan as JSON on stdin: {"done_when": "...", "exists": [{"text", "url"}],
+                                                 "missing": [{"text", "url", "filed"}], "waiting": [{"text", "on", "url"}]}
+       priority part ID --project P --by NAME    this team's part, as text on stdin (its own lead)
+       priority report ID --by NAME [--url U]    it is done: the evidence, as text on stdin
+       priority owner ID --team P --by NAME      give it another owner among its teams
+
+States: new (no plan for these words yet), draft (a plan waits for the human), active (confirmed), waiting (active,
+and everything left is held), reported (the lead says it is done), done. A plan's progress needs no approval; a
+changed "done when" goes back to draft. One priority per team. It never lifts a hold, a gate, a claim, or the floor.
+The watcher runs `priority count` (linked issues, at most every 5 minutes) and `priority tell` (types a short note
+to a lead whose tab is idle, once per change).
+File: $PDO_FLEET_DIR/priorities.json (default ~/.local/state/pdo-fleet), with every change in priorities.log.
+"""
+import argparse
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+sys.dont_write_bytecode = True  # keep the engine checkout free of __pycache__
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import pdo_config  # noqa: E402
+
+LIMIT, MAX_ITEMS = 2000, 50
+DONE_KEEP = 7 * 86400
+COUNT_EVERY = 300
+REFUSED, CHANGED = 3, 6
+AGENTS = {"claude", "codex", "agy", "gemini", "grok", "opencode"}
+WAITS = {"on-hold", "awaiting-decision", "awaiting-ux-gate", "decision-answered", "ux-answered"}
+HUMAN = ("set", "edit", "confirm", "correct", "done", "not-yet", "clear", "rule")
+
+
+class Refused(Exception):
+    pass
+
+
+class Changed(Exception):
+    pass
+
+
+def in_agent():
+    """Does an agent's session run this? By its environment, or a parent process that is an agent's CLI."""
+    if any(os.environ.get(k) for k in ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CODEX_SANDBOX", "GEMINI_CLI")):
+        return True
+    pid = os.getppid()
+    while pid > 1:
+        try:
+            with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as fh:
+                name, rest = fh.read().split("(", 1)[1].rsplit(")", 1)
+        except (OSError, IndexError):
+            return True  # its parents can't be read, so it can't be told: refuse
+        if name in AGENTS:
+            return True
+        pid = int(rest.split()[1])
+    return False
+
+
+def path():
+    return os.path.join(pdo_config.fleet_dir(), "priorities.json")
+
+
+@contextlib.contextmanager
+def changing(what, by):
+    """The stored file, locked; saved with a line in the log unless the block raises."""
+    with open(path() + ".lock", "w", encoding="utf-8") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        data = {"schema": 1, "settings": {"queue_rule": "ahead"}, "priorities": [], **pdo_config.priorities()}
+        yield data
+        pdo_config.write_atomic(path(), data)
+        if what:
+            with open(os.path.join(pdo_config.fleet_dir(), "priorities.log"), "a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"at": int(time.time()), "what": what, "by": by, "priorities": data["priorities"]}, ensure_ascii=False) + "\n")
+
+
+def revision(p):
+    return hashlib.sha1(json.dumps([p["outcome"], p["teams"], p["owner"], p["plan"], p["state"], p["correction"] and p["correction"]["text"], p["report"]],
+                                   sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:12]
+
+
+def shown(p):
+    c = p["counts"]
+    waits = p["state"] == "active" and c and c["waiting"] and not c["open"] and not c["in_progress"]
+    keep = ("id", "outcome", "set_at", "set_by", "passed_on_by", "owner", "teams", "plan", "counts", "correction", "report")
+    return dict({k: p[k] for k in keep}, state="waiting" if waits else p["state"], revision=revision(p))
+
+
+def text_in(what, need=True):
+    t = clean(sys.stdin.read(), what)
+    if need and not t:
+        raise Refused(f"{what} is empty")
+    return t
+
+
+def clean(t, what):
+    if not isinstance(t, str):
+        raise Refused(f"{what} must be text")
+    t = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", t.replace("\r\n", "\n")).strip()
+    if len(t) > LIMIT:
+        raise Refused(f"{what} is {len(t)} characters long; the limit is {LIMIT}")
+    return t
+
+
+def url_of(u, what):
+    if u in (None, ""):
+        return None
+    if not isinstance(u, str) or not re.fullmatch(r"https?://[^\s<>\"']{1,500}", u):
+        raise Refused(f"{what}: not an http(s) link")
+    return u
+
+
+def plan_of(raw):
+    if not isinstance(raw, dict) or set(raw) - {"done_when", "exists", "missing", "waiting"}:
+        raise Refused("the plan takes done_when, exists, missing, and waiting")
+    out = {"done_when": clean(raw.get("done_when") or "", "done_when")}
+    if not out["done_when"]:
+        raise Refused("the plan needs done_when: what the human will be able to see or do")
+    for k, extra in (("exists", ()), ("missing", ("filed",)), ("waiting", ("on",))):
+        rows = raw.get(k) or []
+        if not isinstance(rows, list) or len(rows) > MAX_ITEMS:
+            raise Refused(f"{k} must be a list of at most {MAX_ITEMS}")
+        out[k] = []
+        for r in rows:
+            if not isinstance(r, dict) or set(r) - {"text", "url", *extra} or not r.get("text"):
+                raise Refused(f"{k}: each entry takes text, url{''.join(', ' + e for e in extra)}")
+            row = {"text": clean(r["text"], k), "url": url_of(r.get("url"), k)}
+            if k == "missing":
+                row["filed"] = bool(row["url"])
+            if k == "waiting":
+                row["on"] = clean(r.get("on") or "", "on") or None
+            out[k].append(row)
+    return out
+
+
+def teams_of(names, teams, data, own=None):
+    known = {t["project"]: t for t in teams}
+    names = list(dict.fromkeys(names or []))
+    if not names:
+        raise Refused("name at least one --team")
+    for n in names:
+        if n not in known:
+            raise Refused(f"there is no team {n!r}")
+        if not known[n]["lead"]:
+            raise Refused(f"{n} has no lead to write a plan")
+        other = next((p for p in data["priorities"] if p["id"] != own and p["state"] != "done" and n in [t["project"] for t in p["teams"]]), None)
+        if other:
+            raise Refused(f"{n} already has a priority: finish, clear, or share that one")
+    return names
+
+
+def tell(p, who, text):
+    p["tell"] = dict(p.get("tell") or {}, **{t: text for t in who})
+
+
+def find(data, pid, rev=None):
+    p = next((x for x in data["priorities"] if x["id"] == pid), None)
+    if not p:
+        raise Changed("it was cleared") if rev else Refused(f"there is no priority {pid}")
+    if rev and revision(p) != rev:
+        raise Changed("it changed since")
+    return p
+
+
+def human(a, teams):
+    if in_agent():
+        raise Refused("only the human sets, rewords, confirms, or closes a priority, on the dashboard; an agent's session can't")
+    text = text_in({"set": "the outcome", "edit": "the outcome", "correct": "the correction", "not-yet": "the note"}[a.action]) \
+        if a.action in ("set", "edit", "correct", "not-yet") else None
+    now = int(time.time())
+    with changing(a.action, "human") as data:
+        if a.action == "rule":
+            if a.id not in ("ahead", "tie-break"):
+                raise Refused("the rule is ahead or tie-break")
+            data["settings"]["queue_rule"] = a.id
+            return data["settings"]
+        if a.action == "set":
+            names = teams_of(a.team, teams, data)
+            p = {"id": f"pr-{time.time_ns() // 1000000:x}", "outcome": text, "set_at": now, "set_by": "human", "passed_on_by": None, "state": "new",
+                 "owner": names[0], "teams": [{"project": n, "part": None} for n in names], "plan": None, "counts": None, "correction": None, "report": None}
+            data["priorities"].append(p)
+            tell(p, names, "set")
+            return shown(p)
+        p = find(data, a.id, a.if_revision)
+        everyone = [t["project"] for t in p["teams"]]
+        if a.action == "clear":
+            data["priorities"].remove(p)
+            return shown(p)
+        if p["state"] == "done":
+            raise Refused("it is already done")
+        if a.action == "edit":
+            names = teams_of(a.team, teams, data, p["id"])
+            parts = {t["project"]: t["part"] for t in p["teams"]}
+            if text != p["outcome"] or set(names) != set(parts):
+                p.update(outcome=text, set_at=now, state="new", correction=None, report=None,
+                         teams=[{"project": n, "part": parts.get(n)} for n in names], owner=p["owner"] if p["owner"] in names else names[0])
+                tell(p, names, "changed")
+        elif a.action == "confirm":
+            if p["state"] != "draft":
+                raise Refused("there is no plan waiting to be confirmed")
+            p.update(state="active", correction=None)
+            tell(p, everyone, "confirmed")
+        elif a.action == "correct":
+            if not p["plan"]:
+                raise Refused("there is no plan to correct yet: change the outcome instead")
+            p.update(state="draft", report=None, correction={"text": text, "at": now, "picked_up_at": None})
+            tell(p, [p["owner"]], "corrected")
+        elif a.action == "not-yet":
+            if p["state"] != "reported":
+                raise Refused("its lead hasn't reported it as done")
+            p.update(state="active", report=None, correction={"text": text, "at": now, "picked_up_at": None})
+            tell(p, [p["owner"]], "not done yet")
+        elif a.action == "done":
+            p.update(state="done", done_at=now)
+            tell(p, everyone, "done")
+        return shown(p)
+
+
+def lead(a, teams):
+    leads = {t["project"]: t["lead"] for t in teams}
+    raw = None
+    if a.action == "plan":
+        try:
+            raw = plan_of(json.load(sys.stdin))
+        except ValueError as e:
+            raise Refused(f"the plan isn't JSON: {e}")
+    text = text_in({"part": "the part", "report": "the evidence"}[a.action]) if a.action in ("part", "report") else None
+    url = url_of(a.url, "--url")
+    now = int(time.time())
+    with changing(a.action, a.by) as data:
+        p = find(data, a.id, a.if_revision)
+        if p["state"] == "done":
+            raise Refused("the human closed it as done")
+        names = [t["project"] for t in p["teams"]]
+        if a.action == "part":
+            if a.project not in names or a.by != leads.get(a.project):
+                raise Refused(f"a part is written by that team's own lead ({leads.get(a.project)})")
+            next(t for t in p["teams"] if t["project"] == a.project)["part"] = text
+            return shown(p)
+        if a.action == "owner":
+            if (a.team or [None])[0] not in names:
+                raise Refused(f"the owner must be one of its teams: {', '.join(names)}")
+            p["owner"] = a.team[0]
+            tell(p, [p["owner"]], "yours now")
+            return shown(p)
+        if a.by != leads.get(p["owner"]):
+            raise Refused(f"its owner is {p['owner']}: only {leads.get(p['owner'])} writes the plan and reports it")
+        if a.action == "plan":
+            old = p["plan"] or {}
+            p["plan"] = dict(raw, updated_at=now, updated_by=a.by)
+            if p["state"] in ("new", "draft") or raw["done_when"] != old.get("done_when"):
+                p.update(state="draft", report=None)
+            if p["correction"] and not p["correction"]["picked_up_at"]:
+                p["correction"]["picked_up_at"] = now
+            p["counts"] = None
+        elif a.action == "report":
+            if p["state"] != "active":
+                raise Refused("the human hasn't confirmed its plan" if p["state"] != "reported" else "it is already reported")
+            p.update(state="reported", report={"text": text, "url": url, "at": now})
+        return shown(p)
+
+
+def mine(project, teams):
+    team = next((t for t in teams if t["project"] == project), None)
+    if not team:
+        raise Refused(f"there is no team {project!r}")
+    p = next((x for x in pdo_config.priorities().get("priorities") or [] if x["state"] != "done" and project in [t["project"] for t in x["teams"]]), None)
+    if not p:
+        return f"{project}: no priority. Work as usual."
+    if p["owner"] == project and p["correction"] and not p["correction"]["picked_up_at"]:
+        with changing(None, None) as data:
+            find(data, p["id"])["correction"]["picked_up_at"] = int(time.time())
+    owns = p["owner"] == project
+    todo = {"new": "Draft the plan: `pdo priority plan %s --by \"%s\"` (JSON on stdin, see pdo priority --help). Regular work goes on meanwhile.",
+            "draft": "The plan waits for the human. Regular work goes on.",
+            "active": "Work toward it: its linked issues go first. Keep the plan current, and `pdo priority report %s --by \"%s\"` when it is done, with evidence.",
+            "reported": "You reported it as done; the human checks it."}[p["state"]]
+    if p["correction"] and p["state"] == "draft":
+        todo = "The human corrected the plan: update it with `pdo priority plan %s --by \"%s\"`."
+    if "%s" in todo:
+        todo = todo % (p["id"], team["lead"])
+    if not owns:
+        todo = f"{p['owner']} owns it. Say what your team does for it: `pdo priority part {p['id']} --project {project} --by \"{team['lead']}\"`."
+    return (f"The human's priority for {', '.join(t['project'] for t in p['teams'])}, in their words:\n\n{p['outcome']}\n\n"
+            + (f"Their correction: {p['correction']['text']}\n\n" if p["correction"] else "") + f"State: {p['state']}. {todo}\n"
+            "It never lifts a hold, a gate, or a claim: list held work under \"waiting\" and don't start it. When all that is left waits, do regular work.\n\n"
+            + json.dumps(shown(p), indent=1, ensure_ascii=False))
+
+
+def count(teams):
+    """Counts of the linked issues, read from GitHub with each organization's own login."""
+    data, now = pdo_config.priorities(), time.time()
+    due = [p for p in data.get("priorities") or [] if p["plan"] and p["state"] != "done" and now - ((p["counts"] or {}).get("counted_at") or 0) >= COUNT_EVERY]
+    refs = {p["id"]: {m.groups() for k in ("exists", "missing", "waiting") for x in p["plan"][k] for m in [pdo_config.ISSUE_URL.match(x["url"] or "")] if m} for p in due}
+    users = {(t["org"], r): t["gh_user"] for t in teams for r in t["repos"]}
+    state = {}
+    for user in {users.get((o, r)) for v in refs.values() for o, r, _ in v} - {None}:
+        want = sorted({x for v in refs.values() for x in v if users.get(x[:2]) == user})
+        token = subprocess.run(["gh", "auth", "token", "-u", user], capture_output=True, text=True).stdout.strip()
+        q = " ".join(f'i{i}: repository(owner:"{o}",name:"{r}"){{x: issueOrPullRequest(number:{n}){{__typename '
+                     "... on Issue{state labels(first:30){nodes{name}}} ... on PullRequest{state labels(first:30){nodes{name}}}}}" for i, (o, r, n) in enumerate(want))
+        r = subprocess.run(["gh", "api", "graphql", "-f", f"query={{{q}}}"], capture_output=True, text=True, timeout=60, env=dict(os.environ, GH_TOKEN=token))
+        try:
+            got = json.loads(r.stdout)["data"]
+        except (ValueError, KeyError, TypeError):
+            continue
+        for i, x in enumerate(want):
+            v = ((got or {}).get(f"i{i}") or {}).get("x")
+            if v:
+                labels = {l["name"].lower() for l in v["labels"]["nodes"]}
+                state[x] = "done" if v["state"] != "OPEN" else "waiting" if labels & WAITS else \
+                    "in_progress" if v["__typename"] == "PullRequest" or any(l.startswith("managed-by:") for l in labels) else "open"
+    if not due:
+        return
+    with changing(None, None) as data:
+        for p in data["priorities"]:
+            if p["id"] not in refs or any(x not in state for x in refs[p["id"]]):
+                continue  # one couldn't be read: keep the last counts rather than show too few
+            c = {k: sum(state[x] == k for x in refs[p["id"]]) for k in ("open", "in_progress", "waiting", "done")}
+            left = c["open"] + c["in_progress"] + c["waiting"]
+            if p["state"] == "active" and c["done"] and not left and not p.get("closed_told"):
+                p["closed_told"] = True
+                tell(p, [p["owner"]], "every linked issue is closed")
+            elif left:
+                p["closed_told"] = False
+            p["counts"] = dict(c, counted_at=int(now))
+        data["priorities"] = [p for p in data["priorities"] if p["state"] != "done" or now - p["done_at"] < DONE_KEEP]
+
+
+def deliver(teams, slots=None):
+    """Type a short note to each lead a change is meant for, when its tab is idle with nothing pending."""
+    if not any(p.get("tell") for p in pdo_config.priorities().get("priorities") or []):
+        return
+    import pdo_herdr
+    slots, leads = pdo_herdr.slots() if slots is None else slots, {t["project"]: t["lead"] for t in teams}
+    with changing(None, None) as data:
+        for p in data["priorities"]:
+            for team, what in list((p.get("tell") or {}).items()):
+                slot = pdo_herdr.find(leads.get(team) or "", slots)
+                agent = (slot or {}).get("agent") or {}
+                if agent.get("agent") != "claude" or agent.get("agent_status") not in ("idle", "done") or pdo_herdr.question_pending(slot):
+                    continue  # later: the note waits, and `priority mine` always has the current state
+                if pdo_herdr.call("agent", "prompt", slot["pane_id"], f"From pdo priority: the human's priority for your team ({what}). "
+                                  f"Run `pdo priority mine --project {team}` and do what it says.") is not None:
+                    del p["tell"][team]
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="pdo priority", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("action", choices=("list", "mine", *HUMAN, "plan", "part", "report", "owner", "count", "tell"))
+    ap.add_argument("id", nargs="?")
+    ap.add_argument("--team", action="append")
+    ap.add_argument("--project")
+    ap.add_argument("--by")
+    ap.add_argument("--url")
+    ap.add_argument("--if-revision")
+    ap.add_argument("--json", action="store_true")
+    a = ap.parse_args()
+    try:
+        teams = pdo_config.team_index()
+        if a.action == "list":
+            data = pdo_config.priorities()
+            print(json.dumps({"schema": 1, "settings": data.get("settings") or {"queue_rule": "ahead"},
+                              "teams": [{"project": t["project"], "name": re.sub(r"\s+Lead$", "", t["lead"]) if t["lead"] and t["team_kind"] != "full" else t["project"],
+                                         "lead": t["lead"], "has_queue": t["team_kind"] == "full", "blocked": None if t["lead"] else "It has no lead to write a plan"} for t in teams],
+                              "priorities": [shown(p) for p in data.get("priorities") or [] if p["state"] != "done" or time.time() - p["done_at"] < DONE_KEEP]}, ensure_ascii=False))
+        elif a.action == "mine":
+            print(mine(a.project or "", teams))
+        elif a.action in ("count", "tell"):
+            (count if a.action == "count" else deliver)(teams)
+        else:
+            if a.action != "set" and not a.id:
+                raise Refused(f"{a.action} needs an ID")
+            if a.action not in HUMAN and not a.by:
+                raise Refused(f"{a.action} needs --by with your tab's name")
+            print(json.dumps((human if a.action in HUMAN else lead)(a, teams), ensure_ascii=False))
+    except Refused as e:
+        print(f"priority: {e}", file=sys.stderr)
+        return REFUSED
+    except Changed as e:
+        print(f"priority: {e}; nothing was saved", file=sys.stderr)
+        return CHANGED
+    except (OSError, ValueError, KeyError) as e:
+        print(f"priority: can't read or write the priorities: {e!r}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -697,6 +697,12 @@ eq "board-less queue: usual exclusions (label match ignores case)" "$(jq -c '[.e
 eq "board-less queue: unqueued work is not listed" "$(jq -c '[.ranked[], .excluded[] | select(.number == 2)] | length' <<<"$qd")" 0
 eq "board-less queue: no board read" "$(grep -c 'query queueBoard' "$SMOKE_LOG")" 0
 has "board-less queue: summary names the label" "$(PDO_CONFIG_DIRS="$T/cfg-q" "$BIN/queue" --project delta 2>&1)" "board-less: issues labelled queue:work"
+mkdir -p "$T/fleet-q"; pq() { jq -n --arg s "$1" --arg r "$2" '{settings: {queue_rule: $r}, priorities: [{state: $s, plan: {missing: [{text: "x", url: $u}]}}]}' \
+  --arg u "https://github.com/$(PDO_CONFIG_DIRS="$T/cfg-q" "$BIN/pdo-config" --project delta --json | jq -r '.org + "/" + (.repo_root | keys[0])')/issues/26" >"$T/fleet-q/priorities.json"
+  PDO_FLEET_DIR="$T/fleet-q" PDO_CONFIG_DIRS="$T/cfg-q" "$BIN/queue" --project delta --json 2>/dev/null | jq -c '[.ranked[] | "\(.number):\(.p):\(.team_priority)"]'; }
+eq "queue: a confirmed team priority's P3 goes ahead of P2" "$(pq active ahead)" '["26:P3:true","1:P2:false","24:P2:false"]'
+eq "queue: ... only within its P-level with the tie-break rule, and not at all before the plan is confirmed" "$(pq active tie-break) $(pq draft ahead)" \
+  '["1:P2:false","24:P2:false","26:P3:true"] ["1:P2:false","24:P2:false","26:P3:false"]'
 eq "QUEUE_LABEL override" "$(PDO_CONFIG_DIRS="$T/cfg-q" QUEUE_LABEL=P3-medium "$BIN/queue" --project delta --json 2>/dev/null | jq -c '[.ranked[].number]')" '[26]'
 : >"$SMOKE_LOG"; rm -f "$T/state/agents/widget-12.json" "$T/label-exists"
 out="$(PDO_CONFIG_DIRS="$T/cfg-q" "$BIN/claim" widget 12 --project epsilon 2>&1)"; rc=$?
@@ -1600,8 +1606,8 @@ spec = importlib.util.spec_from_loader("answered", importlib.machinery.SourceFil
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 sd, now = sys.argv[2] + "/state", int(time.time())
 os.makedirs(sd + "/agents")
-m.pdo_config.try_load = lambda p: ({"state_dir": sd, "repo_root": {"widget": "/x"}, "org": "acme"}, None)
-m.pdo_config.managed_elsewhere = lambda cfg: set()
+m.pdo_config.team_index = lambda: [{"project": "acme", "state_dir": sd, "repos": ["widget", "docs"], "org": "acme", "self_managed_repos": ["docs"]},
+                                   {"project": "docs", "state_dir": sd + "2", "repos": ["docs"], "org": "acme", "self_managed_repos": []}]
 m.pdo_config.transcript_missing = lambda meta: meta.get("session_id") == "gone"
 def agent(n, picked=None, by="human", text="A", repo="widget", **kw):
     meta = {"repo": repo, "number": n, "session_id": "s", **kw}
@@ -1609,7 +1615,7 @@ def agent(n, picked=None, by="human", text="A", repo="widget", **kw):
     meta["answered"]["picked_up_at"] = picked
     json.dump(meta, open(f"{sd}/agents/{repo}-{n}.json", "w"))
 agent(1, hibernated_at=1); agent(2, hibernated_at=1, by="label", text=None); agent(3, hibernated_at=1, session_id="gone"); agent(4); agent(5)
-agent(6, picked=now - 60); agent(7, picked=now - 4000); agent(8, repo="other")
+agent(6, picked=now - 60); agent(7, picked=now - 4000); agent(8, repo="other"); agent(10, repo="docs")
 json.dump({"agents": {"widget#2": {"on_hold": True}}}, open(sd + "/acme-watch.json", "w"))
 rows = m.collect("acme", slots=[{"name": "widget-5 thing", "agent": {"pane_id": "p"}}])
 print([(r["number"], r["kind"], r["by"], r["blocked"], bool(r["picked_up_at"])) for r in rows])
@@ -1623,6 +1629,76 @@ PY
 )" "[(1, 'decision', 'human', None, False), (2, 'ux', 'label', 'on-hold', False), (3, 'decision', 'human', 'session-gone', False), (4, 'decision', 'human', 'no-agent', False), (5, 'decision', 'human', None, False), (6, 'decision', 'human', None, True)]
 ['answered_at', 'blocked', 'by', 'kind', 'number', 'picked_up_at', 'project', 'repo', 'revision', 'text']
 unreadable: an error"
+# team priorities: only the human sets one, the lead plans it, and the queue follows once the plan is confirmed
+eq "priority: set, plan, confirm, correct, report, done; refusals and old revisions save nothing" "$(PDO_FLEET_DIR="$T/fleet" python3 - "$BIN" <<'PY'
+import argparse, importlib.machinery, importlib.util, io, json, os, sys
+sys.path.insert(0, sys.argv[1])
+spec = importlib.util.spec_from_loader("priority", importlib.machinery.SourceFileLoader("priority", sys.argv[1] + "/priority"))
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+c = m.pdo_config
+T = [dict(project=p, lead=l, team_kind=k, org="acme", repos=[p], gh_user="u") for p, l, k in
+     (("widget", "Repo Manager (widget)", "full"), ("lab", "Lab Lead", "special"), ("shed", None, "special"))]
+agent = m.in_agent
+m.in_agent = lambda: False
+def do(action, id=None, text="", rev=None, **kw):
+    sys.stdin = io.StringIO(text if isinstance(text, str) else json.dumps(text))
+    a = argparse.Namespace(**dict(dict(action=action, id=id, team=None, project=None, by=None, url=None, if_revision=rev), **kw))
+    try:
+        return (m.human if action in m.HUMAN else m.lead)(a, T)
+    except m.Refused as e:
+        return "refused: " + str(e)[:44]
+    except m.Changed as e:
+        return "changed"
+W, L = "Repo Manager (widget)", "Lab Lead"
+P = {"done_when": "It works.", "missing": [{"text": "a", "url": "https://github.com/acme/widget/issues/7"}, {"text": "b"}], "waiting": [{"text": "c", "on": "the vendor"}]}
+x = do("set", text="Ship  it\r\n", team=["widget", "lab"]); i = x["id"]
+print(x["outcome"], x["state"], x["owner"], x["set_by"], [t["project"] for t in x["teams"]])
+print(do("set", text="z", team=["lab"]), "|", do("set", text="z", team=["shed"]), "|", do("set", text="z", team=["nope"]), "|", do("set", text=" ", team=["lab"]), "|", do("set", text="y" * 2001, team=["lab"]))
+print(do("confirm", i), "|", do("plan", i, P, by=L), "|", do("plan", i, {"done_when": ""}, by=W), "|", do("plan", i, dict(P, extra=1), by=W))
+y = do("plan", i, P, by=W)
+print(y["state"], y["revision"] != x["revision"], [r["filed"] for r in y["plan"]["missing"]], do("edit", i, "New", x["revision"], team=["widget"]), c.priority_issues())
+z = do("confirm", i, rev=y["revision"])
+print(z["state"], c.priority_issues())
+print(do("plan", i, dict(P, exists=[{"text": "d"}]), by=W)["state"], do("plan", i, dict(P, done_when="Other."), by=W)["state"], do("report", i, "ok", by=W))
+do("confirm", i)
+print(do("part", i, "the lab part", by=W, project="lab"), "|", do("part", i, "the lab part", by=L, project="lab")["teams"][1]["part"])
+r = do("report", i, "Tried it.", by=W, url="https://example.com/x"); print(r["state"], do("report", i, "x", by=W, url="javascript:1"))
+n = do("not-yet", i, "Add the printers."); print(n["state"], n["correction"]["text"], n["correction"]["picked_up_at"], n["report"])
+print("Add the printers." in m.mine("widget", T), bool(c.priorities()["priorities"][0]["correction"]["picked_up_at"]), "widget owns it" in m.mine("lab", T))
+def counts(**k):
+    with m.changing(None, None) as d: d["priorities"][0]["counts"] = dict(dict(open=0, in_progress=0, waiting=0, done=1, counted_at=1), **k)
+    return m.shown(c.priorities()["priorities"][0])
+a1, a2 = counts(waiting=2), counts(open=1); print(a1["state"], a2["state"], a1["revision"] == a2["revision"])
+e = do("edit", i, "New words", team=["lab"]); print(e["state"], e["owner"], bool(e["plan"]), c.priority_issues()[0])
+class H:  # a stand-in herdr: Lab Lead is idle, or has a question up
+    sent, pend = [], True
+    find = staticmethod(lambda name, slots: {"pane_id": "p", "agent": {"agent": "claude", "agent_status": "idle"}} if name == L else None)
+    question_pending = staticmethod(lambda s: H.pend)
+    call = staticmethod(lambda *a: H.sent.append(a[3]) or {})
+sys.modules["pdo_herdr"] = H
+m.deliver(T, []); first = len(H.sent); H.pend = False; m.deliver(T, []); m.deliver(T, [])
+print(first, len(H.sent), "New words" in H.sent[0], "mine --project lab" in H.sent[0])
+do("plan", i, P, by=L); do("confirm", i); do("report", i, "ok", by=L); print(do("done", i)["state"], do("plan", i, P, by=L), do("set", text="Next", team=["lab"])["state"])
+m.in_agent = agent; os.environ["CLAUDECODE"] = "1"; print(do("clear", i))
+open(c.fleet_dir() + "/priorities.json", "w").write("{")
+sys.argv = ["priority", "list", "--json"]; c.team_index = lambda: T; sys.stderr = io.StringIO(); print("unreadable:", m.main())
+PY
+)" "Ship  it new widget human ['widget', 'lab']
+refused: lab already has a priority: finish, clear, o | refused: shed has no lead to write a plan | refused: there is no team 'nope' | refused: the outcome is empty | refused: the outcome is 2001 characters long; the lim
+refused: there is no plan waiting to be confirmed | refused: its owner is widget: only Repo Manager (widg | refused: the plan needs done_when: what the human wil | refused: the plan takes done_when, exists, missing, a
+draft True [True, False] changed (set(), 'ahead')
+active ({'acme/widget#7'}, 'ahead')
+active draft refused: the human hasn't confirmed its plan
+refused: a part is written by that team's own lead (L | the lab part
+reported refused: --url: not an http(s) link
+active Add the printers. None None
+True True True
+waiting active True
+new lab True set()
+0 1 False True
+done refused: the human closed it as done new
+refused: only the human sets, rewords, confirms, or c
+unreadable: 1"
 # a standing loop that is down: an auth error in its latest reply, or no tick past its interval
 LD="$T/loopstate"; mkdir -p "$LD/agent-qc" "$LD/design-lead"
 touch -d '-3 hours' "$LD/acme-watch.json"; touch "$LD/agent-qc/heartbeat"; touch -d '-2 hours' "$LD/design-lead/acme.heartbeat"
@@ -3079,6 +3155,7 @@ mp "$BIN/merge-plan" passed 1 --by "Repo Manager (acme)" --project acme >/dev/nu
 has "merge-plan: the plan changed, so no batch from the old check" "$(mj | jq -r .batch_none_why)" "changed after the last GitHub check"
 V="$(mj --refresh)"; eq "merge-plan passed: the next group opens" "$(st "$V") $(jq -c '.groups[0]|[.check_passed,.check_passed_by]' <<<"$V")" '4=ready [true,"Repo Manager (acme)"]'
 mp "$BIN/merge-plan" export --project acme | mp "$BIN/merge-plan" set --by RM --project acme >/dev/null
+eq "merge-plan: merged_by is the human unless the plan says the team; a later set keeps it" "$(mj | jq -r .merged_by) $(mp "$BIN/merge-plan" export --project acme | jq '.merged_by = "team"' | mp "$BIN/merge-plan" set --by RM --project acme >/dev/null; mp "$BIN/merge-plan" export --project acme | jq 'del(.merged_by)' | mp "$BIN/merge-plan" set --by RM --project acme >/dev/null; mj | jq -r .merged_by) $(echo '{"merged_by":"me","groups":[]}' | mp "$BIN/merge-plan" set --by RM --project acme >/dev/null 2>&1 || echo refused)" "human team refused"
 eq "merge-plan set: an unchanged group keeps its passed mark" "$(mj | jq -c '.groups[0].check_passed')" true
 
 # the command stops: each change after it was printed
