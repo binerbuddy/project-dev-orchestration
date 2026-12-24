@@ -408,12 +408,13 @@ def standing_loops(cfg):
     QC Agent's heartbeat (`agent-qc next`) and the Design Lead's (`design-lead status`), each taken
     with the loop's own transcript, whichever is newer. The manager and Human Review tabs have no
     tick: only their screen is checked."""
+    import pdo_config
     p, st = cfg["project"], cfg["state_dir"]
     out = {f"Orchestrator ({p})": (os.path.join(st, f"{p}-watch.json"), 60 + LOOP_MARGIN_MIN,
                                    f"type `/loop {cfg.get('orchestrate_skill') or 'project-orchestrate'} project={p}` in its tab")}
     if cfg.get("agent_qc_ports"):
-        busy = os.path.exists(os.path.join(st, "agent-qc", "in-progress.json"))
-        out[f"QC Agent ({p})"] = (os.path.join(st, "agent-qc", "heartbeat"), (120 if busy else 30) + LOOP_MARGIN_MIN,
+        busy = os.path.exists(os.path.join(pdo_config.agent_qc_dir(cfg), "in-progress.json"))
+        out[f"QC Agent ({p})"] = (os.path.join(pdo_config.agent_qc_dir(cfg), "heartbeat"), (120 if busy else 30) + LOOP_MARGIN_MIN,
                                   f"`pdo start-agent-qc --project {p}` (restarts its /loop)")
     dl = cfg.get("design_lead")
     if dl:

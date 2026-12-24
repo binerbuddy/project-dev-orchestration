@@ -99,7 +99,7 @@ def plan_project(cfg, snapshot, workspaces):
         qc_served = json.loads(out.splitlines()[0]).get("pr") if code == 0 and out else None
     except (ValueError, IndexError):
         pass
-    in_progress = os.path.exists(os.path.join(cfg["state_dir"], "agent-qc", "in-progress.json"))
+    in_progress = os.path.exists(os.path.join(pdo_config.agent_qc_dir(cfg), "in-progress.json"))
     review_busy = qc_served and f"PR #{qc_served} is being served for human review"
     standing = [(f"Human Review ({p})", "start-qc", review_busy)]
     if cfg.get("agent_qc_ports"):

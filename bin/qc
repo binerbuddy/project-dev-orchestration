@@ -8,7 +8,7 @@
 #        [--project P] [--agent] [--force]
 #
 # --agent  the agent-QC instance (the standing "QC Agent" workspace, skill project-agent-qc): its own
-#          worktree (<worktree parent>/$AGENT_QC_WORKTREE, default "qc-agent"), state ($PDO_STATE_DIR/agent-qc)
+#          worktree (<worktree parent>/$AGENT_QC_WORKTREE, default "qc-agent"), state ($PDO_STATE_DIR/agent-qc-<project>)
 #          and ports (AGENT_QC_PORTS), so it never disturbs what the human is QCing. The hook is told
 #          with PDO_QC_INSTANCE=agent and picks its ports and data store from that.
 #
@@ -72,7 +72,7 @@ REPO="${REPO:-$QC_REPO}" ROOT="" WT=""
 WT_NAME="$QC_WORKTREE" STATE="$PDO_STATE_DIR/qc" PORTS="$QC_PORTS"
 if [[ "$INSTANCE" == agent ]]; then
   [[ -n "$AGENT_QC_PORTS" ]] || die "agent QC is off for this project (set AGENT_QC_PORTS)"
-  WT_NAME="$AGENT_QC_WORKTREE" STATE="$PDO_STATE_DIR/agent-qc" PORTS="$AGENT_QC_PORTS"
+  WT_NAME="$AGENT_QC_WORKTREE" STATE="$(pdo_agent_qc_dir claim)" PORTS="$AGENT_QC_PORTS"
 fi
 if [[ -n "$REPO" ]]; then ROOT="${REPO_ROOT[$REPO]:-}"; fi
 if [[ -n "$ROOT" ]]; then WT="${WORKTREE_PARENT[$REPO]}/$WT_NAME"

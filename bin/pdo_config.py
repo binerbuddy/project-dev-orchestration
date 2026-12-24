@@ -245,6 +245,33 @@ def pending_question(session_id, config_dir=None):
     return {"questions": qs, "asked_at": asked} if qs else None
 
 
+def agent_qc_dir(cfg, claim=False):
+    """The project's agent-QC state folder. Projects can share a state dir, so each has its own:
+    <state>/agent-qc-<project>. The folder every project used before 0.46.5, <state>/agent-qc, stays with the one
+    project named in its file "project"; claim=True (what writes there) puts this project's name in when none is.
+    bin/lib.sh pdo_agent_qc_dir is the same rule."""
+    own, old = (os.path.join(cfg["state_dir"], d) for d in (f"agent-qc-{cfg['project']}", "agent-qc"))
+    if os.path.isdir(own) or not os.path.isdir(old):
+        return own
+    mark = os.path.join(old, "project")
+    if claim and not os.path.exists(mark):
+        try:
+            tmp = f"{mark}.{os.getpid()}"
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write(cfg["project"] + "\n")
+            try:
+                os.link(tmp, mark)  # whole or not at all, and never over another project's name
+            finally:
+                os.unlink(tmp)
+        except FileExistsError:
+            pass
+    try:
+        owner = open(mark, encoding="utf-8").read().strip()
+    except OSError:
+        owner = ""
+    return old if owner in ("", cfg["project"]) else own
+
+
 def last_question(session_id, config_dir=None):
     """What the agent's transcript says about its newest AskUserQuestion: {"found": a transcript exists, "id",
     "state": "pending" | "answered" (a person chose in its tab) | "dismissed" (closed without a choice) | None (never

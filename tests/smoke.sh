@@ -729,9 +729,35 @@ out="$(AGENT_QC_PORTS="3998 4998" "$BIN/qc" start --ref main --agent 2>&1)"; rc=
 eq "qc --agent start exit" "$rc" 0
 check "qc --agent uses its own worktree" test -f "$T/repos/widget.git/qc-agent/README.md"
 check "qc --agent hook told instance and ports" grep -q "hook start pr= ref=main key=ref:main wt=$T/repos/widget.git/qc-agent inst=agent ports=3998 4998" "$SMOKE_LOG"
-check "qc --agent state kept apart" test -f "$T/state/agent-qc/current.json"
+check "qc --agent state kept apart" test -f "$T/state/agent-qc-acme/current.json"
 check "human qc state untouched by --agent" test ! -e "$T/state/qc/current.json"
 AGENT_QC_PORTS="3998 4998" "$BIN/qc" stop --agent >/dev/null
+# two projects sharing one state dir: each QC Agent has its own marker, heartbeat, record and lock. The folder from
+# before (agent-qc) stays with the project its file "project" names, with everything in it
+SQ="$T/sharedqc"; mkdir -p "$SQ/cfg/projects" "$SQ/state/agent-qc"
+for p in one two; do printf 'ORG="acme"\ndeclare -A REPO_ROOT=([%s]="%s")\nPRIMARY_REPO="%s"\nAGENT_QC_PORTS="399%s"\n' "r$p" "$T/repos/widget.git" "r$p" "${#p}" >"$SQ/cfg/projects/$p.env"; done
+echo one >"$SQ/state/agent-qc/project"; echo '{"repo":"rone","pr":7,"head":"abcdef12","since":1}' >"$SQ/state/agent-qc/in-progress.json"
+echo '{"repo":"rone","pr":5,"at":"2026-01-01","verdict":"pass"}' >"$SQ/state/agent-qc/outcomes.jsonl"
+SE=(env PDO_CONFIG_DIRS="$SQ/cfg" PDO_STATE_DIR="$SQ/state")
+qdirs() { "${SE[@]}" python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import pdo_config as c
+print(*[c.agent_qc_dir(c.load(p, "t")).rsplit("/", 1)[1] for p in ("one", "two")])' "$BIN"
+  for p in one two; do "${SE[@]}" bash -c 'source "$0/lib.sh"; PDO_PROJECT="$1"; echo "$(basename "$(pdo_agent_qc_dir)")"' "$BIN" "$p"; done | paste -sd' '; }
+eq "agent-qc folders: the old one stays with its project, the other gets its own (python, then bash)" "$(qdirs)" "agent-qc agent-qc-two
+agent-qc agent-qc-two"
+eq "agent-qc status: project one still sees its PR and record" "$("${SE[@]}" "$BIN/agent-qc" status --project one | grep -o 'rone#[0-9]' | paste -sd' ')" "rone#7 rone#5"
+eq "agent-qc status: project two sees neither" "$("${SE[@]}" "$BIN/agent-qc" status --project two)" "in progress: none"
+"${SE[@]}" "$BIN/agent-qc" mark a=b --project two >/dev/null 2>&1; "${SE[@]}" "$BIN/agent-qc" release --project two >/dev/null 2>&1
+check "agent-qc release in project two leaves project one's PR in progress" grep -q '"pr":7' "$SQ/state/agent-qc/in-progress.json"
+SR=("${SE[@]}" SMOKE_HERDR_WS="$SQ/ws.json" SMOKE_HERDR_AGENTS="$RQ/agents.keep" RECYCLE_SETTLE_SEC=0 RECYCLE_EXIT_WAIT=1)
+echo '{"result":{"workspaces":[{"label":"QC Agent (two)","workspace_id":"wQ"}]}}' >"$SQ/ws.json"
+exec 8>"$SQ/state/agent-qc/recycle.lock"; python3 -c 'import fcntl; fcntl.flock(8, fcntl.LOCK_EX)'
+: >"$SMOKE_LOG"; "${SR[@]}" "$BIN/recycle-agent-qc" --project two --foreground >/dev/null 2>&1; exec 8>&-
+check "recycle-agent-qc: project one's PR and lock don't hold up project two" grep -qx "herdr agent prompt wQ:p1 /exit" "$SMOKE_LOG"
+rm "$SQ/state/agent-qc/project"; rm -r "$SQ/state/agent-qc-two"
+eq "agent-qc folders: an unnamed old folder goes to the first project that writes, once" "$("${SE[@]}" "$BIN/agent-qc" release --project two >/dev/null 2>&1; cat "$SQ/state/agent-qc/project"; "${SE[@]}" "$BIN/agent-qc" release --project one >/dev/null 2>&1; cat "$SQ/state/agent-qc/project"; qdirs | head -1; ls "$SQ/state/agent-qc" | grep -c 'project\.')" "two
+two
+agent-qc-one agent-qc
+0"
 # a listener qc didn't start on a QC port (the human's dev server) is never stopped without --force
 listen() { (cd "$1" && exec python3 -m http.server "$2" --bind 127.0.0.1 >/dev/null 2>&1) & LPID=$!
   for _ in $(seq 1 50); do ss -ltnH "sport = :$2" | grep -q . && return 0; sleep 0.1; done; }

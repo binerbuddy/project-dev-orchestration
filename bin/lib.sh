@@ -624,6 +624,17 @@ identity_wrapper() {
   return 0
 }
 
+# pdo_agent_qc_dir [claim]: this project's agent-QC state folder (the rule: pdo_config.agent_qc_dir)
+pdo_agent_qc_dir() {
+  local own="$PDO_STATE_DIR/agent-qc-$PDO_PROJECT" old="$PDO_STATE_DIR/agent-qc" owner="" tmp
+  if [[ -d "$own" || ! -d "$old" ]]; then printf '%s' "$own"; return 0; fi
+  if [[ "${1:-}" == claim && ! -e "$old/project" ]]; then
+    tmp="$old/project.$$"; echo "$PDO_PROJECT" >"$tmp"; ln "$tmp" "$old/project" 2>/dev/null || true; rm -f "$tmp"
+  fi
+  if [[ -e "$old/project" ]]; then owner="$(tr -d '[:space:]' <"$old/project")"; fi
+  if [[ -z "$owner" || "$owner" == "$PDO_PROJECT" ]]; then printf '%s' "$old"; else printf '%s' "$own"; fi
+}
+
 # launch_agent <pane_id> <trusted_dir> <name> <model> <prompt> [extra agent args...]
 # Starts the agent CLI (AGENT_CLI; only `claude` is supported today) in a herdr pane with Remote
 # Control on, and waits until it is ready. This is the one seam for supporting other CLIs.

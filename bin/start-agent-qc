@@ -36,9 +36,9 @@ if (( STAND_ALIVE )); then
   # alive but idle, nothing in progress, no question on screen, and no tick for 90 min (each tick
   # runs `agent-qc next`, which touches the heartbeat; idle ticks are at most 30 min apart): its
   # /loop has ended
-  HB="$PDO_STATE_DIR/agent-qc/heartbeat"
+  QC_STATE="$(pdo_agent_qc_dir)" HB="$(pdo_agent_qc_dir)/heartbeat"
   age=$(( $(date +%s) - $(stat -c %Y "$HB" 2>/dev/null || echo 0) ))
-  if [[ "$STAND_STATUS" == idle && ! -f "$PDO_STATE_DIR/agent-qc/in-progress.json" ]] && (( age > 5400 )) \
+  if [[ "$STAND_STATUS" == idle && ! -f "$QC_STATE/in-progress.json" ]] && (( age > 5400 )) \
      && ! herdr pane read "$STAND_PANE" | tail -40 | grep -qE "Enter to select|Do you want to proceed"; then
     herdr agent prompt "$STAND_PANE" "$LOOP" >/dev/null
     echo "QC Agent was idle in $STAND_WHERE; restarted $LOOP"

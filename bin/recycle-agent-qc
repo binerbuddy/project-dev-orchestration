@@ -11,7 +11,7 @@
 # question, or the turn hasn't ended within 30 min. AGENT_QC_RECYCLE=0 turns it off.
 # One run at a time per project: a second one while another waits is skipped. If the agent still
 # hasn't exited after RECYCLE_EXIT_WAIT seconds (default 30), it backs out of the exit dialog ("Stay").
-# Log: $PDO_STATE_DIR/agent-qc/recycle.log
+# Log: recycle.log in the project's agent-QC state folder ($PDO_STATE_DIR/agent-qc-<project>)
 set -euo pipefail
 HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 die() { echo "recycle-agent-qc: $*" >&2; exit 1; }
@@ -32,7 +32,7 @@ pdo_resolve_project "$PROJECT"
 # shellcheck source=/dev/null
 HERE="$PDO_ENV_DIR" source "$PDO_ENV_FILE"; pdo_finalize
 [[ "${AGENT_QC_RECYCLE:-1}" != 0 ]] || { echo "recycle is off (AGENT_QC_RECYCLE=0)"; exit 0; }
-STATE="$PDO_STATE_DIR/agent-qc"; mkdir -p "$STATE"
+STATE="$(pdo_agent_qc_dir claim)"; mkdir -p "$STATE"
 LOG="$STATE/recycle.log"
 if [[ $FG -eq 0 ]]; then
   setsid -f "$0" "${ARGS[@]}" --foreground </dev/null >>"$LOG" 2>&1

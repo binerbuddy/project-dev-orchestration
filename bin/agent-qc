@@ -34,8 +34,8 @@ first, and the orchestrator has the command agent wrap up then. The human's late
 Comment markers (the skill posts the comments; this script counts them):
   <!-- agent-qc:findings round=N -->   heading "Agent QC findings (round N)"
   <!-- agent-qc:pass -->               the pass classification comment
-State: $PDO_STATE_DIR/agent-qc/in-progress.json (marker), outcomes.jsonl (one line per verdict),
-heartbeat (touched by every `next`).
+State: $PDO_STATE_DIR/agent-qc-<project>/ (or the older agent-qc/, for the project its file "project" names):
+in-progress.json (marker), outcomes.jsonl (one line per verdict), heartbeat (touched by every `next`).
 """
 import argparse
 import json
@@ -71,7 +71,7 @@ def gh(*args, check=True):
 
 
 def state(cfg):
-    d = os.path.join(cfg["state_dir"], "agent-qc")
+    d = pdo_config.agent_qc_dir(cfg, claim=True)
     os.makedirs(d, exist_ok=True)
     return d
 
