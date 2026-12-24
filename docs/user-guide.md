@@ -208,6 +208,7 @@ start yourself (not dispatched) finds the engine through `pdo` on PATH, else thr
 | `intake-submit [--checked <#n\|none>] "<ws>" "<report>"` | queue a defect report for intake (only what clears the reporting bar) |
 | `file-issue`, `claim`, `board-status` | board and issue helpers |
 | `claim --release <repo> <n> [--unassign]` | take a claim's `managed-by:` label off by hand (finished agents release on their own) |
+| `agent-meta keep-open <repo> <n> --reason "…"` | never pause, hibernate, or close out this agent (one session that makes several PRs); it holds a slot until `--off` |
 | `pr-agent <pr#>`, `pr-priority`, `shots <pr#>`, `agent-meta backfill` | PR helpers |
 | `project-env [KEY]` / `project-env --board` | the current project's resolved settings / the board's ids (live) |
 | `with-gh-user --user <login> <cmd>` | run one command (`gh …`, `git push …`) as that GitHub login, without switching the account |

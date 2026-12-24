@@ -204,7 +204,8 @@ ran still fire once, computed against the last saved snapshot.
 - **Hibernation is automatic and token-free.** The watcher runs `pdo hibernate` for agents idle at
   `ready for QC` for 5+ min with no question pending. Never close a parked agent's tab yourself:
   it skips the process cleanup and metadata. Hibernated agents show `hibernated`, stay under QC, hold
-  no slot. Reach any parked agent with `pdo resume-agent`, never `herdr agent prompt`.
+  no slot. Reach any parked agent with `pdo resume-agent`, never `herdr agent prompt`. An agent marked
+  `pdo agent-meta keep-open` (one session, several PRs) is never paused or closed out and holds its slot: leave it be.
 - **An agent waiting on the human is paused automatically.** A question menu or a gate (`awaiting-ux-gate`,
   `awaiting-decision`) stays live in its slot for `QUESTION_GRACE_MIN` (default 60) so a quick answer lands in the
   tab; a desk gate (`gate enter --desk`: the human answers live at the tab) never pauses. An agent with idle_reason

@@ -35,7 +35,8 @@ bin/resume-agent brings it back (`claude --resume <session_id>`) and clears hibe
                 PR (likely-fixed confirmed, won't-fix). Same cleanup; the session is kept, and the
                 issue's managed-by claim label is removed (bin/claim --release). Plain hibernation
                 (still in progress) keeps the label.
---force         skip the git check below (bin/shutdown: the human is stopping everything).
+--force         skip the git check below and a keep-open mark (bin/shutdown: the human is stopping everything).
+                Without it, an agent marked `agent-meta keep-open` is refused (exit 3).
 --dry-run       print what would be stopped or closed, and change nothing.
 
 Every mode first refuses (exit 3) while the agent's worktree has a rebase, merge, cherry-pick or
@@ -200,6 +201,9 @@ def main():
     meta = json.load(open(meta_file, encoding="utf-8"))
     if meta.get("hibernated_at") and not a.servers_only:
         die(f"{a.repo}#{a.number} is already hibernated")
+    if meta.get("keep_open") and not (a.servers_only or a.force):
+        die(f"{a.repo}#{a.number} is kept open: {meta['keep_open'].get('reason')} "
+            f"(`pdo agent-meta keep-open {a.repo} {a.number} --off` ends that)", 3)
     session = meta.get("session_id") or ""
     worktree = meta.get("worktree") or meta.get("cwd") or ""
     if worktree in roots.values():  # an adopted agent sitting in the repo root: never sweep the whole root

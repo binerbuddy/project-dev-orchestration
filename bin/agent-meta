@@ -6,12 +6,20 @@ Usage: agent-meta backfill [--project P]
 For every herdr agent labelled "<Repo>-<n> <brief>" (a tab in its manager's home, or an old-layout
 workspace), fills in (never overwrites) name, workspace/tab/pane, Claude session id, cwd, branch and
 worktree.
+
+       agent-meta keep-open <repo> <issue#> --reason "<why>" [--project P]
+       agent-meta keep-open <repo> <issue#> --off [--project P]
+For one session that makes several PRs in a row: the watcher never pauses, hibernates or closes out the agent, whatever
+its PR or issue says, and bin/hibernate refuses it (except --servers-only, and --force, which a shutdown uses). It counts as
+an active agent for as long as it's open, so it holds a slot. `pdo fleet` shows it. --off when its last PR is up.
 """
+import argparse
 import json
 import os
 import re
 import subprocess
 import sys
+import time
 
 sys.dont_write_bytecode = True  # keep the engine checkout free of __pycache__
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
@@ -26,7 +34,39 @@ def git(cwd, *a):
     return r.stdout.strip() if r.returncode == 0 else ""
 
 
+def keep_open(argv):
+    ap = argparse.ArgumentParser(prog="agent-meta keep-open")
+    ap.add_argument("repo")
+    ap.add_argument("number", type=lambda s: int(s.lstrip("#")))
+    ap.add_argument("--reason")
+    ap.add_argument("--off", action="store_true")
+    ap.add_argument("--project")
+    a = ap.parse_args(argv)
+    reason = " ".join((a.reason or "").split())
+    if a.off == bool(reason):
+        ap.error('give --reason "<why>", or --off')
+    cfg = pdo_config.load(a.project, "agent-meta")
+    if a.repo not in cfg["repo_root"]:
+        sys.exit(f"agent-meta: {a.repo} isn't one of project {cfg['project']}'s repos")
+    f = os.path.join(cfg["state_dir"], "agents", f"{a.repo}-{a.number}.json")
+    if not os.path.exists(f):
+        sys.exit(f"agent-meta: no record of {a.repo}#{a.number} (`pdo agent-meta backfill` first)")
+    with pdo_config.meta_lock(cfg["state_dir"], a.repo, a.number):
+        with open(f, encoding="utf-8") as fh:
+            meta = json.load(fh)
+        if a.off:
+            meta.pop("keep_open", None)
+        else:
+            meta["keep_open"] = {"reason": reason, "at": int(time.time())}
+        with open(f + ".tmp", "w", encoding="utf-8") as fh:
+            json.dump(meta, fh, indent=1)
+        os.replace(f + ".tmp", f)
+    print(f"agent-meta: {a.repo}#{a.number} " + ("follows the normal rules again" if a.off else f"is kept open: {reason}"))
+
+
 def main():
+    if sys.argv[1:2] == ["keep-open"]:
+        return keep_open(sys.argv[2:])
     if sys.argv[1:2] in (["-h"], ["--help"]):
         print(__doc__)
         return

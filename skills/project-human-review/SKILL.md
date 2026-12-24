@@ -106,7 +106,8 @@ and stop here (step 5).
    ```
 
    Exit 3: have the human answer the pending question, then retry.
-4. **Close its tab when the wrap-up is done.** Run
+4. **Close its tab when the wrap-up is done,** unless it is marked keep-open (`pdo fleet` lists those under "kept
+   open"): that session is already on its next PR. Run
    `herdr agent wait <pane_id> --until idle --until done --timeout 3600000` in the background (Claude
    Code: `run_in_background: true`). When it returns, run `pdo pr-agent <N>`:
    - `question_pending` false and the screen tail contains `wrap-up done`: close the agent's tab

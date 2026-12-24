@@ -324,6 +324,10 @@ watcher).
   for its interval plus an hour while not working (the orchestrator's watcher snapshot, the QC Agent's and Design
   Lead's heartbeat files, each against the loop's own transcript, whichever is newer). `pdo fleet` puts each first
   in the waiting list as `loop down: <workspace>: <reason>` with the fix; sysreport prints them. Read-only.
+- **Keep-open agents (2026-12-23).** The watcher takes a PR's `ready for QC`, pass, or merge as the end of its agent's work,
+  which is wrong for one session that makes several PRs in a row. `pdo agent-meta keep-open` marks its record: `bin/watch`
+  then never pauses, hibernates, or closes it out, `bin/hibernate` refuses it (a shutdown's `--force` still works), and it
+  counts as active, never parked, because it holds memory and keeps working. PR events still fire. `pdo fleet` names it.
 - **Merge plan (2026-12-23).** `bin/merge-plan` keeps one ordered plan per project (`$PDO_STATE_DIR/<project>-merge-plan.json`,
   written only by `set` and `passed`) and the last GitHub check beside it. A PR is `ready` only when GitHub was read and it is
   open, not a draft, at the reviewed commit, merging into the planned branch, free of conflicts, with its required checks

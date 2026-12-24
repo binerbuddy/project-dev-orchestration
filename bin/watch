@@ -348,6 +348,9 @@ def agents(org, repos, prev):
         decision_gate = "awaiting-decision" in issue_labels and status != "working"
         parked = bool(pr and pr["state"] == "OPEN" and PARKED_LABELS & set(pr["labels"])) \
             or likely_fixed or design_ready or ux_gate or decision_gate or "on-hold" in issue_labels or issue.get("state") == "closed"
+        kept = meta.get("keep_open")  # one session, several PRs in a row: a finished PR isn't the end of its work
+        if kept and pane:
+            parked = False
         idle_min = int((time.time() - changed_at) / 60)
         if meta.get("hibernated_at") and pane:  # resumed by hand; resume-agent normally clears this
             meta["hibernated_at"] = meta["paused"] = None
@@ -367,7 +370,7 @@ def agents(org, repos, prev):
             "session_id": meta.get("session_id"), "hibernated": False,
             "wrapup_done": finished_marker(tail), "issue_state": issue.get("state"),
             "worktree": meta.get("worktree") or meta.get("cwd"), "on_hold": "on-hold" in issue_labels,
-            "decision_gate": decision_gate, "gate": meta.get("gate"), "lane": meta.get("lane"),
+            "decision_gate": decision_gate, "gate": meta.get("gate"), "lane": meta.get("lane"), "keep_open": kept,
             # a refused --pause isn't retried until the screen changes
             "pause_refused": old.get("pause_refused") if old.get("digest") == digest else None,
         }
@@ -535,7 +538,7 @@ def classify(a):
         why = "question"
     elif a.get("design_lead_held"):
         why = "design lead question"
-    elif finished(a):
+    elif finished(a) and not a.get("keep_open"):
         why = "finished-should-close"
     elif hold:
         why = "unpushed"
@@ -583,13 +586,13 @@ def pause_reason(a):
     """The --pause reason for a live agent waiting on the human, or None. A question menu or a gate
     keeps its slot QUESTION_GRACE_MIN, so a quick answer lands live in the tab; then it is paused
     with the question kept (pdo questions lists it; an answer resumes it first). A desk gate
-    (at_desk) never pauses, and neither does a question handed to the Design Lead (its answer comes
+    (at_desk) or one marked `agent-meta keep-open` never pauses, and neither does a question handed to the Design Lead (its answer comes
     by peer message). Gates wait while the agent has unpushed work: its prototype must be on the PR
     branch for the human to see it once its own dev stack is gone. Parked and blocked agents pause
     after PAUSE_GRACE_MIN."""
     if a.get("hibernated") or not a.get("session_id") or a["unchanged_min"] < PAUSE_GRACE_MIN or a.get("pause_refused"):
         return None
-    if at_desk(a):
+    if at_desk(a) or a.get("keep_open"):
         return None
     waited = a["unchanged_min"] >= QUESTION_GRACE_MIN
     gate = "ux-gate" if a.get("ux_gate") else "decision" if a.get("decision_gate") else None
@@ -635,7 +638,7 @@ def auto_hibernate(project, ag, closeout_only=False):
                 ev.append({"type": "hibernate_failed", "agent": k, "detail": f"--pause {reason}: " + r.stderr.strip()[:200]})
             continue
         if (a.get("hibernated") or a["status"] not in ("idle", "done") or a["question_pending"]
-                or not a.get("session_id")):
+                or not a.get("session_id") or a.get("keep_open")):
             continue
         # QC passed and the agent printed its wrap-up marker: its final turn has ended, so no idle
         # grace. Snapshots taken an hour apart (no background watcher) rarely match: idle recaps and
@@ -1159,7 +1162,7 @@ def snapshot(project, prev):
         reviews, review_since, review_seen = review_feedback(prev, polled_at)
     else:  # no fresh review data: keep the cursor so nothing is skipped
         reviews, review_since, review_seen = [], prev.get("review_since"), prev.get("review_seen", [])
-    active = [k for k, v in ag.items() if not v["parked"] and not v["merged"] and v["status"] != "gone"]
+    active = [k for k, v in ag.items() if not v["parked"] and (not v["merged"] or v.get("keep_open")) and v["status"] != "gone"]
     u = usage()
     over = (u.get("weekly") or 0) >= WEEKLY_CEILING or (u.get("five_hour") or 0) >= FIVE_HOUR_CEILING
     cap = pr_cap(project, org, repos)

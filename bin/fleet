@@ -513,8 +513,10 @@ def project_view(cfg, workspaces, agents_by_ws, herdr_ok, gh_facts, run_queue, s
         sa = snap_agents.get(key, {})
         is_parked = bool(pr and {labels_ready, labels_done} & set(pr["labels"])) \
             or (key in gate_keys and status != "working") or bool(sa.get("parked") and status != "working")
+        kept = meta.get("keep_open")  # never paused or closed out by the watcher (bin/agent-meta keep-open)
+        is_parked = is_parked and not kept
         row = {"agent": key, "workspace": label, "status": status, "self_managed": m.group(1) in self_managed,
-               "pr": pr["number"] if pr else None}
+               "pr": pr["number"] if pr else None, "keep_open": (kept or {}).get("reason")}
         if sa.get("idle_reason") and status != "working":  # the watcher's last word on why it's idle
             idle.append(dict(row, why=sa["idle_reason"], hours=sa.get("idle_hours"), detail=sa.get("git_hold"),
                              owner=(cfg.get("repo_manager") or {}).get(m.group(1)) if row["self_managed"] else None))
@@ -1112,6 +1114,9 @@ def text_report(r, only):
         if ag.get("idle"):
             print("  idle: " + "; ".join(f"{x['workspace']} ({x['why']}" + (f", {x['hours']:g}h" if x.get("hours") is not None else "") + ")"
                                         for x in ag["idle"]))
+        kept = [x for x in ag["active"] + ag["self_managed"] if x.get("keep_open")]
+        if kept:
+            print("  kept open (never paused or closed out): " + "; ".join(f"{x['workspace']} ({x['keep_open']})" for x in kept))
         if ag["parked"]:
             print(f"  parked {len(ag['parked'])}: {nm(ag['parked'])}")
         hw = [x for x in ag["hibernated"] if x["open_pr"]]

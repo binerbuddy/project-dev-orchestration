@@ -1173,6 +1173,34 @@ ag = {"a": agent(1, [w.QC_DONE], True), "b": agent(2, [w.QC_DONE], True, status=
 print(sorted((e["agent"], e["type"]) for e in w.auto_hibernate("acme", ag)))
 PY
 )" "[('a', 'closed_out'), ('e', 'hibernated')]"
+# keep-open: one session that makes several PRs in a row
+KO="$T/keepopen"; mkdir -p "$KO/agents"
+echo '{"repo":"widget","number":7,"name":"widget-7 phases","session_id":"s","branch":"feat/7"}' >"$KO/agents/widget-7.json"
+ko() { env PDO_STATE_DIR="$KO" "$BIN/agent-meta" keep-open widget "$@" --project acme 2>&1; }
+ko 7 >/dev/null; eq "keep-open: needs a reason or --off" "$?" 2
+has "keep-open: an unknown agent is an error" "$(ko 99 --reason x)" "no record of widget#99"
+has "keep-open: set" "$(ko 7 --reason "seven PRs from one session")" "is kept open: seven PRs"
+for m in "" --closed-out "--pause question"; do
+  out="$(PDO_STATE_DIR="$KO" "$BIN/hibernate" widget 7 --project acme $m 2>&1)"; eq "hibernate ${m:-(default)}: refuses a kept-open agent" "$? $(grep -c 'is kept open: seven PRs' <<<"$out")" "3 1"
+done
+eq "watch: a kept-open agent is neither paused, hibernated, nor closed out; without the mark each one is" "$(python3 - "$BIN/watch" <<'PY'
+import importlib.machinery, importlib.util, sys, types
+spec = importlib.util.spec_from_loader("watch", importlib.machinery.SourceFileLoader("watch", sys.argv[1]))
+w = importlib.util.module_from_spec(spec); spec.loader.exec_module(w)
+w.subprocess.run = lambda *a, **k: types.SimpleNamespace(returncode=0, stdout="ok", stderr="")
+def fleet(kept):
+    def agent(n, state, labels=(), **k):
+        return {"repo": "widget", "number": n, "status": "idle", "question_pending": False, "session_id": "s", "unchanged_min": 600, "wrapup_done": False,
+                "pr": {"state": state, "labels": list(labels)}, "keep_open": {"reason": "x"} if kept else None, **k}
+    return {"ready": agent(1, "OPEN", [w.QC_READY]), "merged": agent(2, "MERGED"), "passed": agent(3, "OPEN", [w.QC_DONE], wrapup_done=True),
+            "closed": agent(4, None, issue_state="closed"), "asks": agent(5, "OPEN", question_pending=True), "hold": agent(6, "OPEN", on_hold=True)}
+for kept in (True, False):
+    ag = fleet(kept)
+    print(len(w.auto_hibernate("acme", ag)), len(w.auto_hibernate("acme", fleet(kept), closeout_only=True)), end=" ")
+a = fleet(True)["merged"]; w.classify(a); print(a["idle_reason"])
+PY
+)" "0 0 6 5 idle"
+ko 7 --off >/dev/null; eq "keep-open --off: the record is as before" "$(jq -c 'has("keep_open")' "$KO/agents/widget-7.json")" false
 eq "watch: idle reasons and long stalls" "$(python3 - "$BIN/watch" <<'PY'
 import importlib.machinery, importlib.util, sys
 spec = importlib.util.spec_from_loader("watch", importlib.machinery.SourceFileLoader("watch", sys.argv[1]))
