@@ -3190,5 +3190,79 @@ echo '{' >"$MP/state/acme-merge-plan.json"; mp "$BIN/merge-plan" --json --projec
 check "merge-plan never merges: gh pr merge appears only in the text it prints" bash -c '[[ "$(grep -c "\"pr\", \"merge\"\|\[\"gh\", \"pr\"" "$0")" == 0 ]]' "$BIN/merge-plan"
 check "merge-plan: nothing ran from a title" test ! -e "$HOME/pwned"
 
+# GitHub reads: one query for many issues, with single reads only as the fallback
+RD="$T/reads"; mkdir -p "$RD/agents"; echo '{"repo":"widget","number":3,"hibernated_at":1}' >"$RD/agents/widget-3.json"; echo '{' >"$RD/agents/bad.json"
+eq "watch: one query reads every agent's issue; a missing one is read alone, an old answer is never kept" "$(python3 - "$BIN/watch" "$RD" <<'PY'
+import importlib.machinery, importlib.util, json, sys, types
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_loader("watch", importlib.machinery.SourceFileLoader("watch", sys.argv[1]))
+w = importlib.util.module_from_spec(spec); spec.loader.exec_module(w)
+w.STATE_DIR = sys.argv[2]
+calls, answer, code = [], {}, 1
+def gh(args, **k):
+    calls.append("graphql" if args[2] == "graphql" else args[2])
+    return types.SimpleNamespace(stdout=json.dumps(answer) if answer else "", returncode=code)
+w.subprocess = types.SimpleNamespace(run=gh, TimeoutExpired=w.subprocess.TimeoutExpired)
+w.run = lambda args, **k: calls.append(args[2]) or json.dumps({"state": "closed", "labels": [], "updated_at": "t9"})
+x = lambda s, *l: {"state": s, "updatedAt": "t1", "labels": {"nodes": [{"name": n} for n in l]}}
+answer = {"data": {"repository": {"i1": x("OPEN", "on-hold"), "i2": None, "i3": x("CLOSED")}}, "errors": [{"type": "NOT_FOUND"}]}
+slots = [{"name": "widget-1 parser"}, {"name": "widget-2 gone"}, {"name": "other-9 x"}, {"name": None}]
+w.load_issues("acme", ["widget"], slots)
+print([w.issue_facts("acme", "widget", n)["state"] for n in (1, 2, 3)], w.issue_facts("acme", "widget", 1)["labels"], calls)
+answer = {}; calls.clear()
+w.load_issues("acme", ["widget"], slots)
+print(w.issue_facts("acme", "widget", 1)["state"], calls)
+PY
+)" "['open', 'closed', 'closed'] ['on-hold'] ['graphql', 'repos/acme/widget/issues/2']
+closed ['graphql', 'repos/acme/widget/issues/1']"
+eq "watch: comments are read again only when the issue or its PR changed, and always after a failed read" "$(python3 - "$BIN/watch" <<'PY'
+import importlib.machinery, importlib.util, json, sys
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_loader("watch", importlib.machinery.SourceFileLoader("watch", sys.argv[1]))
+w = importlib.util.module_from_spec(spec); spec.loader.exec_module(w)
+w.pdo_config.posted_by_agent = lambda *a, **k: False
+n, out = [0], ["[]"]
+def run(args, **k):
+    n[0] += 1
+    return out[0]
+w.run = run
+def C(at, pr=None, since=1):
+    before = n[0]
+    w.ISSUES.clear()
+    if at:
+        w.ISSUES[("widget", 1)] = {"updated_at": at}
+    try:
+        r = w.human_comment("acme", "widget", 1, pr, since)
+    except LookupError:
+        r = "failed"
+    return (r["detail"] if isinstance(r, dict) else r, n[0] - before)
+print(C("t1"), C("t1"))
+out[0] = json.dumps([{"url": "u", "body": "Use A", "created_at": "2030-01-01T00:00:00Z"}])
+print(C("t2"), C("t2"), C("t2", since=2), C("t2", {"number": 5, "updated_at": "p1"}), C("t2", {"number": 5, "updated_at": "p2"}))
+print(C(None), C(None))
+out[0] = ""; print(C("t3"), C("t3"))
+PY
+)" "(None, 1) (None, 0)
+('Use A', 1) ('Use A', 0) ('Use A', 1) ('Use A\\n\\nUse A', 2) ('Use A\\n\\nUse A', 2)
+('Use A', 1) ('Use A', 1)
+('failed', 1) ('failed', 1)"
+eq "queue: one query per repo finds what the blockers hold up; REST only when it fails" "$(python3 - "$BIN" <<'PY'
+import importlib.machinery, importlib.util, json, sys, types
+sys.dont_write_bytecode = True; sys.path.insert(0, sys.argv[1]); sys.argv = ["queue"]
+spec = importlib.util.spec_from_loader("queue_", importlib.machinery.SourceFileLoader("queue_", sys.path[0] + "/queue"))
+q = importlib.util.module_from_spec(spec); spec.loader.exec_module(q)
+calls, answer = [], {}
+q.subprocess = types.SimpleNamespace(run=lambda a, **k: calls.append(a[2]) or types.SimpleNamespace(stdout=json.dumps(answer), returncode=0))
+q.sh = lambda *a, **k: calls.append(a[2]) or "docs 8\n"
+node = lambda n, repo, s="OPEN": {"number": n, "state": s, "repository": {"nameWithOwner": repo}}
+rows = [{"repo": "widget", "number": 1, "blocking": 1}, {"repo": "widget", "number": 2, "blocking": 2}, {"repo": "widget", "number": 3, "blocking": 0}]
+answer = {"data": {"repository": {"i1": {"blocking": {"nodes": [node(4, "acme/widget"), node(5, "acme/widget", "CLOSED")]}}, "i2": {"blocking": {"nodes": [node(6, "acme/docs")]}}}}}
+print(q.blocking_targets("acme", rows), calls); calls.clear()
+answer = {"data": None}
+print(q.blocking_targets("acme", rows), len(calls))
+PY
+)" "{('widget', 1): [('widget', 4)], ('widget', 2): [('docs', 6)]} ['graphql']
+{('widget', 1): [('docs', 8)], ('widget', 2): [('docs', 8)]} 3"
+
 echo "smoke: $PASS passed, $FAIL failed"
 [[ $FAIL -eq 0 ]]

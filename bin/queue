@@ -167,12 +167,7 @@ def inherit_priority(org, rows):
     exclusion (it would run otherwise); applied transitively, so Z blocks A blocks B lifts Z.
     """
     by_key = {(r["repo"], r["number"]): r for r in rows}
-    blocks = {}
-    for r in rows:
-        if r["blocking"]:
-            raw = sh("gh", "api", f"repos/{org}/{r['repo']}/issues/{r['number']}/dependencies/blocking",
-                     "--jq", r'.[] | select(.state == "open") | "\(.repository_url | split("/") | .[-1]) \(.number)"')
-            blocks[(r["repo"], r["number"])] = [(ln.split()[0], int(ln.split()[1])) for ln in raw.splitlines() if ln.strip()]
+    blocks = blocking_targets(org, rows)
 
     def wants_to_run(r):
         return all(x.startswith("blocked-by:") for x in r["excluded"])
@@ -206,14 +201,13 @@ def inherit_priority(org, rows):
 BLOCKERS_Q = """query blockers($o:String!,$r:String!){repository(owner:$o,name:$r){%s}}"""
 
 
-def blocker_refs(org, repo, numbers):
-    """{number: [ref of each OPEN native blocker]} for issues whose dependency summary says they are
-    blocked, read in one GraphQL query per 50 issues (aliases; ~1 point each). None when the read
-    fails (the caller falls back to the summary's count)."""
+def dependency_nodes(org, repo, numbers, field):
+    """{number: its OPEN native dependencies as (owner, repo, number)}, read in one GraphQL query per 50 issues
+    (aliases; ~1 point each). field: blockedBy or blocking. None when the read fails."""
     out = {}
     nums = sorted(set(numbers))
     for i in range(0, len(nums), 50):
-        part = " ".join(f"i{n}: issue(number:{n}){{blockedBy(first:20){{nodes{{number state repository{{nameWithOwner}}}}}}}}"
+        part = " ".join(f"i{n}: issue(number:{n}){{{field}(first:20){{nodes{{number state repository{{nameWithOwner}}}}}}}}"
                         for n in nums[i:i + 50])
         r = subprocess.run(["gh", "api", "graphql", "-f", f"query={BLOCKERS_Q % part}", "-F", f"o={org}", "-F", f"r={repo}"],
                            capture_output=True, text=True)
@@ -224,15 +218,36 @@ def blocker_refs(org, repo, numbers):
         if not data:  # a repo this login can't see: GraphQL returns null with an error
             return None
         for n in nums[i:i + 50]:
-            nodes = ((data.get(f"i{n}") or {}).get("blockedBy") or {}).get("nodes") or []
-            refs = []
-            for b in nodes:
-                if b.get("state") != "OPEN":
-                    continue
-                owner, _, name = (b.get("repository") or {}).get("nameWithOwner", "/").partition("/")
-                refs.append(pdo_config.ref(CFG, name, b["number"]) if owner.lower() == org.lower()
-                            else f"{owner}/{name}#{b['number']}")
-            out[n] = refs
+            if field == "blocking" and not data.get(f"i{n}"):
+                return None  # an answer without this issue: ask REST instead
+            nodes = ((data.get(f"i{n}") or {}).get(field) or {}).get("nodes") or []
+            out[n] = [((b.get("repository") or {}).get("nameWithOwner", "/").partition("/")[::2] + (b["number"],))
+                      for b in nodes if b.get("state") == "OPEN"]
+    return out
+
+
+def blocker_refs(org, repo, numbers):
+    """{number: [ref of each OPEN native blocker]} for issues whose dependency summary says they are blocked.
+    None when the read fails (the caller falls back to the summary's count)."""
+    got = dependency_nodes(org, repo, numbers, "blockedBy")
+    return got and {n: [pdo_config.ref(CFG, name, num) if owner.lower() == org.lower() else f"{owner}/{name}#{num}"
+                        for owner, name, num in deps] for n, deps in got.items()}
+
+
+def blocking_targets(org, rows):
+    """{(repo, number): [(repo, number) of each open issue it blocks]} for the rows that block any: one query per
+    repo. One REST call per issue is only the fallback: with dozens of blockers it used up the hourly limit."""
+    out = {}
+    for repo in sorted({r["repo"] for r in rows if r["blocking"]}):
+        nums = [r["number"] for r in rows if r["blocking"] and r["repo"] == repo]
+        got = dependency_nodes(org, repo, nums, "blocking")
+        for n in nums:
+            if got is not None:
+                out[(repo, n)] = [(name, num) for _, name, num in got[n]]
+                continue
+            raw = sh("gh", "api", f"repos/{org}/{repo}/issues/{n}/dependencies/blocking",
+                     "--jq", r'.[] | select(.state == "open") | "\(.repository_url | split("/") | .[-1]) \(.number)"')
+            out[(repo, n)] = [(ln.split()[0], int(ln.split()[1])) for ln in raw.splitlines() if ln.strip()]
     return out
 
 

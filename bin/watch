@@ -270,6 +270,50 @@ def lead_comment(body):
                      or re.match(r"^[\s#*>_]*(?:From\s+)?(?:" + "|".join(map(re.escape, sorted(names))) + ")", first) and names))
 
 
+ISSUES = {}  # (repo, number) -> {state, labels, updated_at}, read together at the start of each poll
+
+
+def load_issues(org, repos, slots):
+    """Read every tracked agent's issue in one GraphQL query per 50 (one point or so each), instead of a REST
+    call per agent and poll. One that isn't in the answer is read on its own (issue_facts)."""
+    want = {}
+    names = [re.match(r"^(\S+)-(\d+) ", s["name"] or "") for s in slots]
+    d = os.path.join(STATE_DIR, "agents")
+    for f in os.listdir(d) if os.path.isdir(d) else []:
+        try:
+            with open(os.path.join(d, f), encoding="utf-8") as fh:
+                m = json.load(fh)
+        except ValueError:
+            continue
+        if m.get("hibernated_at") and not m.get("done_tracking"):
+            names.append(re.match(r"(.+)-(\d+)$", f"{m.get('repo')}-{m.get('number')}"))
+    for m in names:
+        if m and m[1] in repos:
+            want.setdefault(m[1], set()).add(int(m[2]))
+    for repo in repos:
+        for k in [k for k in ISSUES if k[0] == repo]:
+            del ISSUES[k]
+        nums = sorted(want.get(repo, ()))
+        for i in range(0, len(nums), 50):
+            part = " ".join(f"i{n}: issue(number:{n}){{state updatedAt labels(first:50){{nodes{{name}}}}}}" for n in nums[i:i + 50])
+            try:  # gh fails when one issue is gone, but still prints the others: use what it printed
+                out = subprocess.run(["gh", "api", "graphql", "-f",
+                                      f"query=query issues($o:String!,$r:String!){{repository(owner:$o,name:$r){{{part}}}}}",
+                                      "-F", f"o={org}", "-F", f"r={repo}"], capture_output=True, text=True, timeout=60).stdout
+                got = json.loads(out)["data"]["repository"]
+                for n in nums[i:i + 50]:
+                    x = got.get(f"i{n}")
+                    if x:
+                        ISSUES[(repo, n)] = {"state": x["state"].lower(), "labels": [l["name"] for l in x["labels"]["nodes"]],
+                                             "updated_at": x["updatedAt"]}
+            except (ValueError, KeyError, TypeError, AttributeError, subprocess.TimeoutExpired):
+                continue
+
+
+def issue_facts(org, repo, num):
+    return ISSUES.get((repo, num)) or json.loads(run(["gh", "api", f"repos/{org}/{repo}/issues/{num}", "--jq", ISSUE_JQ]) or "{}")
+
+
 def epoch(iso):
     try:
         return calendar.timegm(time.strptime(iso or "", "%Y-%m-%dT%H:%M:%SZ"))
@@ -326,7 +370,9 @@ def agents(org, repos, prev):
     out = {}
     held = set((pdo_config.design_lead_state(CFG).get("held") or {}) if CFG.get("design_lead") else ())
     # both layouts: a tab labelled "<Repo>-<n> <brief>" in its manager's home, or (old) a workspace
-    for w in sorted(pdo_herdr.slots(), key=lambda x: x["layout"] != "tab"):
+    slots = pdo_herdr.slots()
+    load_issues(org, repos, slots)
+    for w in sorted(slots, key=lambda x: x["layout"] != "tab"):
         m = re.match(r"^(\S+)-(\d+) (.+)$", w["name"] or "")
         if not m or m.group(1) not in repos:
             continue
@@ -354,8 +400,7 @@ def agents(org, repos, prev):
         changed_at = old.get("changed_at", time.time()) if old.get("digest") == digest else time.time()
         status = a.get("agent_status") or ("gone" if not pane else w.get("status") or "unknown")
         question = any(q in tail for q in QUESTION_MARKERS) or status == "blocked"
-        issue = json.loads(run(["gh", "api", f"repos/{org}/{repo}/issues/{num}", "--jq",
-                                ISSUE_JQ]) or "{}")
+        issue = issue_facts(org, repo, num)
         issue_labels = {l.lower() for l in issue.get("labels", [])}
         likely_fixed = "likely-fixed" in issue_labels
         meta = spawn_meta(repo, num)
@@ -445,8 +490,7 @@ def hibernated_agents(org, repos, seen, prev=None):
         if not meta.get("hibernated_at") or repo not in repos or key in seen or meta.get("done_tracking") or foreign_claim(meta):
             continue
         pr = dict(PR_INDEX[(repo, meta["branch"])]) if (repo, meta.get("branch")) in PR_INDEX else None
-        issue = json.loads(run(["gh", "api", f"repos/{org}/{repo}/issues/{num}", "--jq",
-                                ISSUE_JQ]) or "{}")
+        issue = issue_facts(org, repo, num)
         issue_ok = bool(issue.get("state"))  # the lookup failed: no labels known, so none "removed"
         ilabels = {l.lower() for l in issue.get("labels", [])}
         if (pr and pr["state"] in ("MERGED", "CLOSED")) or (issue.get("state") == "closed" and not (pr and pr["state"] == "OPEN")):
@@ -539,12 +583,24 @@ def reply_for(org, repo, num, paused, ilabels, pr, gate=None):
     return None
 
 
+COMMENTS_READ = {}  # (repo, issue) -> (what it and its PR looked like, human_comment's result then)
 COMMENT_BY = {}  # a comment's URL -> posted_by_agent(), checked once
 
 
 def human_comment(org, repo, num, pr, since):
     """The human's comments on the issue or its PR since then (epoch), as a reply with all their text, or None.
-    Never one that the engine, a lead or an agent wrote; one that may be an agent's says so."""
+    Never one that the engine, a lead or an agent wrote; one that may be an agent's says so. A comment changes its
+    issue's or PR's updated_at, so nothing is read again while both stay the same."""
+    at = (ISSUES.get((repo, num)) or {}).get("updated_at")
+    seen = json.dumps([since, at, (pr or {}).get("number"), (pr or {}).get("updated_at")])
+    if at and COMMENTS_READ.get((repo, num), (None,))[0] == seen:
+        return COMMENTS_READ[(repo, num)][1]
+    found = read_comments(org, repo, num, pr, since)
+    COMMENTS_READ[(repo, num)] = (seen, found)
+    return found
+
+
+def read_comments(org, repo, num, pr, since):
     since, found = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(since)), []
     for n in {num, (pr or {}).get("number")} - {None}:
         out = run(["gh", "api", f"repos/{org}/{repo}/issues/{n}/comments?since={since}&per_page=50", "--jq",
