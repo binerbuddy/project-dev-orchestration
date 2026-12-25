@@ -1657,7 +1657,7 @@ except ValueError:
     print("unreadable: an error")
 PY
 )" "[(1, 'decision', 'human', None, False), (2, 'ux', 'label', 'on-hold', False), (3, 'decision', 'human', 'session-gone', False), (4, 'decision', 'human', 'no-agent', False), (5, 'decision', 'human', None, False), (6, 'decision', 'human', None, True)]
-['answered_at', 'blocked', 'by', 'kind', 'number', 'picked_up_at', 'project', 'repo', 'revision', 'text']
+['answered_at', 'blocked', 'by', 'kind', 'number', 'picked_up_at', 'project', 'remote', 'repo', 'revision', 'text']
 unreadable: an error"
 # team priorities: only the human sets one, the lead plans it, and the queue follows once the plan is confirmed
 eq "priority: set, plan, confirm, correct, report, done; refusals and old revisions save nothing" "$(PDO_FLEET_DIR="$T/fleet" python3 - "$BIN" <<'PY'
@@ -2018,19 +2018,19 @@ out="$("$BIN/answer" widget 79 "go with the second layout" --project acme 2>&1)"
 has "answer: a paused agent's reply is recorded for the orchestrator" "$out" '"answer": "recorded"'
 eq "answer: ... in its metadata" "$(jq -r .paused.answer "$T/state/agents/widget-79.json")" "go with the second layout"
 : >"$SMOKE_LOG"
-check "gate enter: a generic name is refused" bash -c '! "$0" enter widget 81 --kind decision --name "design decisions" --question "a? | x | y" --project acme 2>/dev/null' "$BIN/gate"
-check "gate enter: refused without a question" bash -c '! "$0" enter widget 81 --kind decision --name "storage layout" --project acme 2>/dev/null' "$BIN/gate"
+check "gate enter: a generic name is refused" bash -c '! "$0" enter widget 81 --answer desk --kind decision --name "design decisions" --question "a? | x | y" --project acme 2>/dev/null' "$BIN/gate"
+check "gate enter: refused without a question" bash -c '! "$0" enter widget 81 --answer desk --kind decision --name "storage layout" --project acme 2>/dev/null' "$BIN/gate"
 BR=(--context "Rows need a home before the import lands." --option "One table::simple joins" --option "A table per tenant::harder migrations" --recommend "one table::fewer moving parts")
-has "gate: another org's repo is refused" "$("$BIN/gate" enter other/widget 81 --kind ux --name "storage layout" --project acme 2>&1)" "isn't in acme"
-has "gate: a repo the project doesn't have is refused" "$("$BIN/gate" enter nope 81 --kind ux --name "storage layout" --project acme 2>&1)" "isn't one of project acme's repos"
-has "gate: <org>/<repo> works like <repo>" "$("$BIN/gate" enter acme/widget 81 --kind decision --name "decision" --project acme 2>&1)" "doesn't say what is being decided"
-out="$("$BIN/gate" enter widget 81 --kind decision --name "storage layout" --link https://example.com/doc --question "a? | x | y" --project acme 2>&1)"
+has "gate: another org's repo is refused" "$("$BIN/gate" enter other/widget 81 --answer desk --kind ux --name "storage layout" --project acme 2>&1)" "isn't in acme"
+has "gate: a repo the project doesn't have is refused" "$("$BIN/gate" enter nope 81 --answer desk --kind ux --name "storage layout" --project acme 2>&1)" "isn't one of project acme's repos"
+has "gate: <org>/<repo> works like <repo>" "$("$BIN/gate" enter acme/widget 81 --answer desk --kind decision --name "decision" --project acme 2>&1)" "doesn't say what is being decided"
+out="$("$BIN/gate" enter widget 81 --answer desk --kind decision --name "storage layout" --link https://example.com/doc --question "a? | x | y" --project acme 2>&1)"
 eq "gate enter: refused without a brief (exit 2), naming what is missing" "$? $(grep -c 'add-label' "$SMOKE_LOG")" "2 0"
 has "gate enter: ... with the flag to add" "$out" "missing: context, options, recommendation"
-has "gate enter: a bare issue link is refused" "$("$BIN/gate" enter widget 81 --kind decision --name "storage layout" "${BR[@]}" --link https://github.com/acme/widget/issues/81 --question "a? | x | y" --project acme 2>&1)" "the link is the whole issue or PR"
-has "gate enter: the recommendation must name an option" "$("$BIN/gate" enter widget 81 --kind decision --name "storage layout" "${BR[@]}" --recommend "sharded::why" --link https://example.com/doc --question "a? | x | y" --project acme 2>&1)" "missing: recommendation"
-check "gate enter: an option needs its consequence" bash -c '! "$0" enter widget 81 --kind decision --name "storage layout" --option "One table" --project acme 2>/dev/null' "$BIN/gate"
-out="$(NOTIFY_CMD="$T/notify" "$BIN/gate" enter widget 81 --kind decision --name "storage layout" --link https://example.com/doc "${BR[@]}" \
+has "gate enter: a bare issue link is refused" "$("$BIN/gate" enter widget 81 --answer desk --kind decision --name "storage layout" "${BR[@]}" --link https://github.com/acme/widget/issues/81 --question "a? | x | y" --project acme 2>&1)" "the link is the whole issue or PR"
+has "gate enter: the recommendation must name an option" "$("$BIN/gate" enter widget 81 --answer desk --kind decision --name "storage layout" "${BR[@]}" --recommend "sharded::why" --link https://example.com/doc --question "a? | x | y" --project acme 2>&1)" "missing: recommendation"
+check "gate enter: an option needs its consequence" bash -c '! "$0" enter widget 81 --answer desk --kind decision --name "storage layout" --option "One table" --project acme 2>/dev/null' "$BIN/gate"
+out="$(NOTIFY_CMD="$T/notify" "$BIN/gate" enter widget 81 --answer desk --kind decision --name "storage layout" --link https://example.com/doc "${BR[@]}" \
   --question "Where do rows live? | One table (Recommended) | A table per tenant" --question "Sync? | Push | Pull" --project acme 2>&1)"
 eq "gate enter: records the brief, the recommendation as the option's own label" "$(jq -c '.gate.brief | [.context, [.options[].label], .recommendation.label, .link]' "$T/state/agents/widget-81.json")" '["Rows need a home before the import lands.",["One table","A table per tenant"],"One table","https://example.com/doc"]'
 check "gate enter: the comment carries the brief" bash -c 'grep -q "Rows need a home" "$0" && grep -q "A table per tenant\*\*: harder migrations" "$0" && grep -q "Recommended: \*\*One table\*\*. fewer moving parts" "$0"' "$SMOKE_LOG"
@@ -2053,7 +2053,7 @@ eq "gate desk: marks the open gate" "$("$BIN/gate" desk widget 81 --project acme
 "$BIN/gate" clear widget 81 --project acme >/dev/null 2>&1
 check "gate desk: refused once the gate is cleared" bash -c '! "$0" desk widget 81 --project acme 2>/dev/null' "$BIN/gate"
 check "gate clear: removes the label" grep -qx "gh issue edit 81 -R acme/widget --remove-label awaiting-decision" "$SMOKE_LOG"
-eq "gate enter --kind ux: needs only context and a link" "$("$BIN/gate" enter widget 81 --kind ux --name "phase 2 map" --question "Approve? | Approve (Recommended) | Changes needed" --context "The map prototype is up." --link "https://example.com/pr#c1" --project acme 2>/dev/null | jq -r .gate) $("$BIN/gate" ask widget 81 --question "Colors? | Warm | Cool" --project acme 2>/dev/null | jq -r .gate)" "entered asked"
+eq "gate enter --kind ux: needs only context and a link" "$("$BIN/gate" enter widget 81 --answer desk --kind ux --name "phase 2 map" --question "Approve? | Approve (Recommended) | Changes needed" --context "The map prototype is up." --link "https://example.com/pr#c1" --project acme 2>/dev/null | jq -r .gate) $("$BIN/gate" ask widget 81 --question "Colors? | Warm | Cool" --project acme 2>/dev/null | jq -r .gate)" "entered asked"
 "$BIN/gate" clear widget 81 --project acme >/dev/null 2>&1
 echo '{"repo":"widget","number":82,"name":"widget-82 old gate","hibernated_at":1,"gate":{"kind":"decision","name":"layout","link":"https://example.com/x","since":1,"questions":[]}}' >"$T/state/agents/widget-82.json"
 eq "gate ask: on a gate with no brief, refused until one is given" "$("$BIN/gate" ask widget 82 --question "q? | a | b" --project acme >/dev/null 2>&1; echo $?) $("$BIN/gate" ask widget 82 --question "q? | a | b" "${BR[@]}" --project acme 2>/dev/null | jq -r .gate)" "2 asked"
@@ -2114,6 +2114,76 @@ q1="$(qrev 89)"; "$BIN/gate" brief widget 89 "${BR[@]}" --link "https://example.
 out="$("$BIN/answer" widget 89 "Accept" --if-revision "$q1" "${GP[@]}" 2>/dev/null)"; rc=$?
 eq "answer --if-revision: a changed question is refused (exit 6), nothing recorded" "$rc $(jq -r .revision <<<"$out" | grep -cx "$(qrev 89)") $(gmeta 89 .paused.answer)" "6 1 null"
 eq "answer --if-revision: the current one is recorded; a repeat is refused" "$("$BIN/answer" widget 89 "Accept" --if-revision "$(qrev 89)" "${GP[@]}" | jq -r .answer) $("$BIN/answer" widget 89 "Other" --if-revision "$(qrev 89)" "${GP[@]}" 2>/dev/null | jq -r .answer) $(gmeta 89 .paused.answer)" 'recorded answered "Accept"'
+# --- answers from a remote device: what may be answered from a phone, who says so, and what the agent gets ---
+# as_tab <tab> <command...>: runs it from a detached process named "claude" whose session belongs to that tab
+mkdir -p "$CC/sessions" "$T/astab"; cp "$(command -v bash)" "$T/astab/claude"
+echo '{"result":{"workspaces":[{"label":"Home","workspace_id":"wR"}]}}' >"$T/rem-ws.json"
+python3 - "$T" <<'PY'
+import json, sys
+names = ["widget-90 pick a layout", "widget-91 asks", "widget-92 other", "Repo Manager (acme)", "CEO"]
+json.dump({"result": {"tabs": [{"label": n, "tab_id": f"t{i}", "workspace_id": "wR", "number": i + 1} for i, n in enumerate(names)]}}, open(sys.argv[1] + "/rem-tabs.json", "w"))
+json.dump({"result": {"agents": [{"agent": "claude", "workspace_id": "wR", "tab_id": f"t{i}", "pane_id": f"wR:p{i}", "agent_status": "idle",
+                                  "agent_session": {"value": "sess " + n}} for i, n in enumerate(names)]}}, open(sys.argv[1] + "/rem-agents.json", "w"))
+PY
+as_tab() {
+  local tab="$1"; shift; rm -f "$T/astab/rc"
+  SMOKE_HERDR_WS="$T/rem-ws.json" SMOKE_HERDR_TABS="$T/rem-tabs.json" SMOKE_HERDR_AGENTS="$T/rem-agents.json" setsid -f "$T/astab/claude" -c '
+    sleep 0.2; printf "{\"sessionId\":\"sess %s\"}" "$1" >"$CLAUDE_CONFIG_DIR/sessions/$$.json"; d="$2"; shift 2
+    "$@" >"$d/out" 2>"$d/err"; rc=$?; rm -f "$CLAUDE_CONFIG_DIR/sessions/$$.json"; echo $rc >"$d/rc.tmp"; mv "$d/rc.tmp" "$d/rc"' x "$tab" "$T/astab" "$@" </dev/null >/dev/null 2>&1
+  for _ in $(seq 300); do [[ -f "$T/astab/rc" ]] && break; sleep 0.1; done
+  cat "$T/astab/out"; return "$(cat "$T/astab/rc")"
+}
+rst() { python3 -c 'import sys, json; sys.path.insert(0, sys.argv[1]); import pdo_config as c; r = c.remote_state(c.load("acme", "t"), json.load(open(sys.argv[2]))); print((r["answer_at"] or {}).get("at"), r["remote"]["allowed"], r["remote"]["why"])' "$BIN" "$GQ/widget-$1.json"; }
+export MANAGER="Repo Manager (acme)"; RM="$MANAGER" ME="widget-90 pick a layout"
+eq "caller: the tab of the session that runs the command, whatever the environment says" "$(as_tab "CEO" env CLAUDE_CONFIG_DIR=/nowhere HERDR_PANE_ID=wR:p3 python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import pdo_herdr; print(pdo_herdr.caller())' "$BIN")" "CEO"
+eq "caller: a session started inside another doesn't pose as a third" "$(as_tab "$ME" bash -c 'printf "{\"sessionId\":\"sess CEO\"}" >"$CLAUDE_CONFIG_DIR/sessions/x"; "$0" -c "cp $CLAUDE_CONFIG_DIR/sessions/x $CLAUDE_CONFIG_DIR/sessions/\$\$.json; python3 -c \"import sys; sys.path.insert(0, sys.argv[1]); import pdo_herdr; print(pdo_herdr.caller())\" $1; :"' "$T/astab/claude" "$BIN")" "$ME"
+gate90() { echo '{"repo":"widget","number":90,"name":"widget-90 pick a layout","session_id":"s90","hibernated_at":100,"gate":{"kind":"'"${1:-decision}"'","name":"layout","link":"https://example.com/x#1","since":50,"questions":[{"question":"Which?","options":[{"label":"A"},{"label":"B"}]}]},"paused":{"reason":"'"${2:-decision}"'","since":100}}' >"$GQ/widget-90.json"; }
+: >"$CC/projects/-w/s90.jsonl"; gate90
+A90=(clear widget 90 --note "Q1=2" --remote "Test phone" "${GP[@]}")
+before="$(cat "$GQ/widget-90.json")"; : >"$SMOKE_LOG"
+"$BIN/gate" "${A90[@]}" --if-revision "$(qrev 90)" >/dev/null 2>&1; rc=$?
+eq "remote: nothing stated -> refused (exit 3), nothing recorded, no label touched" "$rc $([[ "$before" == "$(cat "$GQ/widget-90.json")" ]] && echo same) $(grep -c remove-label "$SMOKE_LOG") $(rst 90)" "3 same 0 None False nobody stated that this question may be answered from a phone"
+eq "gate where: another agent can't say phone, nobody unknown can" "$(as_tab "widget-92 other" "$BIN/gate" where widget 90 --answer phone "${GP[@]}"; echo $?) $(SMOKE_HERDR_WS="$T/rem-ws.json" setsid -w "$BIN/gate" where widget 90 --answer phone "${GP[@]}" >/dev/null 2>&1; echo $?) $(gmeta 90 .answer_at)" "3 3 null"
+eq "gate where: the asking agent may say phone for its own question" "$(as_tab "$ME" "$BIN/gate" where widget 90 --answer phone "${GP[@]}" | jq -c '[.answer_at.at, .answer_at.by, .remote.allowed]')" '["phone","widget-90 pick a layout",true]'
+eq "gate where: anyone may say desk" "$(as_tab "widget-92 other" "$BIN/gate" where widget 90 --answer desk --why "it deletes rows" "${GP[@]}" | jq -c '[.answer_at.at, .answer_at.by, .remote.why]')" '["desk","widget-92 other","it is desk-only: it deletes rows"]'
+"$BIN/gate" "${A90[@]}" --if-revision "$(qrev 90)" >/dev/null 2>&1; rc=$?
+eq "remote: desk only -> refused (exit 3), nothing recorded" "$rc $(gmeta 90 '[.gate.cleared_at, .paused.answer, .answered]')" "3 [null,null,null]"
+eq "gate where: the asking agent can't turn desk into phone" "$(as_tab "$ME" "$BIN/gate" where widget 90 --answer phone "${GP[@]}"; echo $?) $(gmeta 90 .answer_at.at) $(grep -c 'only a lead changes that' "$T/astab/err")" '3 "desk" 1'
+as_tab "$ME" "$BIN/gate" ask widget 90 --replace --question "Reworded? | A | B" "${BR[@]}" --answer phone "${GP[@]}" >/dev/null; rc=$?
+eq "gate ask: ... nor by rewording what someone else said desk for; the question still changes" "$rc $(gmeta 90 '.gate.questions[0].question') $(rst 90 | cut -d' ' -f1,2) $(grep -c 'warning' "$T/astab/err")" '0 "Reworded?" None False 1'
+eq "gate where: a lead turns it into phone" "$(as_tab "$RM" "$BIN/gate" where widget 90 --answer phone "${GP[@]}" | jq -c '[.answer_at.at, .answer_at.by, .remote.allowed]')" '["phone","Repo Manager (acme)",true]'
+r="$(qrev 90)"; "$BIN/gate" brief widget 90 --context "Other words." "${GP[@]}" >/dev/null 2>&1
+eq "remote: a changed question starts over" "$(rst 90)" "None False nobody stated that this question may be answered from a phone"
+eq "remote: an old revision is refused (exit 6), a missing one too, nothing recorded" "$("$BIN/gate" "${A90[@]}" --if-revision "$r" >/dev/null 2>&1; echo $?) $("$BIN/gate" "${A90[@]}" >/dev/null 2>&1; echo $?) $("$BIN/answer" widget 90 x --remote phone "${GP[@]}" >/dev/null 2>&1; echo $?) $(gmeta 90 '[.gate.cleared_at, .paused.answer, .answered]')" "6 1 2 [null,null,null]"
+as_tab "$RM" "$BIN/gate" where widget 90 --answer phone "${GP[@]}" >/dev/null
+eq "remote: taken for exactly this revision, and recorded with the device" "$("$BIN/gate" "${A90[@]}" --if-revision "$(qrev 90)" 2>/dev/null | jq -r .gate) $(gmeta 90 '[.answered.by, .answered.text, .answered.remote.device, (.answered.remote.at > 0), .paused.answer]')" 'cleared ["human","Q1=2","Test phone",true,"Q1=2"]'
+eq "remote: the same answer can't be sent twice" "$("$BIN/gate" "${A90[@]}" --if-revision "$(qrev 90)" >/dev/null 2>&1; echo $?)" 6
+gate90 ux ux-gate; as_tab "$ME" "$BIN/gate" where widget 90 --answer phone "${GP[@]}" >/dev/null
+eq "remote: a UX gate may be answered from a phone" "$(rst 90)" "phone True None"
+"$BIN/gate" desk widget 90 "${GP[@]}" >/dev/null
+eq "remote: ... a desk gate never" "$(rst 90)" "phone False it needs the human at the desk (a desk gate)"
+gate90; as_tab "$ME" "$BIN/gate" where widget 90 --answer phone "${GP[@]}" >/dev/null
+jq -c '.hibernated_at = null | .paused = null' "$GQ/widget-90.json" >"$T/m90" && cp "$T/m90" "$GQ/widget-90.json"
+eq "remote: ... nor while its agent is live" "$(rst 90)" "phone False its agent isn't paused on it, so it is answered in its tab"
+jq -c '.answer_at = "phone"' "$GQ/widget-90.json" >"$T/m90" && cp "$T/m90" "$GQ/widget-90.json"
+eq "remote: a mark that can't be read counts as the desk" "$(rst 90 | cut -d' ' -f1,2)" "None False"
+check "gate enter: refused until it says where it may be answered" bash -c '"$0" enter widget 90 --kind decision --name "storage layout" --question "a? | x | y" "$@" --project acme 2>&1 | grep -q -- "--answer desk"' "$BIN/gate" "${BR[@]}"
+# a plain question, and the line in what the agent gets
+sed 's/s-live/s91/g' "$CC/projects/-w/s-live.jsonl" >"$CC/projects/-w/s91.jsonl"
+echo '{"repo":"widget","number":91,"name":"widget-91 asks","session_id":"s91","hibernated_at":100,"paused":{"reason":"question","since":100}}' >"$GQ/widget-91.json"
+eq "remote: a plain question with nothing stated is refused" "$("$BIN/answer" widget 91 "Accept" --if-revision "$(qrev 91)" --remote phone "${GP[@]}" >/dev/null 2>&1; echo $?) $(gmeta 91 .paused.answer)" "3 null"
+as_tab "$RM" "$BIN/gate" where widget 91 --answer phone "${GP[@]}" >/dev/null
+eq "remote: a plain question's typed answer arrives as it was typed" "$("$BIN/answer" widget 91 --if-revision "$(qrev 91)" --remote phone "${GP[@]}" -- $'--no, "wait"\nsecond line' | jq -r .answer) $(gmeta 91 '[.paused.answer, .answered.text, .answered.remote.device]')" 'recorded ["--no, \"wait\"\nsecond line","--no, \"wait\"\nsecond line","phone"]'
+line="$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import pdo_config; print(pdo_config.REMOTE_LINE)' "$BIN")"
+gate90; as_tab "$ME" "$BIN/gate" where widget 90 --answer phone "${GP[@]}" >/dev/null; "$BIN/gate" "${A90[@]}" --if-revision "$(qrev 90)" >/dev/null 2>&1
+for n in 90 91; do
+  : >"$SMOKE_LOG"; SMOKE_HERDR_WS="$T/rem-ws.json" SMOKE_HERDR_TABS="$T/rem-tabs.json" SMOKE_HERDR_AGENTS="$T/rem-agents.json" "$BIN/resume-agent" widget "$n" "${GP[@]}" --prompt "Go on." >/dev/null 2>&1
+  eq "remote: the agent gets the fixed line with its answer, once (#$n)" "$(grep -cF "$line" "$SMOKE_LOG")" 1
+done
+jq -c '.paused.answered_remote = null' "$GQ/widget-90.json" >"$T/m90" && cp "$T/m90" "$GQ/widget-90.json"; : >"$SMOKE_LOG"
+SMOKE_HERDR_WS="$T/rem-ws.json" SMOKE_HERDR_TABS="$T/rem-tabs.json" SMOKE_HERDR_AGENTS="$T/rem-agents.json" "$BIN/resume-agent" widget 90 "${GP[@]}" --prompt "Go on." >/dev/null 2>&1
+eq "remote: an answer from the desk arrives without the line" "$(grep -c 'Q1=2' "$SMOKE_LOG") $(grep -cF "$line" "$SMOKE_LOG")" "1 0"
+rm -f "$GQ/widget-90.json" "$GQ/widget-91.json"; unset MANAGER
 unset CLAUDE_CONFIG_DIR
 
 eq "watch: only a manager's or lead's comment on a changed issue makes a gate note" "$(python3 - "$BIN/watch" <<'PY'

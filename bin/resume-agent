@@ -50,6 +50,9 @@ m() { jq -r --arg k "$1" '.[$k] // empty' <<<"$META"; }
 if [[ "$(jq -r '.paused.reply.kind // (if .paused.answer then "answer" else "" end)' <<<"$META")" != "" ]]; then
   REPLY="$(jq -r '.paused.answer // .paused.reply.detail // ""' <<<"$META")"
   [[ -z "$REPLY" || "$PROMPT" == *"$REPLY"* ]] || PROMPT+=$'\n\nThe reply as recorded, word for word:\n'"$REPLY"
+  if [[ "$(jq -r 'if .paused.answer then .paused.answered_remote // "" else "" end' <<<"$META")" != "" ]]; then
+    PROMPT+=$'\n\n'"$(python3 -B -c 'import sys; sys.path.insert(0, sys.argv[1]); import pdo_config; print(pdo_config.REMOTE_LINE)' "$HERE/bin")"
+  fi
 fi
 
 # --- alive: prompt in place ---

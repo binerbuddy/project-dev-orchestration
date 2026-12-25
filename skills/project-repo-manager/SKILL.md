@@ -100,7 +100,12 @@ a short note when it changes; `pdo priority mine --project <p>` always shows the
   (`pdo herdr-agent close "<name>"`) and only when its own lifecycle says so.
 - **Change or close a gate only with the engine, never with a comment or a label edit alone.** The human answers
   from the recorded gate, which a comment doesn't change. Its questions: `pdo gate ask <r> <n> --replace --question
-  "..."`; its context, options, recommendation or link: `pdo gate brief <r> <n> ...` (usually both). Closing it:
+  "..."`; its context, options, recommendation or link: `pdo gate brief <r> <n> ...` (usually both). After a change, say again whether the
+  human may answer from a phone, which you also do for an open question that has nothing stated: `pdo gate where <r>
+  <n> --answer desk --why "<reason>"` when the answer leads to a merge, a release, a deletion, spending money, or a
+  change to credentials, permissions, or the network, or when unsure, else `--answer phone`. Nothing stated counts as
+  desk. Only you, a lead, or the CEO may turn desk into phone: read the whole question first, and run it in your own
+  tab. Closing it:
   `pdo gate clear <r> <n> --note "<answer>"`, which resumes a paused agent (a live one is answered in its tab, then cleared without `--note`), or `--no-resume` when the gate is already
   answered or no longer needed and its agent should stay hibernated. A comment that explains the change is fine:
   post it first, then update the gate, else the gate shows as `maybe_stale`. Its first line must be signed ("From

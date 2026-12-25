@@ -149,9 +149,9 @@ For each phase:
    look at and confirm, the screenshots for the phase (paths, plus the line "Open them: `pdo shots <PR#>`"), the dev-server URL, and any decision the run needs. Leave the dev servers running. Ledger status →
    `gate pending`. Push first, then mark the gate with `pdo gate enter <repo> <issue#> --kind ux --name "phase N: <what>"
    --question "Approve phase N (<what>) as shown? | Approve (Recommended) | Changes needed" [--question ...] --context "<2-3
-   plain sentences: what the phase changes and why it needs your eyes now>" --link <PR comment URL>` (a decision gate also
+   plain sentences: what the phase changes and why it needs your eyes now>" --link <PR comment URL> --answer phone|desk` (a decision gate also
    takes `--option "<label>::<consequence>"` (two or more) and `--recommend "<label>::<why>"`), one `--question` per open decision, each with its options and the recommended one (outside an engine
-   install: add the `awaiting-ux-gate` label to the issue and PR by hand). It labels the issue and PR and comments.
+   install: add the `awaiting-ux-gate` label to the issue and PR by hand). Say with `--answer phone|desk` whether the human may answer it from a phone: `desk` when the answer leads to a merge, a release, a deletion, spending money, or a change to credentials, permissions, or the network, or when you are unsure; `phone` when it is none of these. Say it again after any change to the question. It labels the issue and PR and comments.
    Then ask the same questions with your question UI; that is the human's notification. Never a bare "Have you
    reviewed it? / Not yet": it decides nothing. Once approved,
    `pdo gate clear <repo> <issue#>` and go on. Unanswered for an hour (QUESTION_GRACE_MIN), the watcher pauses you (dev

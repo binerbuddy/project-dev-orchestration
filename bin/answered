@@ -14,6 +14,7 @@ Fields per entry:
   by            human, lead, or label: marked as answered, but with no text the engine can tell is the human's.
                 "label" is never a decision: the agent resumes and asks again
   text          the answer, or null
+  remote        {"device": name, "at": epoch} when the human answered from a remote device (--remote), else null
   blocked       null, or why no agent can pick it up now: on-hold (the issue's label), session-gone (its saved
                 session is gone: restart the work), no-agent (neither paused nor in a tab)
 An entry stays for an hour after it was picked up. A new answer replaces the agent's earlier one.
@@ -73,7 +74,7 @@ def collect(only=None, now=None, slots=None):
                 elif tabs is not None and f"{repo}-{num}" not in tabs:
                     blocked = "no-agent"
             out.append(dict({"project": p, "repo": repo, "number": num}, blocked=blocked,
-                            **{k: a.get(k) for k in ("kind", "answered_at", "revision", "picked_up_at", "by", "text")}))
+                            **{k: a.get(k) for k in ("kind", "answered_at", "revision", "picked_up_at", "by", "text", "remote")}))
     return sorted(out, key=lambda e: e["answered_at"])
 
 

@@ -2,11 +2,13 @@
 """gate — enter or clear a human gate (a UX sign-off or a design decision) for an issue's agent.
 
 Usage: gate enter <repo> <issue#> --kind ux|decision --name "<what is decided>" --question "<q> | <opt> | <opt (Recommended)>"...
-                  BRIEF [--desk] [--project P]
+                  BRIEF --answer phone|desk [--why "<reason>"] [--desk] [--project P]
        gate ask <repo> <issue#> --question "<q> | <opt> | ..."... [--replace] [BRIEF] [--project P]
        gate brief <repo> <issue#> BRIEF [--name "<what is decided>"] [--question "<q> | <opt> | ..."]... [--project P]
        gate desk <repo> <issue#> [--project P]
-       gate clear <repo> <issue#> [--note TEXT] [--design-lead] [--no-resume] [--if-revision REV] [--force] [--project P]
+       gate where <repo> <issue#> --answer phone|desk [--why "<reason>"] [--project P]
+       gate clear <repo> <issue#> [--note TEXT] [--design-lead] [--no-resume] [--if-revision REV] [--force]
+                  [--remote "<device>"] [--project P]
   BRIEF: --context "<2-3 plain sentences>" --option "<label>::<consequence>" (2 or more)
          --recommend "<an option's label>::<why, one line>" --link <deep link>, or --brief-file F (JSON)
 
@@ -60,6 +62,17 @@ chain (bin/route), or the fallback (the CEO), which brings it to the human.
 (they say go there and approve each step). It is never paused, and pdo questions shows it as
 "answer at the desk". `gate desk` only records the mark: no label or comment changes.
 
+--answer phone|desk (enter requires it; ask and brief take it; `gate where` states it for a gate or paused question
+that is open already): may the human answer from a phone? "desk" when the answer leads to a merge, a release, a
+deletion, spending money, or a change to credentials, permissions, or the network, or when unsure; "phone" when it is
+none of these. Unlike --desk, the agent still pauses, and a dashboard on the computer can answer it. Nothing stated
+counts as desk. It holds for the question exactly as it is: after a change, state it again. Anyone may say desk. The
+asking agent may say phone for its own question, unless desk was already said for it. Only the repo's Repo Manager, its
+Design Lead, a category lead, or the routing map's fallback (the CEO) turns desk into phone, never on its own question.
+The engine goes by the session that runs the command, and refuses phone (exit 3) when it can't tell; with enter, ask,
+and brief the rest still happens, and the question stays desk-only. pdo questions and pdo fleet show "answer_at", and
+"remote": whether a remote answer is taken, why not, and the line that the agent gets with one.
+
 clear: removes the label from the issue and the PR and records cleared_at and answered_by {who, at, answer}: the
 human in its tab (read from the agent's session), a lead, a note, or "not recorded". --design-lead: a Design Lead
 closes it for the human; refused (exit 3) when the human already answered or nothing shows that they didn't. A paused agent whose saved
@@ -71,7 +84,9 @@ then clear without a note), or none at all, clear refuses (exit 3) and changes n
 bringing its agent back: the pause moves to metadata paused_closed, so it leaves the waiting, resume and
 restart lists and stays hibernated (`pdo resume-agent` still can); no --force needed when its session is gone.
 --if-revision REV clears only while the gate is open and still at that revision; else nothing changes, the
-current revision is printed and the exit code is 6. The human can also answer by a comment on the issue or PR (a label alone, `decision-answered` / `ux-answered`, makes the agent ask again), or in
+current revision is printed and the exit code is 6. --remote DEVICE: the human answered from a remote device; needs
+--note and --if-revision, and is taken only where "phone" was stated for this exact question, its agent is paused, and
+no lead still holds it (else exit 3, nothing changed). The human can also answer by a comment on the issue or PR (a label alone, `decision-answered` / `ux-answered`, makes the agent ask again), or in
 the agent's tab before it pauses.
 """
 import argparse
@@ -205,19 +220,53 @@ def write_meta(path, meta):
     os.replace(path + ".tmp", path)
 
 
-def who_answered(meta, gate, note, lead):
+def who_answered(meta, gate, note, lead, remote=None):
     """Who answered a gate, as far as the records show: a choice the human made in the tab goes before anything else."""
     q = pdo_config.last_question(meta.get("session_id"))
     if q["state"] == "answered" and (q["at"] or 0) >= gate["since"]:
         return {"who": "the human, in its tab", "at": q["at"], "answer": q["answer"]}
+    if remote:
+        return {"who": f"the human, from a remote device ({remote})", "at": int(time.time()), "answer": note[:300], "remote": remote}
     if lead or note:
         return {"who": lead or "a note (gate clear --note)", "at": int(time.time()), "answer": (note or "")[:300] or None}
     return gate.get("answered_by") or {"who": "not recorded", "at": None, "answer": None}
 
 
+def state_where(cfg, meta, a):
+    """Record --answer for the question as it is now. Returns why it is refused, or None. Saying desk is anyone's;
+    phone is the asking agent's, unless desk was said for it, or a lead's."""
+    import pdo_herdr
+    now, was, rev = int(time.time()), pdo_config.answer_at(meta) or {}, pdo_config.question_revision(meta)
+    who = pdo_herdr.caller()
+    asker = bool(who) and (who == meta.get("name") or who.startswith(f"{a.repo}-{a.number} "))
+    held = pdo_config.lead_holds_desk(meta)
+    if a.answer == "phone":
+        leads = pdo_config.lead_names(cfg, a.repo)
+        if who is None:
+            return "the engine can't tell which session this is, so it can't take \"phone\""
+        if asker and (held or was.get("at") == "desk"):
+            return f"it was marked desk-only, and only a lead changes that ({', '.join(sorted(leads))})"
+        if not asker and who not in leads:
+            return f'only the asking agent or a lead says "phone" ({", ".join(sorted(leads))}); this is "{who}"'
+    meta["answer_at"] = {"at": a.answer, "by": who or "not identified", "why": " ".join((a.why or "").split())[:200] or None,
+                         "revision": rev, "stated_at": now, "held": a.answer == "desk" and (held or not asker)}
+    meta["answer_at_log"] = (meta.get("answer_at_log") or [])[-19:] + [{k: meta["answer_at"][k] for k in ("at", "by", "why", "revision", "stated_at")}]
+    return None
+
+
+def stated(cfg, meta, a):
+    """--answer on a command that also does something else: a refusal is a warning, and the question stays desk-only."""
+    no = state_where(cfg, meta, a) if a.answer else None
+    if no:
+        print(f"gate: warning: {no}. The question can only be answered at the desk", file=sys.stderr)
+    elif not a.answer and not pdo_config.answer_at(meta):
+        print("gate: note: say again whether it may be answered from a phone (gate where ... --answer phone|desk); until then "
+              "it is desk-only", file=sys.stderr)
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("action", choices=("enter", "ask", "brief", "desk", "clear"))
+    ap.add_argument("action", choices=("enter", "ask", "brief", "desk", "where", "clear"))
     ap.add_argument("repo")
     ap.add_argument("number", type=lambda s: int(s.lstrip("#")))
     ap.add_argument("--kind", choices=tuple(LABELS))
@@ -231,6 +280,9 @@ def main():
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--no-resume", action="store_true")
     ap.add_argument("--if-revision")
+    ap.add_argument("--remote", type=pdo_config.device_name, metavar="DEVICE")
+    ap.add_argument("--answer", choices=("phone", "desk"))
+    ap.add_argument("--why")
     ap.add_argument("--context")
     ap.add_argument("--option", action="append", default=[])
     ap.add_argument("--recommend")
@@ -240,6 +292,13 @@ def main():
     a = ap.parse_args()
     if (a.no_resume or a.if_revision) and a.action != "clear":
         die("--no-resume and --if-revision go with clear")
+    if a.remote and (a.action != "clear" or a.design_lead or a.force or a.no_resume or not a.note or not a.if_revision):
+        die("--remote is the human's own answer: it goes with clear --note and --if-revision, and nothing else")
+    if (a.answer or a.why) and a.action not in ("enter", "ask", "brief", "where") or a.why and not a.answer:
+        die("--answer phone|desk [--why] goes with enter, ask, brief, and where")
+    if not a.answer and a.action in ("enter", "where"):
+        die("say whether the human may answer from a phone: --answer desk when the answer leads to a merge, a release, a deletion, "
+            "spending money, or a change to credentials, permissions, or the network, or when unsure; --answer phone when it is none of these")
     cfg = pdo_config.load(a.project, "gate")
     if "/" in a.repo:  # <org>/<repo>, as gh takes it
         org, a.repo = a.repo.split("/", 1)
@@ -269,6 +328,7 @@ def main():
         gate["brief"] = brief
         gate["link"] = brief.get("link") or gate.get("link")
         gate["updated_at"] = int(time.time())
+        stated(cfg, meta, a)
         write_meta(meta_file, meta)
         print(json.dumps({"gate": "asked", "name": gate.get("name"), "added": len(questions), "questions": len(gate["questions"]),
                           "revision": pdo_config.question_revision(meta)}))
@@ -312,12 +372,14 @@ def main():
             write_meta(label_file, rec)
         elif holder is None:
             meta["question_brief"] = dict(brief, at=int(time.time()))
+            stated(cfg, meta, a)
             write_meta(meta_file, meta)
         else:
             holder["brief"] = brief
             if on == "gate":
                 gate["link"] = brief.get("link") or gate.get("link")
                 gate["updated_at"] = int(time.time())
+            stated(cfg, meta, a)
             write_meta(meta_file, meta)
         gone = pdo_config.transcript_missing(meta)
         if gone:
@@ -337,6 +399,16 @@ def main():
         write_meta(meta_file, meta)
         print(json.dumps({"gate": "desk", "name": gate.get("name"), "paused": bool(meta.get("hibernated_at")),
                           "next": "never paused from now on; pdo questions shows it as answer at the desk"}))
+        return
+
+    if a.action == "where":
+        if not os.path.exists(meta_file) or not pdo_config.question_revision(meta):
+            die(f"{a.repo}#{a.number} has no open gate or question of an agent, so nothing there can be answered from a phone", 3)
+        no = state_where(cfg, meta, a)
+        if no:
+            die(f"{a.repo}#{a.number}: {no}; nothing was changed", 3)
+        write_meta(meta_file, meta)
+        print(json.dumps(dict({"gate": "where", "revision": pdo_config.question_revision(meta)}, **pdo_config.remote_state(cfg, meta))))
         return
 
     if a.action == "enter":
@@ -372,13 +444,14 @@ def main():
         meta["gate"] = {"kind": a.kind, "name": a.name, "link": brief["link"], "since": int(time.time()), "type": qtype,
                         "notified_at": None, "cleared_at": None, "desk": a.desk, "questions": questions, "brief": brief}
         meta.pop("question_brief", None)
+        stated(cfg, meta, a)
         if pdo_config.notify(cfg, f"{meta.get('name') or f'{a.repo}#{a.number}'}: {what}", a.name, brief["link"]):
             meta["gate"]["notified_at"] = int(time.time())
         if os.path.exists(meta_file):
             write_meta(meta_file, meta)
         chain = pdo_config.route_chain(cfg["project"], a.repo, qtype)
         owner = next((h for h in chain if h["kind"] == "fallback" or (h["active"] and h["address"])), chain[-1])
-        print(json.dumps({"gate": "entered", "revision": pdo_config.question_revision(meta), "label": label, "on": [f"{k} #{n}" for k, n in targets],
+        print(json.dumps({"gate": "entered", "answer_at": pdo_config.answer_at(meta), "revision": pdo_config.question_revision(meta), "label": label, "on": [f"{k} #{n}" for k, n in targets],
                           "notified": bool(meta["gate"]["notified_at"]),
                           "owner": {k: owner[k] for k in ("kind", "name", "project", "address")},
                           "route": ("" if owner["kind"] == "fallback" else
@@ -402,6 +475,9 @@ def main():
             print(json.dumps({"gate": "answered" if done else "changed" if now else "not open", "revision": now}))
             die(f"{a.repo}#{a.number}: " + ("already answered" if done else f"the gate changed (now {now}): show it again"
                                            if now else "no open gate") + "; nothing was changed", pdo_config.CHANGED)
+    no = pdo_config.remote_block(cfg, meta) if a.remote else None
+    if no:
+        die(f"{a.repo}#{a.number} can't be answered from a remote device: {no}; nothing was changed", 3)
     if a.note and not (meta.get("hibernated_at") and (meta.get("paused") or a.no_resume)):
         live = os.path.exists(meta_file) and not meta.get("hibernated_at")
         die(f"{a.repo}#{a.number}: " + (f"its agent isn't paused, so the note can't be delivered: answer in its tab \"{meta.get('name')}\", "
@@ -434,11 +510,12 @@ def main():
     if gate:
         if not gate.get("cleared_at"):
             revision = pdo_config.question_revision(meta)
-            gate["answered_by"] = who = who_answered(meta, gate, a.note, lead)
+            gate["answered_by"] = who = who_answered(meta, gate, a.note, lead, a.remote)
             # a paused agent still has to pick it up; a live one has it in its tab
             if not a.no_resume and not (meta.get("answered") or {}).get("revision") == revision:
-                pdo_config.mark_answered(meta, gate.get("kind"), "lead" if lead or "Lead" in who["who"] else "human" if who["answer"]
-                                         else "label", who["answer"], who["at"], revision, picked=not meta.get("hibernated_at"))
+                pdo_config.mark_answered(meta, gate.get("kind"), "human" if who.get("remote") else "lead" if lead or "Lead" in who["who"] else "human" if who["answer"]
+                                         else "label", who["answer"], who["at"], revision, picked=not meta.get("hibernated_at"),
+                                         remote=who.get("remote"))
         gate["cleared_at"] = int(time.time())
     if label_rec:
         write_meta(os.path.join(cfg["state_dir"], "gate-briefs", f"{a.repo}-{a.number}.json"), dict(label_rec, cleared_at=int(time.time())))
@@ -456,7 +533,7 @@ def main():
                           if meta.get("hibernated_at") else "its agent is live: tell it in its tab what was decided"}))
         return
     if a.note and meta.get("paused"):
-        meta["paused"].update(answer=a.note, answered_at=int(time.time()), answered_by_lead=lead)
+        meta["paused"].update(answer=a.note, answered_remote=a.remote, answered_at=int(time.time()), answered_by_lead=lead)
     if os.path.exists(meta_file):
         write_meta(meta_file, meta)
     print(json.dumps({"gate": "cleared", "paused": bool(meta.get("paused")),

@@ -317,6 +317,14 @@ watcher).
   --note` refuses (exit 3) unless a paused agent will receive the note: on a live agent it used to be dropped. A
   label-only gate gets its name and questions from `gate brief --name --question`, never guessed from comments
   (fleet falls back to the issue's title), and clearing one closes its gate-briefs record (`cleared_at`).
+  Answers from a remote device (2026-12-25): `--remote <device>` on `answer` and `gate clear --note` records where the
+  answer came from (`answered.remote`), and `resume-agent` adds `pdo_config.REMOTE_LINE` to what the agent gets. It is
+  taken only when "phone" was stated for the question's exact revision (metadata `answer_at`, `gate enter --answer`,
+  `gate where`), its agent is paused, and no lead holds it; checked under the metadata lock as the answer is written.
+  Nothing stated, unreadable, or changed since means desk. The asking agent may say phone, because the human reads the
+  whole question; what desk was said for, only a lead changes (`lead_names`), and rewording doesn't undo a "desk" that
+  someone else said. `pdo_herdr.caller` finds the session through the parent processes and Claude Code's own session
+  file, not through an argument or the environment. `--desk` is something else: it stops the pause.
 - **Loops that are down (2026-11-12).** A standing loop can look healthy (`[done]`) while every tick fails: an
   expired login makes each /loop wakeup print "Login expired" in 0 s (a QC Agent sat that way for 2 days with 13
   PRs waiting). `pdo_herdr.loops_down` flags a standing tab (orchestrator, QC Agent, Design Lead, intake, manager,

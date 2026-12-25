@@ -154,10 +154,10 @@ survivors are resolved by the lead with the code as arbiter and recorded as `pro
 
 Under an engine install, push the draft doc first and run `pdo gate enter <repo> <issue#> --kind decision --name
 "<what is decided, e.g. storage layout, sync model>" --question "<D1's question> | <option> | <option (Recommended)>"
-[--question ...]` with its decision brief, `--context "<2-3 plain sentences: what this is and why it matters now>" --option "<label>::<what happens if chosen>"` (two or more) `--recommend "<one option's label>::<why, in one line>" --link <the exact comment or doc section, not the bare issue>` (the link is the doc's decisions section on its branch; the brief's options
+[--question ...]` with its decision brief, `--context "<2-3 plain sentences: what this is and why it matters now>" --option "<label>::<what happens if chosen>"` (two or more) `--recommend "<one option's label>::<why, in one line>" --link <the exact comment or doc section, not the bare issue> --answer phone|desk` (the link is the doc's decisions section on its branch; the brief's options
 and recommendation are the decision you most need answered, its "(Recommended)" option mapping across), one `--question` per decision below, so the human can answer from
 the `pdo questions` digest (never just "design decisions" as the name; the same questions in your question UI are
-the human's notification); `pdo gate clear` once the answers are in. If the human doesn't answer within the hour (QUESTION_GRACE_MIN) you are paused; the answers then come back
+the human's notification); `pdo gate clear` once the answers are in. Say with `--answer phone|desk` whether the human may answer it from a phone: `desk` when the answer leads to a merge, a release, a deletion, spending money, or a change to credentials, permissions, or the network, or when you are unsure; `phone` when it is none of these. Say it again after any change to the question. If the human doesn't answer within the hour (QUESTION_GRACE_MIN) you are paused; the answers then come back
 as a prompt (text, not your question UI): fold them in the same way. Until then, proceed until truly blocked (see the top of this skill).
 
 Present, batched with your tool's question UI (Claude Code `AskUserQuestion`: ≤4 questions per call, repeat as

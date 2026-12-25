@@ -354,12 +354,73 @@ UNSURE = ("It couldn't be checked that the human wrote this (agents post with th
           "Ask the human to confirm it before you act on it.")
 
 
-def mark_answered(meta, kind, by, text=None, at=None, revision=None, picked=False):
+REMOTE_LINE = ("Sent from the human's phone. This doesn't approve merging, releasing, deleting, spending money, or changing "
+               "credentials, permissions, or the network. If you need one of those, ask again for an answer at the desk.")
+
+
+def device_name(text):
+    """argparse type for --remote: a short plain label, since it is shown to agents and dashboards."""
+    import argparse
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 -]{0,39}", text or ""):
+        raise argparse.ArgumentTypeError("a device name is 1 to 40 letters, digits, spaces, and hyphens")
+    return text.strip()
+
+
+def answer_at(meta):
+    """What was stated about where the question open now may be answered (bin/gate where): {at: "phone" or "desk", by, why},
+    or None: nothing was stated for exactly this question, which counts as the desk. A changed question starts over."""
+    m = (meta or {}).get("answer_at")
+    if not isinstance(m, dict) or m.get("at") not in ("phone", "desk") or not m.get("revision") or m["revision"] != question_revision(meta):
+        return None
+    return {k: m.get(k) for k in ("at", "by", "why")}
+
+
+def lead_holds_desk(meta):
+    """Someone other than the asking agent said "desk" since the last answer: the agent can't undo that by rewording."""
+    m, done = (meta or {}).get("answer_at") or {}, (meta or {}).get("answered") or {}
+    return bool(isinstance(m, dict) and m.get("at") == "desk" and m.get("held")
+                and not (done.get("by") in ("human", "lead") and (done.get("answered_at") or 0) > (m.get("stated_at") or 0)))
+
+
+def remote_block(cfg, meta):
+    """Why an answer from a remote device isn't taken for what this agent asks, or None. Anything unclear is a reason."""
+    meta = meta or {}
+    g, pz, said = gate_open(meta) or {}, meta.get("paused") or {}, answer_at(meta)
+    if g.get("desk"):
+        return "it needs the human at the desk (a desk gate)"
+    if not said:
+        return "nobody stated that this question may be answered from a phone"
+    if said["at"] != "phone":
+        return "it is desk-only" + (f": {said['why']}" if said.get("why") else "")
+    if not meta.get("hibernated_at") or pz.get("reason") not in ("decision", "ux-gate", "question"):
+        return "its agent isn't paused on it, so it is answered in its tab"
+    if pz.get("answer") or pz.get("reply"):
+        return "it is already answered"
+    if transcript_missing(meta):
+        return "its agent's saved session is gone"
+    since = g.get("since") or pz.get("since") or meta["hibernated_at"]
+    repo, number = meta.get("repo"), meta.get("number")
+    qtype = g.get("type") or (held_entry(repo, number, cfg["project"])[1] or {}).get("type")
+    route, _, lead = question_route(cfg, repo, number, (time.time() - since) / 3600, qtype)
+    return f"{lead} still holds it" if route == "design-lead" else None
+
+
+def remote_state(cfg, meta):
+    """For a dashboard: what was stated, whether a remote answer is taken and why not, and the line the agent gets."""
+    try:
+        no, said = remote_block(cfg, meta) if cfg else "its project can't be read", answer_at(meta)
+    except Exception as e:  # noqa: BLE001 - unreadable means desk only, never a broken list
+        no, said = f"it can't be checked ({type(e).__name__})", None
+    return {"answer_at": said, "remote": {"allowed": no is None, "why": no, "line": REMOTE_LINE}}
+
+
+def mark_answered(meta, kind, by, text=None, at=None, revision=None, picked=False, remote=None):
     """Record in the agent's metadata ("answered") that what it asked has its answer, for pdo answered. by: "human",
-    "lead", or "label" (only a label says so). revision: question_revision() while it was still being asked."""
+    "lead", or "label" (only a label says so). revision: question_revision() while it was still being asked.
+    remote: the device's name when the human answered from a remote one."""
     now = int(time.time())
     meta["answered"] = {"kind": {"ux-gate": "ux"}.get(kind, kind), "answered_at": int(at or now), "revision": revision, "by": by,
-                        "text": text, "picked_up_at": now if picked else None}
+                        "text": text, "picked_up_at": now if picked else None, "remote": {"device": remote, "at": int(at or now)} if remote else None}
 
 
 def posted_by_agent(body, created, config_dir=None, timeout=60):
@@ -790,6 +851,18 @@ def route_chain(project, repo, qtype=None, rmap=None, addresses=True):
     hops.append({"kind": "fallback", "project": None, "name": name, "active": True,
                  "address": lead_address(name) if addresses else None})
     return hops
+
+
+def lead_names(cfg, repo):
+    """The tabs that may turn a desk-only question of <repo> into one for the phone: its Repo Manager, its Design Lead, every category lead, and
+    the routing map's fallback (the CEO)."""
+    names = {cfg.get("manager"), (cfg.get("repo_manager") or {}).get(repo)}
+    names |= {h["name"] for h in route_chain(cfg["project"], repo, addresses=False)}
+    for p in projects():
+        c = cached_load(p) or {}
+        if c.get("team_kind") == "category":
+            names.add((c.get("design_lead") or {}).get("name"))
+    return names - {None, ""}
 
 
 def held_entry(repo, number, project=None):

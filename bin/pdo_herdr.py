@@ -240,6 +240,35 @@ def find(name, snapshot=None):
     return next((x for x in hits if x["layout"] == "tab"), hits[0] if hits else None)
 
 
+def caller(pid=None, snap=None):
+    """The tab name of the Claude Code session that runs this command, or None when that isn't certain. It goes by the
+    parent processes and the session file Claude Code keeps for its own process, never by an argument or by this
+    shell's environment. The outermost session counts, so an agent can't pose as another by starting one."""
+    pid, top = pid or os.getppid(), None
+    while pid > 1:
+        try:
+            with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as fh:
+                name, rest = fh.read().split("(", 1)[1].rsplit(")", 1)
+            if name == "claude":
+                top = pid
+            pid = int(rest.split()[1])
+        except (OSError, IndexError, ValueError):
+            return None
+    if not top:
+        return None
+    try:
+        with open(f"/proc/{top}/environ", "rb") as fh:
+            env = dict(x.split(b"=", 1) for x in fh.read().split(b"\0") if b"=" in x)
+        home = (env.get(b"CLAUDE_CONFIG_DIR") or env.get(b"HOME", b"") + b"/.claude").decode()
+        with open(os.path.join(home, "sessions", f"{top}.json"), encoding="utf-8") as fh:
+            session = json.load(fh)["sessionId"]
+    except (OSError, ValueError, KeyError):
+        return None
+    hits = {s["name"] for s in (slots() if snap is None else snap)
+            if session and ((s.get("agent") or {}).get("agent_session") or {}).get("value") == session}
+    return hits.pop() if len(hits) == 1 else None
+
+
 def workspace_named(label, workspaces=None):
     if workspaces is None:
         workspaces = (call("workspace", "list") or {}).get("workspaces", [])

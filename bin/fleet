@@ -17,7 +17,7 @@ each with its name (the issue's title when none was given), questions, decision 
 `gate enter` or `gate brief`, and transcript_missing:
 a paused agent whose saved session is gone; revision, maybe_stale, maybe_stale_url and maybe_stale_at as in
 `pdo questions --json`: pass revision to `gate clear --if-revision`; accepts_note: true when `gate clear --note`
-will reach its paused agent, else the note is refused or can't be delivered),
+will reach its paused agent, else the note is refused or can't be delivered; answer_at and remote as in pdo questions),
 agents with a question pending, the intake inbox, and standing loops that are down: an auth error in
 the latest reply or no tick past the loop's interval, via pdo_herdr.loops_down; `loops` has every loop's last and
 next tick, see bin/loops); the queue's eligible count; open PRs awaiting
@@ -516,7 +516,7 @@ def project_view(cfg, workspaces, agents_by_ws, herdr_ok, gh_facts, run_queue, s
             gates.append(dict(g, repo=repo, name=rec.get("name") or g["title"], questions=rec.get("questions") or [],
                               link=rec.get("link") or (brief or {}).get("link"),
                               paused=bool(gm.get("paused") and gm.get("hibernated_at")), brief=brief or None,
-                              transcript_missing=pdo_config.transcript_missing(gm), accepts_note=pdo_config.accepts_note(gm),
+                              **pdo_config.remote_state(cfg, gm), transcript_missing=pdo_config.transcript_missing(gm), accepts_note=pdo_config.accepts_note(gm),
                               revision=pdo_config.question_revision(gm) if pdo_config.gate_open(gm)
                               else pdo_config.label_gate_revision(label_only),
                               **pdo_config.gate_stale(gm, snap_agents.get(f"{repo}#{g['number']}")),

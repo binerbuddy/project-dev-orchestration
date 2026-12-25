@@ -34,7 +34,7 @@ routing map, a question goes to its lead first: `pdo design-lead ask <repo> <iss
 **A decision you stop for goes through a gate, with its brief.** Under an engine install, when a question blocks you
 (a business-rule choice the issue reserves for the human, or anything you'd stop for), push, then run `pdo gate enter
 <repo> <issue#> --kind decision --name "<what is decided>" --question "<question> | <option> | <option (Recommended)>"`
-with its brief: `--context "<2-3 plain sentences: what this is and why it matters now>" --option "<label>::<what happens if chosen>"` (two or more) `--recommend "<one option's label>::<why, in one line>" --link <the exact comment or doc section, not the bare issue>`. Write the context for someone who hasn't read the issue; the option you marked
+with its brief: `--context "<2-3 plain sentences: what this is and why it matters now>" --option "<label>::<what happens if chosen>"` (two or more) `--recommend "<one option's label>::<why, in one line>" --link <the exact comment or doc section, not the bare issue> --answer phone|desk`. Say with `--answer phone|desk` whether the human may answer it from a phone: `desk` when the answer leads to a merge, a release, a deletion, spending money, or a change to credentials, permissions, or the network, or when you are unsure; `phone` when it is none of these. Say it again after any change to the question. Write the context for someone who hasn't read the issue; the option you marked
 "(Recommended)" is the one `--recommend` names. Then ask the same question with your question UI. A gate entered
 without a complete brief is refused and says what to add. A question already paused without a brief: `pdo gate brief
 <repo> <issue#>` with the same flags attaches one.

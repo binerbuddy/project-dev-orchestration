@@ -2,6 +2,7 @@
 """answer — give an agent the human's reply (a manager relaying it, or the human from a terminal).
 
 Usage: answer <repo> <issue#> "<text>" [--project P] [--design-lead] [--if-revision REV]
+              [--remote "<device>"]
 
 A paused agent (bin/hibernate --pause): the reply is recorded (metadata paused.answer); the
 watcher reports reply_arrived and the orchestrator resumes it, ahead of all queue work, with the
@@ -20,6 +21,12 @@ agent's tab or otherwise, and also when the records can't show that they didn't.
 --if-revision REV: answer only while the agent still asks what the row with that "revision" showed (pdo
 questions --json); if the question changed or a paused one is already answered, nothing is recorded or
 typed, the current revision is printed and the exit code is 6.
+
+--remote DEVICE: the human answered from a remote device (a phone, through a dashboard), which is recorded (pdo
+answered: "remote") and told to the agent. It needs --if-revision, and is taken only for a paused agent's
+question that was stated as "phone" (bin/gate where) and that no lead still holds; else it is refused (exit 3) and nothing
+is recorded. The caller vouches for the human: the engine
+can't check who is at the device.
 """
 import argparse
 import json
@@ -87,7 +94,10 @@ def main():
     ap.add_argument("--project")
     ap.add_argument("--design-lead", action="store_true")
     ap.add_argument("--if-revision")
+    ap.add_argument("--remote", type=pdo_config.device_name, metavar="DEVICE")
     a = ap.parse_args()
+    if a.remote and (a.design_lead or not a.if_revision):
+        ap.error("--remote is the human's own answer (no --design-lead) and needs --if-revision")
     cfg = pdo_config.load(a.project, "answer")
     meta_file = os.path.join(cfg["state_dir"], "agents", f"{a.repo}-{a.number}.json")
     if not os.path.exists(meta_file):
@@ -103,6 +113,10 @@ def main():
             print(f"answer: {a.repo}#{a.number}: " + ("already answered" if done else f"the question changed (now {now})"
                   if now else "it asks nothing now") + "; nothing was sent", file=sys.stderr)
             sys.exit(pdo_config.CHANGED)
+    if a.remote:
+        no = pdo_config.remote_block(cfg, meta)
+        if no:
+            refuse(f"{a.repo}#{a.number} can't be answered from a remote device: {no}; nothing was recorded")
     who = "The human"
     if a.design_lead:
         dl = cfg.get("design_lead")
@@ -123,8 +137,8 @@ def main():
             conflict(no)
     by, revision = "lead" if a.design_lead else "human", pdo_config.question_revision(meta)
     if meta.get("paused") and meta.get("hibernated_at"):
-        pdo_config.mark_answered(meta, meta["paused"].get("reason"), by, a.text, None, revision)
-        meta["paused"].update(answer=f"{who} answered: {a.text}" if a.design_lead else a.text, answered_at=int(time.time()),
+        pdo_config.mark_answered(meta, meta["paused"].get("reason"), by, a.text, None, revision, remote=a.remote)
+        meta["paused"].update(answered_remote=a.remote, answer=f"{who} answered: {a.text}" if a.design_lead else a.text, answered_at=int(time.time()),
                               answered_by_lead=dl["name"] if a.design_lead else None)
         write_meta(meta_file, meta)
         print(json.dumps({"answer": "recorded", "next": "the orchestrator resumes it on its next tick, first in line"}))

@@ -527,7 +527,8 @@ def hibernated_agents(org, repos, seen, prev=None):
                             text = reply["detail"] if reply["kind"] in ("answer", "comment") and pdo_config.UNSURE not in reply["detail"] else None
                             pdo_config.mark_answered(m, pz["reason"], "label" if not text else "lead" if pz.get("answered_by_lead")
                                                      else "human", text, reply.get("at"), (m.get("answered") or {}).get("revision")
-                                                     if pz.get("answer") else pdo_config.question_revision(m))
+                                                     if pz.get("answer") else pdo_config.question_revision(m),
+                                                     remote=pz.get("answered_remote") if pz.get("answer") else None)
                         pz["reply"] = reply
                     else:
                         pz.pop("reply", None)

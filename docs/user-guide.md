@@ -137,6 +137,10 @@ such as `--note "Q1=1; Q2=?"`: replace each `?` with an option number or your ow
   you were shown; tools that answer for you should pass it.
 - **A desk gate** (`gate enter --desk`, or `pdo gate desk <repo> <n>` on an open one) needs you at the tab,
   approving each step there. It is never paused; `pdo questions` shows "answer at the desk".
+- **Answers from a phone** (through a dashboard that offers it) are taken only for a question marked `--answer phone`,
+  by the agent when it asks or by a lead with `pdo gate where <repo> <n> --answer phone|desk`. Everything else is for the
+  desk, which includes any answer that leads to a merge, a release, a deletion, spending money, or a change to
+  credentials, permissions, or the network. The agent is told that the answer came from your phone and approves none of those.
 
 ## Filing bugs and ideas
 
