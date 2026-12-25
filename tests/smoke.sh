@@ -2254,7 +2254,9 @@ PY
 a91; export SMOKE_HERDR_WS="$T/rem-ws.json" SMOKE_HERDR_TABS="$T/rem-tabs.json" SMOKE_HERDR_AGENTS="$T/rem-agents.json" SMOKE_HERDR_CLOSES=1
 (cd "$AW" && exec sleep 300) & side=$!
 eq "agent stop: ends its side processes, never the shell it is run from, wherever that stands" "$(outside bash -c 'cd "$1"; "$2" stop widget 91 --project acme | jq -r .agent; echo still here' x "$AW" "$BIN/agent" | xargs) $(kill -0 $side 2>/dev/null && echo runs || echo ended)" "stopped still here ended"
-kill $side 2>/dev/null; unset SMOKE_HERDR_WS SMOKE_HERDR_TABS SMOKE_HERDR_AGENTS SMOKE_HERDR_CLOSES; cd "$back"
+a91; rm -rf "$T/bin-nohib"; cp -r "$BIN/.." "$T/bin-nohib" 2>/dev/null; printf '#!/bin/sh\necho "no luck" >&2; exit 1\n' >"$T/bin-nohib/bin/hibernate"
+eq "agent stop: says so, in its log too, when the side processes couldn't be ended" "$(outside "$T/bin-nohib/bin/agent" stop widget 91 --project acme | tail -1 | jq -c '[.agent, .warning]') $(tail -1 "$PDO_FLEET_DIR/repairs.log" | jq -c .result)" '["stopped","its side processes may still run (no luck)"] "done, but its side processes may still run (no luck)"'
+rm -rf "$T/bin-nohib"; kill $side 2>/dev/null; unset SMOKE_HERDR_WS SMOKE_HERDR_TABS SMOKE_HERDR_AGENTS SMOKE_HERDR_CLOSES; cd "$back"
 rm -f "$GQ/widget-91.json" "$AW/wip.txt" "$CC/projects/-w/sess widget-91 asks.jsonl"; unset PDO_FLEET_DIR MANAGER
 unset CLAUDE_CONFIG_DIR
 

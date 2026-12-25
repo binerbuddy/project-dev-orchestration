@@ -153,11 +153,16 @@ def main():
         # marked first, so that nothing resumes it in between; --force only skips the checks made just now
         meta.update(stopped={"at": int(time.time()), "by": who})
         write_meta(path, meta)
+        trouble = None
         try:
-            subprocess.run([os.path.join(pdo_config.BIN, "hibernate"), a.repo, str(a.number), "--project", cfg["project"],
-                            "--servers-only", "--force"], capture_output=True, text=True, timeout=300)
+            r = subprocess.run([os.path.join(pdo_config.BIN, "hibernate"), a.repo, str(a.number), "--project", cfg["project"],
+                                "--servers-only", "--force"], capture_output=True, text=True, timeout=300)
+            if r.returncode:
+                trouble = plain((r.stderr.strip().splitlines() or [""])[-1])[:200] or f"exit {r.returncode}"
         except (OSError, subprocess.TimeoutExpired) as e:
-            print(f"agent: warning: its side processes may still run ({type(e).__name__})", file=sys.stderr)
+            trouble = type(e).__name__
+        if trouble:
+            print(f"agent: warning: its side processes may still run ({trouble})", file=sys.stderr)
         pdo_herdr.close(slot)
         if slot_of(meta, pdo_herdr.slots()):
             meta["stopped"] = None
@@ -165,8 +170,9 @@ def main():
             die(f"{ref}: its tab didn't close, so it still runs", 1)
         meta.update(hibernated_at=int(time.time()), hibernate_reason="stopped", workspace_id=None, pane_id=None, tab_id=None)
         write_meta(path, meta)
-        pdo_config.log_repair(result="done", **USE)
-        print(json.dumps({"agent": "stopped", "name": plain(meta["name"]), "worktree": meta.get("worktree") or meta.get("cwd")}))
+        pdo_config.log_repair(result="done" + (f", but its side processes may still run ({trouble})" if trouble else ""), **USE)
+        print(json.dumps({"agent": "stopped", "name": plain(meta["name"]), "worktree": meta.get("worktree") or meta.get("cwd"),
+                          "warning": trouble and f"its side processes may still run ({trouble})"}))
         return 0
     if not meta.get("stopped") or not meta.get("hibernated_at"):
         die(f"{ref} wasn't stopped with `pdo agent stop`, so there is nothing to start again")
