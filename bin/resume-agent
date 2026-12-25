@@ -14,6 +14,7 @@
 #  - Gone, and its saved session's transcript is gone too: refused (exit 5) before anything is reserved or
 #    opened; `claude --resume` can't bring it back. Its Repo Manager restarts it with --fresh (a new session,
 #    pointed at its dispatch brief, with the prompt), which also skips a saved session on purpose.
+#  - Stopped with `pdo agent stop`: refused (exit 4) until `pdo agent start`.
 # Prints a JSON line: {action: prompted|resumed|restarted, workspace_id, pane_id}.
 set -euo pipefail
 HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
@@ -21,7 +22,7 @@ die() { echo "resume-agent: $*" >&2; exit "${2:-1}"; }
 # shellcheck source=lib.sh
 source "$HERE/bin/lib.sh"
 
-PROJECT="" PROMPT="" MODEL="" FRESH_START=0
+PROJECT="" PROMPT="" MODEL="" FRESH_START=0 START_STOPPED=0
 [[ $# -ge 2 ]] || die "usage: resume-agent <repo> <issue#> (--prompt TEXT | --prompt-file F)"
 REPO="$1" NUM="${2#\#}"; shift 2
 while [[ $# -gt 0 ]]; do
@@ -31,6 +32,7 @@ while [[ $# -gt 0 ]]; do
     --project) PROJECT="$2"; shift 2 ;;
     --model) MODEL="$2"; shift 2 ;;
     --fresh) FRESH_START=1; shift ;;
+    --start-stopped) START_STOPPED=1; shift ;;  # bin/agent start
     *) die "unknown option: $1" ;;
   esac
 done
@@ -75,6 +77,11 @@ if [[ -n "$WS_ID" && -n "$PANE_ID" ]]; then
   herdr agent prompt "$PANE_ID" "$PROMPT" >/dev/null
   jq -cn --arg name "$(m name)" --arg ws "$WS_ID" --arg pane "$PANE_ID" '{action: "prompted", workspace: $name, workspace_id: $ws, pane_id: $pane}'
   exit 0
+fi
+
+# --- stopped with `pdo agent stop`: only `pdo agent start` brings it back (exit 4, like a full machine: not now) ---
+if (( ! START_STOPPED )) && jq -e '.stopped' >/dev/null <<<"$META"; then
+  die "$REPO#$NUM was stopped by $(jq -r '.stopped.by // "the human"' <<<"$META") and stays stopped until \`pdo agent start $REPO $NUM --project $PDO_PROJECT\`" 4
 fi
 
 # --- gone, with its saved session gone too: a fresh restart is its Repo Manager's call (exit 5) ---
@@ -125,7 +132,7 @@ fi
 pdo_name_agent "$PANE_ID" "$(python3 "$HERE/bin/pdo_herdr.py" agent-name --issue "$REPO" "$NUM")"
 write_meta "$REPO" "$NUM" "$(jq -n --arg ws "$WS_ID" --arg tab "$TAB_ID" --arg home "$HOME_WS" --arg pane "$PANE_ID" \
   --arg cwd "$CWD" --arg session "$(session_of "$PANE_ID")" '{workspace_id: $ws, tab_id: $tab, home: $home, pane_id: $pane,
-    cwd: $cwd, session_id: $session, hibernated_at: null, paused: null}')"
+    cwd: $cwd, session_id: $session, hibernated_at: null, paused: null, stopped: null, hibernate_reason: null}')"
 # picked up: the entry in pdo answered says so, and the answered label has done its work
 if jq -e '.answered and (.answered.picked_up_at | not)' >/dev/null <<<"$META"; then
   write_meta "$REPO" "$NUM" "$(jq -n '{answered: {picked_up_at: (now | floor)}}')"

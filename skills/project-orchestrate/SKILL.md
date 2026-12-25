@@ -134,7 +134,9 @@ Otherwise only when `free_slots > 0` (0 at the usage ceiling, or when every repo
   5. **Exit 4 is the machine-wide memory gate** (`pdo mem-gate`): not enough RAM for another agent
      right now, counting every agent started in the last 10 minutes. Stop spawning and resuming for this
      tick and report it in one line (`memory gate: <its numbers>`); it isn't a spawn failure, so the
-     issue isn't skipped. `pdo resume-agent` exits 4 the same way.
+     issue isn't skipped. `pdo resume-agent` exits 4 the same way. The same exit says "all new work is paused"
+     (`pdo new-work`; `new_work_paused` in the snapshot) or, for one agent, that it "was stopped" (`pdo agent stop`): report it in
+     one line and leave it. Neither is yours to end, and both end without you.
   6. **Exit 5 is an open native blocker** (GitHub "blocked by"), checked live: skip the issue this tick
      without counting it as a failure; it comes back once its blockers close.
   7. **Exit 6 means the agent is running and tracked, but the claim failed** (after retries): it uses a slot,

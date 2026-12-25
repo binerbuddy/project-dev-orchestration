@@ -137,6 +137,10 @@ such as `--note "Q1=1; Q2=?"`: replace each `?` with an option number or your ow
   you were shown; tools that answer for you should pass it.
 - **A desk gate** (`gate enter --desk`, or `pdo gate desk <repo> <n>` on an open one) needs you at the tab,
   approving each step there. It is never paused; `pdo questions` shows "answer at the desk".
+- **Pause everything:** `pdo new-work pause` lets no agent start or resume in any project, P1 included, until `pdo
+  new-work restore`. Running agents go on, and no limit is changed. `pdo fleet` says so in its first lines.
+- **Stop one agent:** `pdo agent list`, then `pdo agent stop <repo> <n> --project <p>`. Its session and uncommitted work
+  stay, and it stays stopped until `pdo agent start <repo> <n> --project <p>`.
 - **Answers from a phone** (through a dashboard that offers it) are taken only for a question marked `--answer phone`,
   by the agent when it asks or by a lead with `pdo gate where <repo> <n> --answer phone|desk`. Everything else is for the
   desk, which includes any answer that leads to a merge, a release, a deletion, spending money, or a change to

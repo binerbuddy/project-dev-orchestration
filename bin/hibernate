@@ -100,6 +100,13 @@ def qc_port_pids():
     return pids
 
 
+def group_of(pid):
+    try:
+        return os.getpgid(pid)
+    except OSError:
+        return None
+
+
 MCP_RE = re.compile(r"mcp", re.I)
 
 
@@ -121,6 +128,10 @@ def side_processes(worktree, session_id, qc_worktree, keep_mcp):
         return in_cwd or in_cmd
 
     protected = {os.getpid(), os.getppid()} | qc_port_pids()
+    up = os.getpid()  # whoever runs this, up to the top: its shell may stand in this very worktree
+    while up in procs and up > 1:
+        protected.add(up)
+        up = procs[up]["ppid"]
     # claude's ancestors (the herdr pane shell) end claude if killed: always leave them to
     # the tab close, or keep them for --servers-only
     for pid, p in procs.items():
@@ -141,7 +152,7 @@ def side_processes(worktree, session_id, qc_worktree, keep_mcp):
     result = []
     for pid in sorted(matched):
         p = procs[pid]
-        if pid in protected or p["comm"] == "claude":
+        if pid in protected or p["comm"] == "claude" or group_of(pid) == os.getpgrp():  # ours: the rest of the caller's pipeline
             continue
         if keep_mcp and MCP_RE.search(p["cmd"]):  # a live session keeps its tools; its browser may go
             continue

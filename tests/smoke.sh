@@ -157,6 +157,11 @@ case "$1 ${2:-}" in
   "agent rename") if [[ -n "${SMOKE_HERDR_RENAME_FAIL:-}" ]]; then echo '{"error":{"code":"agent_name_taken","message":"agent name is taken"}}'; exit 1; fi
                   echo '{"result":{}}' ;;
   "tab list") if [[ -n "${SMOKE_HERDR_TABS:-}" ]]; then cat "$SMOKE_HERDR_TABS"; else echo '{"result":{"tabs":[]}}'; fi ;;
+  # SMOKE_HERDR_CLOSES: a closed tab is really gone from the tab and agent lists
+  "tab close") if [[ -n "${SMOKE_HERDR_CLOSES:-}" ]]; then
+                 jq -c --arg t "$3" '.result.tabs |= map(select(.tab_id != $t))' "$SMOKE_HERDR_TABS" >"$SMOKE_HERDR_TABS.n" && mv "$SMOKE_HERDR_TABS.n" "$SMOKE_HERDR_TABS"
+                 jq -c --arg t "$3" '.result.agents |= map(select(.tab_id != $t))' "$SMOKE_HERDR_AGENTS" >"$SMOKE_HERDR_AGENTS.n" && mv "$SMOKE_HERDR_AGENTS.n" "$SMOKE_HERDR_AGENTS"; fi
+               echo '{"result":{}}' ;;
   # a new place: SMOKE_HERDR_NEW names the new workspace (or, for a tab, the home's) id
   "tab create") w="${SMOKE_HERDR_NEW:-wH}"; echo "{\"result\":{\"tab\":{\"tab_id\":\"$w:t9\"},\"root_pane\":{\"pane_id\":\"$w:p9\"}}}" ;;
   "workspace create") w="${SMOKE_HERDR_NEW:-wN}"
@@ -2183,7 +2188,74 @@ done
 jq -c '.paused.answered_remote = null' "$GQ/widget-90.json" >"$T/m90" && cp "$T/m90" "$GQ/widget-90.json"; : >"$SMOKE_LOG"
 SMOKE_HERDR_WS="$T/rem-ws.json" SMOKE_HERDR_TABS="$T/rem-tabs.json" SMOKE_HERDR_AGENTS="$T/rem-agents.json" "$BIN/resume-agent" widget 90 "${GP[@]}" --prompt "Go on." >/dev/null 2>&1
 eq "remote: an answer from the desk arrives without the line" "$(grep -c 'Q1=2' "$SMOKE_LOG") $(grep -cF "$line" "$SMOKE_LOG")" "1 0"
-rm -f "$GQ/widget-90.json" "$GQ/widget-91.json"; unset MANAGER
+rm -f "$GQ/widget-90.json" "$GQ/widget-91.json"
+
+# --- pause all new work, and stop one agent and start it again ---
+export PDO_FLEET_DIR="$T/fleet-pause"; NWK="$PDO_FLEET_DIR/new-work-paused.json"
+limits() { cat "$T"/state/*-slots "$T"/state/*floor* "$T"/state/*pr-cap* "$PDO_GATE_DIR"/floor* 2>/dev/null | md5sum; }
+nw() { as_tab "$1" "$BIN/new-work" "${@:2}"; }
+eq "new-work: off at first" "$("$BIN/new-work" status --json | jq -c '[.paused, .by]')" '[false,null]'
+was="$(limits)"
+eq "new-work pause: any agent may, and it says who" "$(nw "widget-92 other" pause --json | jq -c '[.paused, .changed, .by]')" '[true,true,"widget-92 other"]'
+first="$(cat "$NWK")"
+eq "new-work pause: a second one changes nothing" "$(nw CEO pause --json | jq -c '[.paused, .changed, .by]') $([[ "$first" == "$(cat "$NWK")" ]] && echo same)" '[true,false,"widget-92 other"] same'
+eq "new-work: a start is refused (exit 4) and reserves nothing; a heavy job isn't" "$(PDO_GATE_DIR="$T/gate-nw" "$BIN/mem-gate" reserve --project acme --agent a 2>&1 >/dev/null | grep -c 'all new work is paused') $(PDO_GATE_DIR="$T/gate-nw" "$BIN/mem-gate" reserve --project acme --agent a >/dev/null 2>&1; echo $?) $(PDO_GATE_DIR="$T/gate-nw" "$BIN/mem-gate" reserve --mb 10 --agent job >/dev/null 2>&1; echo $?) $(PDO_GATE_DIR="$T/gate-nw" "$BIN/mem-gate" status --json | jq -c '[.reservations[].agent]')" '1 4 0 ["job"]'
+eq "new-work: the watcher shows no free slots and nothing urgent, and the limit as it is" "$("$BIN/watch" --project acme --peek 2>/dev/null | jq -c '[.free_slots, .resume_slots, .urgent, .new_work_paused.by, (.max_active > 0)]')" '[0,0,[],"widget-92 other",true]'
+eq "new-work: fleet says it, in its text and its JSON" "$("$BIN/fleet" 2>/dev/null | grep -c '^== ALL NEW WORK IS PAUSED since .*, by widget-92 other') $("$BIN/fleet" --json 2>/dev/null | jq -r .system.new_work_paused.by)" "1 widget-92 other"
+eq "new-work restore: refused to an agent that isn't a lead, and to a session nobody knows" "$(nw "widget-92 other" restore >/dev/null; echo $?) $(nw nobody restore >/dev/null; echo $?) $([[ -f "$NWK" ]] && echo paused)" "3 3 paused"
+eq "new-work restore: a lead ends it; every limit is as it was; a second restore changes nothing" "$(nw "$RM" restore --json | jq -c '[.paused, .changed]') $([[ "$was" == "$(limits)" ]] && echo same) $(nw CEO restore --json | jq -c '[.paused, .changed]') $(jq -r '"\(.what): \(.result)"' "$PDO_FLEET_DIR/repairs.log" | cut -d" " -f2- | paste -sd,)" '[false,true] same [false,false] pause: done,pause: nothing to change,restore: refused: not the human or a lead,restore: refused: not the human or a lead,restore: done,restore: nothing to change'
+echo broken >"$NWK"
+eq "new-work: a file that can't be read counts as paused, and restore clears it" "$("$BIN/new-work" status --json | jq .paused) $(PDO_GATE_DIR="$T/gate-nw" "$BIN/mem-gate" reserve --project acme --agent a >/dev/null 2>&1; echo $?) $(nw CEO restore --json | jq .paused)" "true 4 false"
+outside() { rm -f "$T/astab/out2"; setsid -f bash -c 'sleep 0.3; "$@" >"$0.tmp" 2>&1; mv "$0.tmp" "$0"' "$T/astab/out2" "$@" </dev/null >/dev/null 2>&1
+  for _ in $(seq 100); do [[ -f "$T/astab/out2" ]] && break; sleep 0.1; done; cat "$T/astab/out2"; }
+eq "new-work: outside any agent's session (the human, or a tool of theirs) both work" "$(outside "$BIN/new-work" pause --json | jq -c '[.changed, .by]') $(outside "$BIN/new-work" restore --json | jq .paused)" '[true,"outside any agent"] false'
+eq "new-work and agent: no text gets in" "$(for c in "new-work pause now" "new-work pause --why x" "agent stop widget 91 now --project acme" "agent stop widget 9;id --project acme" "agent start widget 91 --prompt x --project acme"; do "$BIN/"$c >/dev/null 2>&1; echo $?; done | xargs) $([[ -e "$NWK" ]] || echo none)" "2 2 2 2 2 none"
+
+cp "$T/rem-tabs.json" "$T/rem-tabs.keep"; cp "$T/rem-agents.json" "$T/rem-agents.keep"
+AW="$T/repos/widget.git/7-feature"; back="$PWD"; cd "$T/elsewhere"  # a stop ends what runs in the agent's worktree
+a91() { cp "$T/rem-tabs.keep" "$T/rem-tabs.json"; cp "$T/rem-agents.keep" "$T/rem-agents.json"
+  jq -nc --arg w "$AW" '{repo: "widget", number: 91, name: "widget-91 asks", session_id: "sess widget-91 asks", spawned_at: 50, worktree: $w, cwd: $w, branch: "feat/7"} + '"${1:-{\}}" >"$GQ/widget-91.json"; }
+ag() { as_tab "$1" env SMOKE_HERDR_CLOSES=1 "$BIN/agent" "${@:2}" "${GP[@]}"; }
+cp "$CC/projects/-w/s-live.jsonl" "$CC/projects/-w/sess widget-91 asks.jsonl"; a91; echo "not committed" >"$AW/wip.txt"
+rec="$(cat "$GQ/widget-91.json")"
+eq "agent stop: refused to another agent and to a session nobody knows; nothing changes" "$(ag "widget-92 other" stop widget 91 >/dev/null; echo $?) $(ag nobody stop widget 91 >/dev/null; echo $?) $([[ "$rec" == "$(cat "$GQ/widget-91.json")" ]] && echo same)" "3 3 same"
+eq "agent stop: an issue without an engine agent, and a tab the engine didn't start, are refused" "$(ag CEO stop widget 4242 >/dev/null; echo $?) $(a91 '{spawned_at: null}'; ag CEO stop widget 91 >/dev/null; echo $?) $(a91 '{name: "Repo Manager (acme)"}'; ag CEO stop widget 91 >/dev/null; echo $?) $(ag CEO stop nowhere 91 >/dev/null; echo $?)" "3 3 3 2"
+a91; printf 'Pick one\nEnter to select\n' >"$T/ask-screen"; : >"$SMOKE_LOG"
+eq "agent stop: refused while a question is on its screen" "$(SMOKE_HERDR_SCREEN="$T/ask-screen" ag CEO stop widget 91 >/dev/null; echo $?) $(grep -c 'tab close' "$SMOKE_LOG") $(gmeta 91 .stopped)" "3 0 null"
+touch "$(git -C "$AW" rev-parse --absolute-git-dir)/MERGE_HEAD"
+eq "agent stop: refused during a merge" "$(ag CEO stop widget 91 >/dev/null; echo $?) $(grep -c 'merge is in progress' "$T/astab/err")" "3 1"
+rm "$(git -C "$AW" rev-parse --absolute-git-dir)/MERGE_HEAD"
+a91 '{session_id: "sess gone"}'
+eq "agent stop: refused when another session is in its tab" "$(ag CEO stop widget 91 >/dev/null; echo $?) $(gmeta 91 .stopped)" "3 null"
+a91
+eq "agent list: what can be stopped" "$(SMOKE_HERDR_WS="$T/rem-ws.json" SMOKE_HERDR_TABS="$T/rem-tabs.json" SMOKE_HERDR_AGENTS="$T/rem-agents.json" "$BIN/agent" list --json | jq -c '[.[] | select(.project == "acme") | [.repo, .number, .state, .stoppable]]')" '[["widget",91,"idle",true]]'
+eq "agent start: refused while it runs" "$(ag CEO start widget 91 >/dev/null; echo $?)" 3
+eq "agent stop: a lead stops it; its session, worktree, and uncommitted work stay" "$(ag "$RM" stop widget 91 | jq -r .agent) $(gmeta 91 '[.session_id, .worktree, .hibernate_reason, .stopped.by, (.hibernated_at > 0), .tab_id]' | sed "s#$AW#W#") $(cat "$AW/wip.txt")" 'stopped ["sess widget-91 asks","W","stopped","Repo Manager (acme)",true,null] not committed'
+eq "agent stop: a second one is refused" "$(ag CEO stop widget 91 >/dev/null; echo $?) $(grep -c 'stopped already' "$T/astab/err")" "3 1"
+RE=(env SMOKE_HERDR_WS="$T/rem-ws.json" SMOKE_HERDR_TABS="$T/rem-tabs.json" SMOKE_HERDR_AGENTS="$T/rem-agents.json"); : >"$SMOKE_LOG"
+eq "agent stop: nothing else resumes it (exit 4)" "$("${RE[@]}" "$BIN/resume-agent" widget 91 "${GP[@]}" --prompt "Go on." >/dev/null 2>&1; echo $?) $(grep -c 'tab create' "$SMOKE_LOG")" "4 0"
+nw CEO pause >/dev/null
+eq "agent start: held while all new work is paused" "$(ag CEO start widget 91 >/dev/null; echo $?) $(gmeta 91 .stopped.by)" '4 "Repo Manager (acme)"'
+nw CEO restore >/dev/null; : >"$SMOKE_LOG"
+ag "widget-92 other" start widget 91 >/dev/null; rc=$?
+# the new tab's agent comes up at once (pane wR:p9)
+jq -c '.result.agents += [{"agent": "claude", "workspace_id": "wR", "tab_id": "wR:t9", "pane_id": "wR:p9", "agent_status": "working", "agent_session": {"value": "sess widget-91 asks"}}]' "$T/rem-agents.json" >"$T/ra" && mv "$T/ra" "$T/rem-agents.json"
+sed -i 's/"Home"/"acme"/' "$T/rem-ws.json"  # the project's home is there
+SMOKE_HERDR_NEW=wR ag CEO start widget 91 >/dev/null; rc="$rc $?"
+eq "agent start: a lead's; the same session, with the fixed line" "$rc $(grep -c 'pane run.*--resume.*sess.*widget-91.*You.*were.*stopped' "$SMOKE_LOG") $(gmeta 91 '[.session_id, .stopped, .hibernated_at, .hibernate_reason]')" '3 0 1 ["sess widget-91 asks",null,null,null]'
+eq "agent: each use is logged, refusals and failures too" "$(jq -r 'select(.ref == "widget#91") | .what + " " + (.result | split(":")[0])' "$PDO_FLEET_DIR/repairs.log" | tail -6 | paste -sd,)" "agent start refused,agent stop done,agent stop refused,agent start failed,agent start refused,agent start done"
+eq "agent list: a name prints without control characters" "$(python3 - "$BIN/agent" <<'PY'
+import importlib.machinery, importlib.util, sys
+spec = importlib.util.spec_from_loader("agent", importlib.machinery.SourceFileLoader("agent", sys.argv[1]))
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+print(m.plain("widget-1 a\x1b[31m\nb\u202ec"))
+PY
+)" "widget-1 a?[31m?b?c"
+a91; export SMOKE_HERDR_WS="$T/rem-ws.json" SMOKE_HERDR_TABS="$T/rem-tabs.json" SMOKE_HERDR_AGENTS="$T/rem-agents.json" SMOKE_HERDR_CLOSES=1
+(cd "$AW" && exec sleep 300) & side=$!
+eq "agent stop: ends its side processes, never the shell it is run from, wherever that stands" "$(outside bash -c 'cd "$1"; "$2" stop widget 91 --project acme | jq -r .agent; echo still here' x "$AW" "$BIN/agent" | xargs) $(kill -0 $side 2>/dev/null && echo runs || echo ended)" "stopped still here ended"
+kill $side 2>/dev/null; unset SMOKE_HERDR_WS SMOKE_HERDR_TABS SMOKE_HERDR_AGENTS SMOKE_HERDR_CLOSES; cd "$back"
+rm -f "$GQ/widget-91.json" "$AW/wip.txt" "$CC/projects/-w/sess widget-91 asks.jsonl"; unset PDO_FLEET_DIR MANAGER
 unset CLAUDE_CONFIG_DIR
 
 eq "watch: only a manager's or lead's comment on a changed issue makes a gate note" "$(python3 - "$BIN/watch" <<'PY'

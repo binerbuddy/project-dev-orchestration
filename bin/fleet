@@ -1139,6 +1139,10 @@ def text_report(r, only):
     s = r["system"]
     m, u = s["memory"], s["usage"]
     print(f"== fleet {r['at']}  ({len(r['projects'])} project(s))")
+    if s.get("new_work_paused"):
+        h = s["new_work_paused"]
+        print("== ALL NEW WORK IS PAUSED" + (f" since {time.strftime('%Y-%m-%d %H:%M', time.localtime(h['at']))}" if h["at"] else "")
+              + f", by {h['by']}: nothing starts or resumes until `pdo new-work restore`")
     print(f"== memory: {gb(m['avail_mb'])} available of {gb(m['total_mb'])}; swap {gb(m['swap_used_mb'])} used"
           f" of {gb(m['swap_total_mb'])} ({m['swap_used_pct']}%)")
     def where(labels):
@@ -1345,6 +1349,7 @@ def main():
         paths += [(f"{c['project']}:{r}", root) for r, root in sorted(c["repo_root"].items())]
     system = {
         "memory": memory(), "disk": disk(paths), "usage": usage(cfgs), "gh": rate_limits(users),
+        "new_work_paused": pdo_config.new_work_paused(),
         "gh_identities": (run([os.path.join(HERE, "bin", "install"), "--gh-identities", "--status"], timeout=10)
                           or "unknown").strip(),
         "agents": {"herdr_total": len(agents), "claude": sum(1 for x in agents if x.get("agent") == "claude"),

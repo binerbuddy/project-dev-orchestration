@@ -865,6 +865,42 @@ def lead_names(cfg, repo):
     return names - {None, ""}
 
 
+def operator(leads):
+    """Who runs a command that is the human's or a lead's: (True, name) for a lead's own tab (leads, or the System
+    Manager) and for a command outside any Claude Code session, which is the human or a tool of theirs; else (False, name)."""
+    import pdo_herdr
+    top = pdo_herdr.claude_above()
+    if top == 0:
+        return True, "outside any agent"
+    who = pdo_herdr.caller() if top else None
+    return bool(who) and who in set(leads) | {"System Manager"}, who or "a session the engine can't identify"
+
+
+def log_repair(what, by, result, ref=None):
+    """One line in the fleet folder's repairs.log for each use of bin/new-work and bin/agent, refusals and failures included."""
+    try:
+        with open(os.path.join(fleet_dir(), "repairs.log"), "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"at": int(time.time()), "what": what, "ref": ref, "by": by, "result": result}) + "\n")
+    except OSError as e:
+        print(f"warning: not logged: {e}", file=sys.stderr)
+
+
+def pause_file():
+    return os.path.join(fleet_dir(), "new-work-paused.json")
+
+
+def new_work_paused():
+    """{at, by} while `pdo new-work pause` holds every start, else None. A file that can't be read counts as paused."""
+    try:
+        with open(pause_file(), encoding="utf-8") as fh:
+            d = json.load(fh)
+        return {"at": int(d["at"]), "by": str(d["by"])}
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, KeyError, TypeError):
+        return {"at": None, "by": "unknown (its file can't be read)"}
+
+
 def held_entry(repo, number, project=None):
     """(lead project, entry) of a question held or escalated by any lead for <repo>#<number>, else (None, None)."""
     key = f"{repo}#{number}"

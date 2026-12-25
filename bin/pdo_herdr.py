@@ -240,11 +240,9 @@ def find(name, snapshot=None):
     return next((x for x in hits if x["layout"] == "tab"), hits[0] if hits else None)
 
 
-def caller(pid=None, snap=None):
-    """The tab name of the Claude Code session that runs this command, or None when that isn't certain. It goes by the
-    parent processes and the session file Claude Code keeps for its own process, never by an argument or by this
-    shell's environment. The outermost session counts, so an agent can't pose as another by starting one."""
-    pid, top = pid or os.getppid(), None
+def claude_above(pid=None):
+    """The outermost Claude Code process above this command: its pid, 0 when there is none, None when that can't be read."""
+    pid, top = pid or os.getppid(), 0
     while pid > 1:
         try:
             with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as fh:
@@ -254,6 +252,14 @@ def caller(pid=None, snap=None):
             pid = int(rest.split()[1])
         except (OSError, IndexError, ValueError):
             return None
+    return top
+
+
+def caller(pid=None, snap=None):
+    """The tab name of the Claude Code session that runs this command, or None when that isn't certain. It goes by the
+    parent processes and the session file Claude Code keeps for its own process, never by an argument or by this
+    shell's environment. The outermost session counts, so an agent can't pose as another by starting one."""
+    top = claude_above(pid)
     if not top:
         return None
     try:

@@ -325,6 +325,11 @@ watcher).
   whole question; what desk was said for, only a lead changes (`lead_names`), and rewording doesn't undo a "desk" that
   someone else said. `pdo_herdr.caller` finds the session through the parent processes and Claude Code's own session
   file, not through an argument or the environment. `--desk` is something else: it stops the pause.
+- **Pause all and stop one (2026-12-25).** Repairs for a terminal, over SSH too. Neither takes text, and only the human and
+  leads may use them, except that anyone may pause (`pdo_config.operator`). `bin/new-work` is a switch of its own rather than saved and restored
+  limits: nothing is overwritten, so nothing can be restored wrongly. It acts in `mem-gate reserve`, which every spawn and
+  resume passes, so watchers with older code are held too. `bin/agent stop` works from the engine's record of an agent it
+  spawned (`spawned_at`), so a manager's or a person's tab can't be named, and sets `stopped`, which `resume-agent` honors.
 - **Loops that are down (2026-11-12).** A standing loop can look healthy (`[done]`) while every tick fails: an
   expired login makes each /loop wakeup print "Login expired" in 0 s (a QC Agent sat that way for 2 days with 13
   PRs waiting). `pdo_herdr.loops_down` flags a standing tab (orchestrator, QC Agent, Design Lead, intake, manager,

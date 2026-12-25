@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""agent — stop one issue's agent and start it again where it was.
+
+Usage: agent list [--json]                          the agents that can be stopped, and the stopped ones
+       agent stop <repo> <issue#> --project P       end its session and side processes, close its tab
+       agent start <repo> <issue#> --project P      the same session again, in the same worktree
+
+Only an agent the engine started for an issue (bin/spawn's record of it) can be named here. Managers, leads, the CEO, a
+personal assistant, orchestrators, QC, and a person's own tabs have no such record, so there is no way to name them.
+
+stop keeps the session, the worktree with every uncommitted change, and the claim. It may interrupt a turn. It refuses
+(exit 3) while a question, a menu, or unsent text is on its screen, during a rebase, merge, cherry-pick, or revert, and
+when the session couldn't be brought back. A stopped agent stays stopped: neither an orchestrator nor an answer resumes
+it (bin/resume-agent exits 4). start sends one fixed line, and is refused (exit 4) when memory is short or all
+new work is paused (bin/new-work).
+
+For the human (outside any agent's session) and a lead's own tab: the repo's manager, its Design Lead, a category lead,
+the CEO, or the System Manager; else exit 3. Neither takes any text for the agent. Each use is a line in the fleet folder's
+repairs.log, with its result.
+"""
+import argparse
+import glob
+import json
+import os
+import subprocess
+import sys
+import time
+
+sys.dont_write_bytecode = True  # keep the engine checkout free of __pycache__
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import pdo_config  # noqa: E402
+import pdo_herdr  # noqa: E402
+
+START = ("You were stopped, and are started again now, in the same worktree. Your last turn may have been cut off: check "
+         "git status and what is really done, start the servers or checks that you still need, and carry on.")
+
+
+USE = {}  # what this run does, for repairs.log
+
+
+def die(msg, code=3):
+    print(f"agent: {msg}", file=sys.stderr)
+    if USE:
+        pdo_config.log_repair(result=("failed: " if code == 1 else "refused: ") + msg, **USE)
+    sys.exit(code)
+
+
+def write_meta(path, meta):
+    with open(path + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(meta, f, indent=1)
+    os.replace(path + ".tmp", path)
+
+
+def ours(meta, repo, number):
+    """The engine's own record of an agent it started for this issue."""
+    return bool(meta.get("spawned_at") and meta.get("repo") == repo and meta.get("number") == number
+                and (meta.get("name") or "").startswith(f"{repo}-{number} "))
+
+
+def plain(text):
+    """A name as one line without control characters or other text that doesn't print (a list may reach a terminal)."""
+    return "".join(c if c.isprintable() else "?" for c in str(text))
+
+
+def slot_of(meta, snap):
+    s = pdo_herdr.find(meta.get("name") or "", snap)
+    return s if s and (s.get("agent") or {}).get("agent") == "claude" else None
+
+
+def why_not(meta, slot):
+    """Why this agent can't be stopped now, or None."""
+    if meta.get("hibernated_at"):
+        return "it is stopped already" if meta.get("stopped") else "it isn't running (paused or finished)"
+    if not slot:
+        return "its tab isn't there"
+    if ((slot["agent"].get("agent_session") or {}).get("value") or meta.get("session_id")) != meta.get("session_id"):
+        return "its tab runs another session than the one on record"
+    if pdo_config.transcript_missing(dict(meta, hibernated_at=1)):
+        return "its session isn't saved, so it couldn't be started again"
+    if pdo_herdr.question_pending(slot):
+        return "a question, a menu, or unsent text is on its screen: answer it first"
+    tree = meta.get("worktree") or meta.get("cwd") or ""
+    hold = pdo_config.git_hold(tree)
+    return f"{hold} in its worktree" if hold and "in progress" in hold else None
+
+
+def rows():
+    snap, out = pdo_herdr.slots(), []
+    for t in pdo_config.team_index():
+        for f in sorted(glob.glob(os.path.join(t["state_dir"], "agents", "*.json"))):
+            try:
+                with open(f, encoding="utf-8") as fh:
+                    m = json.load(fh)
+            except (OSError, ValueError):
+                continue
+            if m.get("repo") not in t["repos"] or not ours(m, m.get("repo"), m.get("number")) \
+                    or m["repo"] in pdo_config.managed_elsewhere(pdo_config.cached_load(t["project"]) or {}):
+                continue
+            if m.get("hibernated_at") and not m.get("stopped"):
+                continue
+            slot = slot_of(m, snap)
+            if not slot and not m.get("stopped"):
+                continue
+            no = why_not(m, slot)
+            out.append({"project": t["project"], "repo": m["repo"], "number": m["number"], "name": plain(m["name"]),
+                        "state": "stopped" if m.get("stopped") and m.get("hibernated_at") else (slot or {}).get("status"),
+                        "stoppable": no is None, "why": no})
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="pdo agent", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("action", choices=("list", "stop", "start"))
+    ap.add_argument("repo", nargs="?")
+    ap.add_argument("number", nargs="?", type=int)
+    ap.add_argument("--project")
+    ap.add_argument("--json", action="store_true")
+    a = ap.parse_args()
+    if a.action == "list":
+        if a.repo or a.project:
+            ap.error("list shows every project's agents")
+        found = rows()
+        if a.json:
+            print(json.dumps(found, indent=1, ensure_ascii=False))
+        else:
+            for r in found:
+                print(f"{r['project']}  {r['repo']} {r['number']}  \"{r['name']}\"  {r['state']}" + (f"  (can't be stopped: {r['why']})" if r["why"] and r["state"] != "stopped" else ""))
+            print("" if found else "no agents", end="" if found else "\n")
+        return 0
+    if not a.repo or a.number is None or not a.project:
+        ap.error(f"{a.action} needs <repo> <issue#> --project P")
+    cfg = pdo_config.load(a.project, "agent")
+    if a.repo not in cfg["repo_root"] or a.repo in pdo_config.managed_elsewhere(cfg):
+        die(f"{a.repo} isn't one of project {cfg['project']}'s repos", 2)
+    ok, who = pdo_config.operator(pdo_config.lead_names(cfg, a.repo))
+    USE.update(what=f"agent {a.action}", by=who, ref=f"{a.repo}#{a.number}")
+    if not ok:
+        die(f"only the human or a lead stops or starts an agent; this is {who}. Nothing was changed")
+    ref, path = f"{a.repo}#{a.number}", os.path.join(cfg["state_dir"], "agents", f"{a.repo}-{a.number}.json")
+    lock = pdo_config.meta_lock(cfg["state_dir"], a.repo, a.number)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            meta = json.load(fh)
+    except FileNotFoundError:
+        meta = {}
+    if not ours(meta, a.repo, a.number):
+        die(f"the engine started no agent for {ref}, so it isn't one to stop or start here")
+    if a.action == "stop":
+        slot = slot_of(meta, pdo_herdr.slots())
+        no = why_not(meta, slot)
+        if no:
+            die(f"{ref}: {no}. Nothing was changed")
+        # marked first, so that nothing resumes it in between; --force only skips the checks made just now
+        meta.update(stopped={"at": int(time.time()), "by": who})
+        write_meta(path, meta)
+        try:
+            subprocess.run([os.path.join(pdo_config.BIN, "hibernate"), a.repo, str(a.number), "--project", cfg["project"],
+                            "--servers-only", "--force"], capture_output=True, text=True, timeout=300)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            print(f"agent: warning: its side processes may still run ({type(e).__name__})", file=sys.stderr)
+        pdo_herdr.close(slot)
+        if slot_of(meta, pdo_herdr.slots()):
+            meta["stopped"] = None
+            write_meta(path, meta)
+            die(f"{ref}: its tab didn't close, so it still runs", 1)
+        meta.update(hibernated_at=int(time.time()), hibernate_reason="stopped", workspace_id=None, pane_id=None, tab_id=None)
+        write_meta(path, meta)
+        pdo_config.log_repair(result="done", **USE)
+        print(json.dumps({"agent": "stopped", "name": plain(meta["name"]), "worktree": meta.get("worktree") or meta.get("cwd")}))
+        return 0
+    if not meta.get("stopped") or not meta.get("hibernated_at"):
+        die(f"{ref} wasn't stopped with `pdo agent stop`, so there is nothing to start again")
+    lock.close()  # resume-agent writes the record itself
+    r = subprocess.run([os.path.join(pdo_config.BIN, "resume-agent"), a.repo, str(a.number), "--project", cfg["project"],
+                        "--start-stopped", "--prompt", START], text=True)
+    done = r.returncode == 0
+    pdo_config.log_repair(result="done" if done else f"failed: exit {r.returncode}", **USE)
+    if not done:
+        print(f"agent: {ref} was not started (exit {r.returncode})" + ("; it stays stopped" if r.returncode == 4 else ""), file=sys.stderr)
+    return r.returncode
+
+
+if __name__ == "__main__":
+    sys.exit(main())

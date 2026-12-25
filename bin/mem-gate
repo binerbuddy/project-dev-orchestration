@@ -41,6 +41,9 @@ name run at a time, machine-wide (two agents' runs of one heavy harness queue). 
 "mem-gate run: <label> peak <P> MB (reserved N MB)" on stderr, so one run measures a job's peak. The
 exit code is the command's (128+signal when a signal ended it); SIGTERM and SIGHUP are passed on to it.
 
+While `pdo new-work pause` is in force, every agent start is refused the same way (exit 4). External and heavy jobs
+go on: they belong to agents that already run.
+
 The lock and the reservations live in $PDO_GATE_DIR, else /var/lib/pdo-gate when it exists (a gate
 shared with other Unix users: a group-writable setgid dir; files are replaced by rename and the lock is
 taken on a read-only descriptor, so it works across users without a shared umask), else
@@ -212,6 +215,12 @@ def main():
     if a.action == "reserve" and a.mb is None:
         import pdo_config  # noqa: E402 - only the engine's own reserves read project config
         cfg = pdo_config.load(a.project, "mem-gate")
+        held = pdo_config.new_work_paused()
+        if held:  # every agent start passes here, so this holds them all at once, whatever code a watcher runs
+            print(f"mem-gate: refused {a.agent or a.project}: all new work is paused (by {held['by']}; `pdo new-work restore` "
+                  "ends it)", file=sys.stderr)
+            print(json.dumps({"ok": False, "new_work_paused": held}))
+            return REFUSED
         need, floor = pdo_config.agent_mb(cfg, a.repo), int(cfg.get("spawn_mem_floor_mb") or 3072)
         hold = int(cfg.get("spawn_mem_reserve_min") or 10) * 60
     d = gate_dir()

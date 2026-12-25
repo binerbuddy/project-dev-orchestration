@@ -1345,6 +1345,7 @@ def snapshot(project, prev):
     if not prs_ok and prev.get("pr_cap"):
         cap = prev["pr_cap"]  # the PR fetch failed: an undercount would wrongly lift the cap
     slots = repo_slots(ag, active, repos)
+    hold = pdo_config.new_work_paused()  # bin/new-work: nothing starts or resumes; the limits themselves stay as they are
     q = mark_pr_capped(q, cap, {r for r, v in slots.items() if v["free"] == 0})
     return {
         "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "agents": ag, "active": active,
@@ -1360,14 +1361,15 @@ def snapshot(project, prev):
                                    "reason": v["paused"].get("reason"), **v["paused"]["reply"]}
                                   for k, v in ag.items() if (v.get("paused") or {}).get("reply") and v.get("transcript_missing")),
                                  key=lambda r: r.get("at") or 0),
-        "free_slots": 0 if (over or cap["reached"]) else free_slots(ag, active, repos, slots),
+        "free_slots": 0 if (over or cap["reached"] or hold) else free_slots(ag, active, repos, slots),
         # slots for resume_queue: a resumed agent opens no new PR, so the PR cap doesn't hold it back
-        "resume_slots": 0 if over else free_slots(ag, active, repos, slots),
+        "resume_slots": 0 if (over or hold) else free_slots(ag, active, repos, slots),
         "repo_slots": slots,  # per-repo caps: spend each repo's free slots only on its own queue rows
         "pr_cap": cap, "github": {"graphql_left": gql_left, "rate_low": rate_low, "prs_ok": prs_ok},  # free_slots is 0 only when every repo is capped; queue rows of a capped repo carry pr_capped; the urgent bypass still spawns
         "conflicting": conflicting(ag), "rebase_concurrency": REBASE_CONCURRENCY,
         # P1-urgent + Claude Work This: spawned regardless of free_slots and the usage ceiling
-        "urgent": [r for r in q if r.get("urgent_bypass")],
+        "urgent": [] if hold else [r for r in q if r.get("urgent_bypass")],
+        "new_work_paused": hold,
         "usage": u, "usage_over_ceiling": over, "queue": q, "queue_at": q_at,
         "review_feedback": reviews, "review_since": review_since, "review_seen": review_seen,
         "polled_at": polled_at,  # the cursor time for event_since (bin/watch's own bookkeeping)

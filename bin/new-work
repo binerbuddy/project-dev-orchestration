@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+"""new-work — pause every new agent start in every project at once, and end the pause.
+
+Usage: new-work pause              no agent starts or resumes anywhere, P1 included
+       new-work restore            end the pause
+       new-work status [--json]    is it on, since when, and by whom
+
+Agents that run go on. The pause is a switch of its own (new-work-paused.json in the fleet folder): slots, floors, PR
+caps, and the memory floor are never touched, so restore has nothing to put back, and a limit changed meanwhile keeps
+its new value. A second pause changes nothing. It acts at once, through the memory gate that every start passes
+(bin/spawn and bin/resume-agent exit 4), and watchers show no free slots. An answer given meanwhile is kept, and its
+agent resumes after the restore. pdo fleet shows it (system.new_work_paused). Standing tabs (managers, orchestrators, QC)
+aren't agent starts and aren't held. Each use is a line in the fleet folder's repairs.log.
+
+Anyone may pause. Restore is for the human (outside any agent's session) and for a lead's own tab: a project's manager
+or lead, the CEO, or the System Manager; else exit 3. Neither takes any text.
+"""
+import argparse
+import fcntl
+import json
+import os
+import sys
+import time
+
+sys.dont_write_bytecode = True  # keep the engine checkout free of __pycache__
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import pdo_config  # noqa: E402
+
+
+def leads():
+    names = set()
+    for t in pdo_config.team_index():
+        names |= {t["lead"], *(t.get("repo_manager") or {}).values()}
+    return {n for n in names if n} | {pdo_config.route_chain("", "", rmap=None, addresses=False)[-1]["name"]}
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="pdo new-work", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("action", choices=("pause", "restore", "status"))
+    ap.add_argument("--json", action="store_true")
+    a = ap.parse_args()
+    path = pdo_config.pause_file()
+    changed = False
+    if a.action != "status":
+        ok, who = pdo_config.operator(leads())
+        if a.action == "restore" and not ok:
+            pdo_config.log_repair("new-work restore", who, "refused: not the human or a lead")
+            print(f"new-work: only the human or a lead ends the pause; this is {who}. Nothing was changed", file=sys.stderr)
+            return 3
+        with open(path + ".lock", "w", encoding="utf-8") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            was = pdo_config.new_work_paused()
+            if a.action == "pause" and not was:
+                pdo_config.write_atomic(path, {"at": int(time.time()), "by": who})
+                changed = True
+            elif a.action == "restore" and was:
+                os.unlink(path)
+                changed = True
+            ended = bool(pdo_config.new_work_paused()) == (a.action == "pause")
+            pdo_config.log_repair(f"new-work {a.action}", who, ("done" if changed else "nothing to change") if ended else "failed")
+            if not ended:
+                print(f"new-work: {a.action} failed: its file didn't change", file=sys.stderr)
+                return 1
+    now = pdo_config.new_work_paused()
+    if a.json:
+        print(json.dumps({"paused": bool(now), "changed": changed, **(now or {"at": None, "by": None})}))
+    elif now:
+        print("all new work is " + ("now" if changed else "already" if a.action == "pause" else "") + " paused"
+              + (f", since {time.strftime('%Y-%m-%d %H:%M', time.localtime(now['at']))}" if now["at"] else "") + f", by {now['by']}")
+    else:
+        print("the pause is over: new work may start again" if changed else "new work isn't paused")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
