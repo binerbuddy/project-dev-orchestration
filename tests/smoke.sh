@@ -616,6 +616,27 @@ sp_reset 0
 "${SP[@]}" COMMAND_AGENT_REMOTE_CONTROL=1 "$BIN/spawn" widget 12 --brief "crash fix" >/dev/null 2>&1
 check "spawn: COMMAND_AGENT_REMOTE_CONTROL=1 turns Remote Control back on" grep -q "herdr pane run wH:p9 .*--remote-control" "$SMOKE_LOG"
 sp_reset 0
+# the P4 flush, with spawn itself: switched back before the first look, or between it and the tab
+cp "$T/issue12.json" "$T/issue12.kept"; jq '.labels = [{name: "P4-low"}]' "$T/issue12.kept" >"$T/issue12.json"; mkdir -p "$T/p4fleet" "$T/p4bin"
+p4mode() { jq -n --arg m "$1" '{projects: {acme: {mode: $m, since: 1, by: "the human"}}, requests: {}}' >"$T/p4fleet/p4-mode.json"; }
+cat >"$T/p4bin/gh" <<EOF
+#!/usr/bin/env bash
+[[ "\$*" != *":issue(number:"* ]] || { echo '{"data":{"repository":{"i12":{"author":{"login":"acme","__typename":"User"},"editor":null,"lastEditedAt":null,"timelineItems":{"nodes":[]},"comments":{"totalCount":0,"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}}'; exit 0; }
+exec "$T/fakebin/gh" "\$@"
+EOF
+cat >"$T/p4bin/git" <<EOF
+#!/usr/bin/env bash
+[[ -z "\${P4_BACK:-}" || "\$*" != *"worktree add"* ]] || jq '.projects.acme.mode = "normal"' "$T/p4fleet/p4-mode.json" >"$T/p4.n" && [[ -z "\${P4_BACK:-}" || ! -s "$T/p4.n" ]] || mv "$T/p4.n" "$T/p4fleet/p4-mode.json"
+exec "$(command -v git)" "\$@"
+EOF
+chmod +x "$T/p4bin/gh" "$T/p4bin/git"
+p4go() { local rc=0; sp_reset 0; PDO_FLEET_DIR="$T/p4fleet" PATH="$T/p4bin:$PATH" "${SP[@]}" "$BIN/spawn" widget 12 --brief "crash fix" "$@" >/dev/null 2>"$T/sp.err" || rc=$?; echo "$rc $(grep -cE 'herdr (tab|workspace) create' "$SMOKE_LOG") $(grep -c 'herdr pane run' "$SMOKE_LOG")"; }
+p4mode p4-flush; eq "spawn in a P4 flush: it starts" "$(p4go --p4-flush)" "0 1 1"
+p4mode normal; eq "spawn, picked by the flush, switched back before it: exit 5, no tab" "$(p4go --p4-flush) / $(p4go)" "5 0 0 / 5 0 0"
+p4mode p4-flush; eq "spawn, switched back between its first look and the tab: exit 5, no tab" "$(P4_BACK=1 p4go --p4-flush) $(jq -r .projects.acme.mode "$T/p4fleet/p4-mode.json")" "5 0 0 normal"
+p4mode normal; eq "spawn --drain: the human's word needs no flush" "$(p4go --drain)" "0 1 1"
+rm -f "$T/p4fleet/p4-mode.json"; mv "$T/issue12.kept" "$T/issue12.json"
+sp_reset 0
 
 # --- python scripts against the fakes ---
 out="$("$BIN/queue" --json 2>&1)"; eq "queue (empty board)" "$(jq -c .ranked <<<"$out" 2>/dev/null)" "[]"
@@ -3634,7 +3655,7 @@ eq "issue change and new: every case with a made-up GitHub" "$(grep -c '^ok' <<<
 out="$(python3 -B "$BIN/../tests/issuequeue.py" "$BIN/.." "$T" 600 2>&1)"
 eq "issue change: every start that a change brings is named, measured by the queue" "$(grep -c '^ok' <<<"$out") $(grep -v '^ok' <<<"$out")" "2 "
 out="$(python3 -B "$BIN/../tests/p4.py" "$BIN/.." "$T" 2>/dev/null)"
-eq "p4: every case with a made-up GitHub" "$(grep -c '^ok' <<<"$out") $(grep -v '^ok' <<<"$out")" "67 "
+eq "p4: every case with a made-up GitHub" "$(grep -c '^ok' <<<"$out") $(grep -v '^ok' <<<"$out")" "80 "
 eq "triage, issue: a wrong call, exit 2" "$("$BIN/issue" show nonsense --json 2>/dev/null | jq -r .result) $("$BIN/issue" show nonsense --json >/dev/null 2>&1; echo $?) $("$BIN/triage" list --project none-such --json >/dev/null 2>&1; echo $?)" "usage 2 2"
 out="$(python3 -B "$BIN/../tests/teamrefresh.py" "$BIN/.." "$T" 2>&1)"
 eq "team-refresh: every case with a made-up lead" "$(grep -c '^ok' <<<"$out") $(grep -v '^ok' <<<"$out")" "32 "

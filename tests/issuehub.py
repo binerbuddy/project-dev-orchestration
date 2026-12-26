@@ -91,7 +91,7 @@ class Hub:
         def page(rows, size):
             return {"totalCount": len(rows), "pageInfo": {"hasNextPage": len(rows) > at + size, "endCursor": str(at + size)}, "nodes": rows[at:at + size]}
         if ":issue(number:" in q:  # several at once, by alias
-            x = {a: self.issue(repo, n) and self.node(repo, n) for a, n in re.findall(r"(i\d+):issue\(number:(\d+)\)", q)}
+            x = {a: self.issue(repo, n) and {**self.node(repo, n), "comments": page([self.comment(c) for c in self.issue(repo, n).get("comments", [])], 100)} for a, n in re.findall(r"(i\d+):issue\(number:(\d+)\)", q)}
             return out(0, {"data": {"repository": x}})
         if "issue(number" in q:
             i = self.issue(repo, v["n"])

@@ -142,7 +142,7 @@ Otherwise only when `free_slots > 0` (0 at the usage ceiling, or when every repo
      issue isn't skipped. `pdo resume-agent` exits 4 the same way. The same exit says "all new work is paused"
      (`pdo new-work`; `new_work_paused` in the snapshot) or, for one agent, that it "was stopped" (`pdo agent stop`): report it in
      one line and leave it. Neither is yours to end, and both end without you.
-  6. **Exit 5 is an open native blocker** (GitHub "blocked by"), checked live, or the P4 flush doesn't start this one (switched off meanwhile, or not written by somebody trusted): skip the issue this tick
+  6. **Exit 5 is an open native blocker** (GitHub "blocked by"), checked live, or the P4 flush doesn't start this one (switched off meanwhile, or somebody who isn't trusted wrote in it, also a comment): skip the issue this tick
      without counting it as a failure; it comes back once its blockers close.
   7. **Exit 6 means the agent is running and tracked, but the claim failed** (after retries): it uses a slot,
      so never spawn the issue again. Run the `pdo claim` command spawn printed. If the claim was refused (the issue was

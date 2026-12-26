@@ -349,7 +349,7 @@ watcher).
 - **The P4 switch (2026-12-26).** `bin/p4 set flush|normal`, the human's, at the desk. `p4-flush` lets `bin/queue` start P4 too, after P1 to P3; nothing else
   changes, and it stays on until somebody switches back. The modes of all projects are in one file, so a flush is all or nothing. It takes a revision
   per project, over the mode, the floor, and the lists that the human saw; `normal` is the brake and takes none. A mode that can't be read is normal.
-  The watcher writes down which P4 issues wait only for the mode, so `p4 status` costs no GitHub calls. What a stranger wrote or changed never starts
+  The watcher writes down which P4 issues wait only for the mode, so `p4 status` costs no GitHub calls. What a stranger wrote or changed, or commented on, never starts
   because of the flush. `bin/spawn` reads the mode and the authors again, and the mode once more right before it opens the tab.
 - **Pause all and stop one (2026-12-25).** Repairs for a terminal, over SSH too. Neither takes text, and only the human and
   leads may use them, except that anyone may pause (`pdo_config.operator`). `bin/new-work` is a switch of its own rather than saved and restored

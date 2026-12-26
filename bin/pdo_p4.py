@@ -61,7 +61,8 @@ def maybe_on(project):
 
 WHO_Q = """query($o:String!,$r:String!){{repository(owner:$o,name:$r){{{0}}}}}"""
 WHO_F = ("author{login __typename} editor{login __typename} lastEditedAt "
-         "timelineItems(last:1,itemTypes:[RENAMED_TITLE_EVENT]){nodes{... on RenamedTitleEvent{actor{login __typename}}}}")
+         "timelineItems(last:1,itemTypes:[RENAMED_TITLE_EVENT]){nodes{... on RenamedTitleEvent{actor{login __typename}}}} "
+         "comments(first:100){totalCount pageInfo{hasNextPage endCursor} nodes{author{login __typename} editor{login __typename} lastEditedAt}}")
 
 
 def known_people(repo):
@@ -88,8 +89,22 @@ def for_lists(repo, numbers):
     return out
 
 
+def comments_of(repo, n, first):
+    """All comments of an issue, from its first page on. An error when one is missing: a builder reads them all."""
+    out, page = list(first["nodes"]), first
+    for _ in range(100):
+        if not page["pageInfo"]["hasNextPage"]:
+            break
+        page = I.ask(repo, I.COMMENTS_Q, n=n, c=page["pageInfo"]["endCursor"])["issue"]["comments"]
+        out += page["nodes"]
+    if None in out or len(out) != page["totalCount"]:
+        raise ValueError
+    return out
+
+
 def outsiders(repo, numbers):
-    """{number: the first person who wrote or last changed the issue without being trusted, or None}. An error when GitHub doesn't tell it for all."""
+    """{number: the first person who wrote or last changed the issue or a comment on it without being trusted, or None}: the builder reads all of it.
+    An error when GitHub doesn't tell it for all."""
     out, numbers = {}, sorted(set(numbers))
     for i in range(0, len(numbers), 50):
         part = numbers[i:i + 50]
@@ -103,11 +118,13 @@ def outsiders(repo, numbers):
             for n in part:
                 x = rows[f"i{n}"]
                 people = [x["author"]] + ([x["editor"]] if x["lastEditedAt"] else []) + [e["actor"] for e in x["timelineItems"]["nodes"] if e]
+                for c in comments_of(repo, n, x["comments"]):
+                    people += [c["author"]] + ([c["editor"]] if c["lastEditedAt"] else [])
                 bad = [p for p in (I.who(repo, a) for a in people) if not p["trusted"]]
                 if any(p["login"] and (repo.lower(), p["login"].lower()) in I.UNSURE for p in bad):
                     raise ValueError
                 out[n] = (bad[0]["login"] or "a deleted account") if bad else None
-        except (ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError, I.Unread):
             raise I.Unread(f"who wrote the P4 issues of {repo} can't be read") from None
     return out
 
@@ -116,10 +133,11 @@ def outsiders(repo, numbers):
 
 def split(org, rows, rule):
     """The P4 issues that only the mode (and the floor) holds back, from the queue's rows without a hold:
-    {could_start, strangers, unread, all}. Marks each row: p4 = "trusted", "stranger", or "unknown". all: every P4 without a hold of its own, also one that
-    the fleet advice holds. An issue without a priority that a P4 waits for still waits for `drain`."""
+    {could_start, strangers, unread, all, free}. Marks each row: p4 = "trusted", "stranger", or "unknown". all: every P4 without a hold of its own, also one that
+    the fleet advice holds. free: the P4 issues that start without a flush, because of what waits for them, for instance. An issue without a priority that a P4 waits for still waits for `drain`."""
     mine = [r for r in rows if r["p_level"] == 4 and r["own_p_level"] == 4 and not r["cwt"] and not (r["team_priority"] and rule == "ahead")]
-    out = {"could_start": [], "strangers": [], "unread": None, "all": [f"{org}/{r['repo']}#{r['number']}" for r in mine]}
+    out = {"could_start": [], "strangers": [], "unread": None, "all": [f"{org}/{r['repo']}#{r['number']}" for r in mine],
+           "free": [f"{org}/{r['repo']}#{r['number']}" for r in rows if r["own_p_level"] == 4 and r not in mine]}
     mine = [r for r in mine if not r["fleet_hold"]]
     for repo in sorted({r["repo"] for r in mine}):
         here = [r for r in mine if r["repo"] == repo]
@@ -149,6 +167,14 @@ def configs():
         if cfg:
             out[t["project"]] = cfg
     return out
+
+
+def configs_or_none():
+    """For the brake, which goes on without them: a full disk can stop even the reading."""
+    try:
+        return configs()
+    except Exception:  # noqa: BLE001
+        return {}
 
 
 def cant(cfg):
@@ -275,15 +301,19 @@ def seen_before(stored, request, digest, wanted, asked):
     if old != digest:
         log("refused", wanted, request, projects=sorted(asked), reason="request")
         raise Stop(REFUSED, "this request ID was used for another change; nothing was switched", reason="request")
-    cfgs = configs()
+    cfgs = configs_or_none()
     return {"result": "already", "projects": [row(cfgs[p], stored) for p in asked if p in cfgs]}
 
 
-def save(stored, request, digest, to, names):
+def save(stored, request, digest, to, names, was=None):
+    """was: the file as it was read. The brake may have gone on without the lock since, and its answer must not be written over."""
     now, old = int(time.time()), {p: stored["projects"].get(p, {}).get("mode", NORMAL) for p in names}
     for p in names:
         if old[p] != to:
             stored["projects"][p] = {"mode": to, "since": now, "by": "the human"}
+    if was is not None and read() != was:
+        log("changed", to, request, projects=sorted(names), reason="revision")
+        raise Stop(CHANGED, "the modes were changed at the same moment; nothing was switched", reason="revision", projects=status()["projects"])
     stored["requests"] = dict([*stored["requests"].items(), (request, digest)][-KEEP:])
     pdo_config.write_atomic(path(), stored)
     log("switched", to, request, projects=[{"project": p, "from": old[p], "to": to} for p in names])
@@ -291,6 +321,7 @@ def save(stored, request, digest, to, names):
 
 def flush(asked, request, digest):
     stored = stored_or_stop()
+    was = json.loads(json.dumps(stored))
     done = seen_before(stored, request, digest, "flush", asked)
     if done:
         return done
@@ -304,7 +335,7 @@ def flush(asked, request, digest):
         if bad:
             log("refused" if code == REFUSED else "changed", "flush", request, projects=sorted(asked), reason=reason)
             raise Stop(code, f"{', '.join(bad)}: {why}; nothing was switched", reason=reason, projects=list(rows.values()))
-    save(stored, request, digest, FLUSH, list(asked))
+    save(stored, request, digest, FLUSH, list(asked), was)
     return {"result": "done", "projects": [row(cfgs[p], stored) for p in asked]}
 
 
@@ -319,7 +350,7 @@ def normal(asked, request, digest):
     done = seen_before(stored, request, digest, "normal", asked)
     if done:
         return done
-    cfgs = configs()
+    cfgs = configs_or_none()
     known = [p for p in asked if p in cfgs or p in stored["projects"]]
     if not known:
         raise Stop(USAGE, f"no such project, or its settings can't be read: {', '.join(asked)}")
@@ -327,7 +358,8 @@ def normal(asked, request, digest):
     try:
         save(stored, request, digest, NORMAL, known)
     except OSError:  # a full disk, for instance: without the file, everything is normal
-        os.unlink(path())
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(path())
         stored, note = {"projects": {}, "requests": {}}, "the modes couldn't be written, so they were deleted: every project is normal now"
         log("switched", NORMAL, request, projects=sorted(asked), note=note)
     rows = [row(cfgs[p], stored) if p in cfgs else {"project": p, "mode": NORMAL, "error": "it is normal now, but its settings can't be read"} for p in known]
@@ -338,20 +370,21 @@ def normal(asked, request, digest):
 # ---------- right before a start ----------
 
 def needs_flush(cfg, repo, n, labels):
-    """Would this issue start only because of a flush, as far as anybody knows? It goes by the watcher's last look, whatever mode that had: the human may have
-    switched since. A P4 that isn't on a complete list there, because a P1 waits for it, for instance, starts without a flush. Without a list, its label decides."""
-    ref = f"{cfg['org']}/{repo}#{n}".lower()
+    """Would this issue start only because of a flush, as far as anybody knows? Its labels of this moment come first. A P4 that starts without a flush, because
+    a P1 waits for it, for instance, is known from the watcher's last look; one that isn't there needs the flush."""
+    ref, low, levels = f"{cfg['org']}/{repo}#{n}".lower(), {l.lower() for l in labels}, [l.lower() for l in cfg["p_labels"]]
+    if low & set(levels[:3]):
+        return False
+    listed, free = set(), set()
     try:
         with open(os.path.join(cfg["state_dir"], f"{cfg['project']}-watch.json"), encoding="utf-8") as f:
             p4 = json.load(f)["p4"]
-        if ref in {str(r).lower() for r in p4["all"]}:
-            return True
-        if not p4.get("unread") and 0 <= time.time() + 60 - p4["at"] <= OLD:
-            return False
+        listed = {str(r).lower() for r in p4["all"]}
+        if 0 <= time.time() + 60 - p4["at"] <= OLD:
+            free = {str(r).lower() for r in p4["free"]}
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         pass
-    low, levels = {l.lower() for l in labels}, [l.lower() for l in cfg["p_labels"]]
-    return levels[3] in low and not low & set(levels[:3])
+    return ref in listed or levels[3] in low and ref not in free
 
 
 def may_start(cfg, repo, n, author=True):
@@ -364,5 +397,5 @@ def may_start(cfg, repo, n, author=True):
         except Exception:  # noqa: BLE001  not known means no
             return "it can't be read who wrote it"
         if who:
-            return f"{who}, who isn't trusted, wrote or changed it: the human starts it"
+            return f"{who}, who isn't trusted, wrote or changed it, or a comment on it: the human starts it"
     return None

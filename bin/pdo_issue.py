@@ -61,15 +61,17 @@ def gh(repo, *args):
     """The project's own GitHub login. In a trial (pdo_card.trial) a made-up GitHub in the trial's folder: never the real one."""
     if trial() is None:
         return box().gh(repo, *args)
-    if "hub" not in _HUB:
-        import importlib.util
-        spec = importlib.util.spec_from_file_location("issuehub", os.path.join(pdo_card.BIN, "..", "tests", "issuehub.py"))
-        _HUB["hub"] = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(_HUB["hub"])
+    with _HUB_LOCK:  # several repos are asked at once
+        if "hub" not in _HUB:
+            import importlib.util
+            spec = importlib.util.spec_from_file_location("issuehub", os.path.join(pdo_card.BIN, "..", "tests", "issuehub.py"))
+            m = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(m)
+            _HUB["hub"] = m
     return _HUB["hub"].Hub(os.path.join(pdo_card.folder(), "trial-issues.json")).gh(repo, *args)
 
 
-_HUB = {}
+_HUB, _HUB_LOCK = {}, threading.Lock()
 
 
 def ask(repo, query, **var):
@@ -230,7 +232,7 @@ class World:
             self.sure = True
         except (OSError, ValueError):
             self.wanted, self.rule, self.sure = set(), "ahead", False
-        self.failed = {}
+        self.failed, self.outside = {}, {}
 
     def failures(self, cfg):
         d = cfg["state_dir"]
@@ -246,6 +248,29 @@ class World:
         except FileNotFoundError:
             return 5
         return int(v[1]) if re.fullmatch(r"P[1-4]", v) else 5
+
+    def look_ahead(self, cfg, repo, numbers):
+        """outsider() for a whole list, with one call to GitHub instead of one per issue."""
+        import pdo_p4
+        if numbers and pdo_p4.mode(cfg["project"]) == pdo_p4.FLUSH:
+            with contextlib.suppress(Unread):
+                for n, by in pdo_p4.outsiders(repo, numbers).items():
+                    self.outside[(repo, n)] = self.words(by)
+
+    @staticmethod
+    def words(by):
+        return by and f"a P4 flush doesn't start it, because {by}, who isn't trusted, wrote in it"
+
+    def outsider(self, repo, n):
+        """Why a P4 flush doesn't start this issue because of who wrote in it, or None: the same look as right before a start, once per issue and command."""
+        import pdo_p4
+        key = (repo, n)
+        if key not in self.outside:
+            try:
+                self.outside[key] = self.words(pdo_p4.outsiders(repo, [n])[n])
+            except Unread:
+                self.outside[key] = "a P4 flush doesn't start it, because it can't be read who wrote in it"
+        return self.outside[key]
 
     def starts(self, cfg, repo, x, blockers, level):
         """{will, held_by} after the human set this priority, which also takes the triage label off."""
@@ -279,8 +304,8 @@ class World:
             import pdo_p4  # it needs this module itself
             if pdo_p4.mode(cfg["project"]) != pdo_p4.FLUSH:
                 out.append("P4 waits for a P4 flush")
-            elif not all(who(repo, a)["trusted"] for a in [x["author"]] + ([x["editor"]] if x["lastEditedAt"] else []) + [e["actor"] for e in x["timelineItems"]["nodes"] if e]):
-                out.append("a P4 flush doesn't start what somebody who isn't trusted wrote")
+            elif by := self.outsider(repo, n):
+                out.append(by)
         if advice and advice.get("honoured") and advice.get("advice") == "hold" and not (level == 1 and status == cfg["cwt_status"]):
             out.append(SOON[3])
         if self.paused:
@@ -385,6 +410,7 @@ def triage(project=None, cached=False):
         rows, cur = [], None
         for _ in range(PAGES):
             x = ask(repo, LIST_Q, l=TRIAGE, c=cur, b=bool(cfg.get("project_number")))  # a login without a board may not be allowed to read any
+            world.look_ahead(cfg, repo, [i["number"] for i in x["issues"]["nodes"]])
             rows += [item(world, cfg, repo, visibility(x), i) for i in x["issues"]["nodes"]]
             if not x["issues"]["pageInfo"]["hasNextPage"]:
                 return rows

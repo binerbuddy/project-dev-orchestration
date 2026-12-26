@@ -8,7 +8,8 @@ Usage: p4 status --json
 
 In a flush P4 issues start after P1 to P3. The floor, slots, caps, holds, claims, triage, and `pdo new-work pause` count as always, and issues without a
 priority still wait for `drain`. It stays on, also for P4 issues that come later, until somebody switches back; running builders go on.
-An issue that somebody who isn't trusted wrote or last changed never starts because of the flush alone.
+An issue never starts because of the flush alone when somebody who isn't trusted wrote or last changed it, or a comment on it: the builder reads all of that.
+`drain`, the board's "Claude Work This", or a higher priority still starts it.
 
 A row of `status`: {project, mode, since, by, can, why_not, floor, floor_blocks, could_start, strangers, at, unread, revision}
   could_start   the P4 issues that only the mode holds back, or the floor (then floor_blocks is true); from the watcher's last look (at), so this costs no

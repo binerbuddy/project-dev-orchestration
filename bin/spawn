@@ -90,10 +90,15 @@ if [[ $IGNORE_BLOCKERS -eq 0 ]]; then
 fi
 # may the P4 flush start it now? Not certain: no, when the flush picked it
 p4_ok() {
-  local why rc=0
+  local why rc=0 p
   [[ "$P4" != skip ]] || return 0
   why="$("$HERE/bin/p4" check "$REPO" "$NUM" --project "$PROJECT" $P4 --labels "$(jq -r '[.labels[].name] | join(", ")' <<<"$ISSUE_JSON")" "$@" 2>/dev/null)" || rc=$?
-  [[ $rc -ne 0 && ( $rc -eq 5 || -z "$P4" ) ]] || return 0
+  [[ $rc -ne 0 ]] || return 0
+  if [[ $rc -ne 5 && -n "$P4" ]]; then  # the check itself failed: only an issue whose one priority is P4 needs it
+    why=""; read -ra p <<<"$P_LABELS"
+    jq -e --arg p1 "${p[0]:-}" --arg p2 "${p[1]:-}" --arg p3 "${p[2]:-}" --arg p4 "${p[3]:-}" '[.labels[].name | ascii_downcase] | index($p4 | ascii_downcase) != null
+      and all(.[]; . != ($p1 | ascii_downcase) and . != ($p2 | ascii_downcase) and . != ($p3 | ascii_downcase))' >/dev/null <<<"$ISSUE_JSON" || return 0
+  fi
   [[ -n "$why" ]] || why="the P4 flush cannot be checked"
   echo "spawn: $REPO#$NUM does not start: $why. When the human wants it now: --drain" >&2; return 1
 }

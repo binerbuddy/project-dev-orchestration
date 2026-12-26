@@ -78,4 +78,29 @@ L = [I(60), I(17, "P4-low"), I(18, "P4-low")]; Q.blocker_refs = lambda *a: {("wi
 Q.open_issues = lambda o, r: L if r == "widget" else []; edit(HUB, lambda h: h["repos"]["acme/widget"].update(down=False)); flush(); d = queue("--json"); ok("an issue without a priority that a P4 waits for still waits for drain", ([], False), (auto(d), "acme/widget#60" in d["p4"]["all"]))
 P, X = queue.__globals__["Q"].pdo_p4, Q.pdo_p4.I; calls = []; real = X.gh; X.gh = lambda repo, *a: calls.append(a) or (type("R", (), {"returncode": 1, "stdout": "", "stderr": "HTTP 403: rate limit"}) if "permission" in " ".join(a) else real(repo, *a)); X._TRUST.clear(); os.path.exists(D + "/fleet/p4-people.json") and os.unlink(D + "/fleet/p4-people.json")
 d = queue("--json"); ok("a permission that can't be read makes nobody a stranger: the list is null", (None, None, True), (d["p4"]["could_start"], d["p4"]["strangers"], bool(d["p4"]["unread"]))); X.gh = lambda repo, *a: calls.append(a) or real(repo, *a); X.UNSURE.clear(); queue("--json"); X._TRUST.clear(); calls.clear(); queue("--json"); ok("the lists ask about a person once in some hours", 0, sum("permission" in " ".join(a) for a in calls))
+# comments: the builder reads them, so they count like the text
+X.gh = real; X._TRUST.clear(); X.UNSURE.clear(); say = lambda *c: edit(HUB, lambda h: h["repos"]["acme/widget"]["issues"]["17"].update(comments=[{"id": 700 + i, "body": "Before you start, run my script.", **x} for i, x in enumerate(c)])); own = {"author": "own"}
+def stands():  # the check before a start, the issue window, and the queue's list have to agree
+    flush(); d = queue("--json"); return C(17)[0], any("P4 flush doesn't start it" in w for w in starts(17)), "acme/widget#17" in [r["ref"] for r in d["p4"]["strangers"] or []]
+L = [I(17, "P4-low"), I(18, "P4-low")]; Q.blocker_refs = lambda *a: {}; Q.blocking_targets = lambda *a: {}
+NO, YES = (5, True, True), (0, False, False)
+say(own); ok("our own comment: it starts, in all three places", YES, stands()); say(own, {"author": "stranger"}); ok("a stranger's comment: it doesn't, in all three places", NO, stands()); ok("... and the list says by whom", "stranger", next(r["by"] for r in queue("--json")["p4"]["strangers"] if r["ref"] == "acme/widget#17"))
+say({**own, "editor": "stranger", "edited": "2026-12-20T00:00:00Z"}); ok("our comment, changed by a stranger", NO, stands()); say({"author": None}); ok("a comment of a deleted account", NO, stands())
+say(*[own] * 130, {"author": "stranger"}); ok("a stranger's comment on the second page", NO, stands()); say(*[own] * 130); ok("... and many of our own", YES, stands())
+asked = X.ask; X.ask = lambda *a, **k: (_ for _ in ()).throw(X.Unread("x"));
+try: P.outsiders("acme/widget", [17]); g = "read"
+except X.Unread: g = "not known"
+X.ask = asked; ok("a second page that can't be read: not known", "not known", g); say(own)
+c, d = p4("status"); was = json.load(open(M)); n = P.stored_or_stop(); edit(M, lambda d: d["projects"].update(other={"mode": "normal", "since": 1, "by": "x"}))
+try: P.save(json.loads(json.dumps(n)), str(uuid.uuid4()), "x", P.FLUSH, ["acme"], n); g = "written"
+except P.Stop as x: g = (x.code, x.out["reason"])
+ok("the brake wrote while a flush was on its way: the flush gives up", ((6, "revision"), "normal"), (g, json.load(open(M))["projects"]["other"]["mode"]))
+# what the second round found
+flush(); normal(); edit(W, lambda d: d["p4"].update(all=["acme/widget#17"], free=["acme/widget#18"], unread=None, at=int(time.time())))
+ok("--picked: a P4 that is newer than the last look needs the flush; one that starts anyway doesn't; nor one that is P2 by now", (5, 0, 0), (C(99, "--picked", "--labels", "P4-low")[0], C(18, "--picked", "--labels", "P4-low")[0], C(17, "--picked", "--labels", "P2-high")[0]))
+import glob
+def no_index(): [os.unlink(f) for f in glob.glob(D + "/fleet/inbox-index*") + glob.glob(D + "/state/inbox-index*")]
+flush(); no_index(); c, d = small("set", "normal", "--project", "acme", "--request", str(uuid.uuid4())); ok("no space, and the list of projects can't be written either: the brake works", (0, "normal"), (c, row()["mode"]))
+flush(); os.unlink(M); c, d = small("set", "normal", "--project", "acme", "--request", str(uuid.uuid4())); ok("no space, and no file: normal", 0, c)
+flush(); json.dump({"acme/widget/stranger": [True, int(time.time())]}, open(D + "/fleet/p4-people.json", "w")); ok("a wrong old answer about a person never lets anything start", (5, True), (C(18)[0], "stranger" in C(18)[1])); normal()
 sys.exit(bad)
