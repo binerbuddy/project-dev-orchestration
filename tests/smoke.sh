@@ -858,7 +858,7 @@ eq "handoff: every case" "$(grep -c '^ok' <<<"$out") $(grep -v '^ok' <<<"$out")"
 
 # --- a fresh start, with a made-up lead ---
 out="$(python3 -B "$BIN/../tests/refresh.py" "$BIN/.." "$T" 2>&1)"
-eq "refresh: every case" "$(grep -c '^ok' <<<"$out") $(grep -v '^ok' <<<"$out")" "45 "
+eq "refresh: every case" "$(grep -c '^ok' <<<"$out") $(grep -v '^ok' <<<"$out")" "62 "
 out="$(python3 -B "$BIN/../tests/reminder.py" "$BIN/.." "$T" 2>&1)"
 eq "reminder: every case" "$(grep -c '^ok' <<<"$out") $(grep -v '^ok' <<<"$out")" "43 "
 
@@ -2293,7 +2293,7 @@ eq "team-refresh --on: refused to an agent that isn't a lead, and to a session n
 eq "team-refresh --on and --off: by a lead" "$(as_tab CEO "$BIN/team-refresh" --on "$RM" >/dev/null; "$BIN/team-refresh" --status --json | jq -c '[.leads[] | select(.on) | .lead]'; as_tab CEO "$BIN/team-refresh" --off "$RM" >/dev/null; "$BIN/team-refresh" --status --json | jq -c '[.leads[] | select(.on) | .lead]')" "[\"$RM\"]
 []"
 eq "team-refresh: a lead doesn't refresh itself; an unknown name; two things at once" "$(as_tab CEO "$BIN/team-refresh" --lead CEO >/dev/null; echo $?) $("$BIN/team-refresh" --lead "widget-92 other" >/dev/null 2>&1; echo $?) $("$BIN/team-refresh" --leads --status >/dev/null 2>&1; echo $?)" "4 2 2"
-eq "team-refresh: a refused switch is in the repairs log" "$(jq -r 'select(.what | startswith("team-refresh --on")) | .by' "$PDO_FLEET_DIR/repairs.log" | sort -u | head -1)" "widget-92 other"
+eq "team-refresh: a refused switch is in the repairs log" "$(jq -r 'select((.what | startswith("team-refresh --on")) and .by == "widget-92 other") | .result' "$PDO_FLEET_DIR/repairs.log" | sort -u)" "refused: not the human or a lead"
 eq "team-refresh --off: at once, also while a fresh start is running" "$(as_tab CEO "$BIN/team-refresh" --on "$RM" >/dev/null; exec 8>"$PDO_FLEET_DIR/lead-refresh.lock"; flock 8; as_tab CEO timeout 20 "$BIN/team-refresh" --off "$RM" >/dev/null; echo $?; exec 8>&-; "$BIN/team-refresh" --status --json | jq '[.leads[] | select(.on)] | length')" "0
 0"
 : >"$SMOKE_LOG"; "$BIN/team-refresh" --leads >/dev/null 2>&1; eq "team-refresh --leads: nobody is switched on at first, so nothing is typed" "$? $(grep -c 'agent prompt' "$SMOKE_LOG")" "0 0"
