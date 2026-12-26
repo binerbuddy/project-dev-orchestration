@@ -4,6 +4,8 @@
 Usage: team-refresh <team> [--if-idle] [--min-hours H] [--wait-min M]
        team-refresh --all [--if-idle] [--min-hours H] [--wait-min M]
        team-refresh --install-timer | --remove-timer | --timer-status
+       team-refresh --leads | --lead NAME      the CEO and the Repo Managers, see below
+       team-refresh --on NAME | --off NAME | --status [--json]
 
 Steps, for the team's lead (its MANAGER, e.g. "<Team> Lead"):
   1. It prompts the lead to write its handoff: update STATUS_FILE (default STATUS.md), commit and push
@@ -21,6 +23,13 @@ except one with TEAM_REFRESH=0 (a lead without a handoff file, whose session mus
 --install-timer installs a systemd user timer (pdo-team-refresh.timer) that runs
 `team-refresh --all --if-idle --min-hours 20` every hour: each lead is refreshed about once a day, at
 its first idle moment. --remove-timer disables and deletes it.
+
+The CEO and the Repo Managers (bin/pdo_refresh.py): only those switched on with --on; at first nobody is. --leads takes each of them in turn that is
+due, which is at 70 percent of the size at which its session is summarized, or 20 hours after the last fresh start. --lead takes one now. Each writes
+<fleet folder>/handoffs/<lead>.md (the last 10 versions are kept); the engine checks it, and only then sends /clear and starts the role again. Session
+jobs survive a /clear, so a lead only compares them. Never while a lead works, has a question, unsent text, a helper agent, a background command, or a
+session job due within 30 minutes, or in a quiet window (bin/quiet). A lead can put it off with one line, "NOT-NOW 14:30 <reason>"; the third time the
+CEO is told. --on, --off, and --lead are for the human and for the leads' own tabs. The CEO goes last.
 
 Exit: 0 refreshed or skipped, 2 usage or not a special team, 3 another refresh of the team is running,
 4 refused (question or draft pending), 1 failed (no handoff in time, or herdr refused the prompt).
@@ -40,6 +49,7 @@ sys.dont_write_bytecode = True  # keep the engine checkout free of __pycache__
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import pdo_config  # noqa: E402
 import pdo_herdr  # noqa: E402
+import pdo_refresh  # noqa: E402
 
 UNIT = "pdo-team-refresh"
 POLL_SEC = float(os.environ.get("TEAM_REFRESH_POLL_SEC", "5"))
@@ -226,6 +236,57 @@ def remove_timer():
     print(f"removed {UNIT}.timer")
 
 
+# ---------- the CEO and the Repo Managers ----------
+
+def leads_main(a):
+    known = pdo_refresh.leads()
+    name = a.on or a.off or a.lead
+    if name and name not in known:
+        print(f"team-refresh: {name[:80]!r} isn't the CEO or a Repo Manager. Known: {', '.join(sorted(known))}", file=sys.stderr)
+        return 2
+    if a.status:
+        st = pdo_refresh.state()
+        rows = [dict({"lead": n, "on": n in st["on"]}, **{k: v for k, v in (st["leads"].get(n) or {}).items() if k in ("at", "not_now", "count", "reason", "result")})
+                for n in sorted(known, key=lambda n: (n == pdo_refresh.CEO, n))]
+        if a.json:
+            print(json.dumps({"quiet": pdo_refresh.quiet(), "leads": rows}, indent=1))
+            return 0
+        when = lambda t: time.strftime("%Y-%m-%d %H:%M", time.localtime(t))  # noqa: E731
+        if pdo_refresh.quiet():
+            print("a quiet window is on: nothing is refreshed")
+        for r in rows:
+            print(f"{'on ' if r['on'] else 'off'} {r['lead']}" + (f", last {when(r['at'])}" if r.get("at") else "") + (f", {r['result']}" if r.get("result") else "")
+                  + (f", put off {r['count']} times, until {when(r['not_now'])}: {ascii(r.get('reason') or '')}" if r.get("count") else ""))
+        return 0
+    if a.on or a.off or a.lead:
+        ok, who = pdo_config.operator(set(known))
+        if not ok:
+            print(f"team-refresh: only the human or a lead does this; this is {who}. Nothing was changed", file=sys.stderr)
+            return 3
+        if a.lead == who:
+            print("team-refresh: a lead can't refresh itself: its own command counts as work", file=sys.stderr)
+            return 4
+    lock = open(os.path.join(pdo_config.fleet_dir(), "lead-refresh.lock"), "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | (0 if a.on or a.off else fcntl.LOCK_NB))
+    except OSError:
+        print("team-refresh: another lead's fresh start is running")
+        return 3 if a.lead else 0
+    if a.on or a.off:
+        st = pdo_refresh.state()
+        st["on"] = sorted({*st["on"], a.on} if a.on else set(st["on"]) - {a.off})
+        pdo_refresh.store(st)
+        pdo_refresh.log(name, f"switched {'on' if a.on else 'off'} by {who}")
+        return 0
+    if a.lead:
+        return pdo_refresh.refresh(name, known[name], a.wait_min or 30, force=True)
+    rc = 0
+    for n in sorted(set(pdo_refresh.state()["on"]) & set(known), key=lambda n: (n == pdo_refresh.CEO, n)):
+        if n in pdo_refresh.state()["on"]:  # switched off meanwhile
+            rc = max(rc, pdo_refresh.refresh(n, known[n], a.wait_min or 30))
+    return rc
+
+
 def main():
     ap = argparse.ArgumentParser(prog="team-refresh")
     ap.add_argument("team", nargs="?")
@@ -236,7 +297,17 @@ def main():
     ap.add_argument("--install-timer", action="store_true")
     ap.add_argument("--remove-timer", action="store_true")
     ap.add_argument("--timer-status", action="store_true")
+    ap.add_argument("--leads", action="store_true")
+    ap.add_argument("--lead", metavar="NAME")
+    ap.add_argument("--on", metavar="NAME")
+    ap.add_argument("--off", metavar="NAME")
+    ap.add_argument("--status", action="store_true")
+    ap.add_argument("--json", action="store_true")
     a = ap.parse_args()
+    if sum(map(bool, (a.team, a.all, a.leads, a.lead, a.on, a.off, a.status, a.install_timer, a.remove_timer, a.timer_status))) > 1:
+        ap.error("one thing at a time")
+    if a.leads or a.lead or a.on or a.off or a.status:
+        return leads_main(a)
     if a.install_timer:
         return install_timer()
     if a.remove_timer:

@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""quiet — a quiet window: the engine gives no lead a fresh start while it is on.
+
+Usage: quiet from <HH:MM> until <HH:MM>    the next such window; "now" works in place of the first time
+       quiet end                           it is over, or won't come
+       quiet status [--json]
+
+At most 24 hours, and one window at a time: a new one takes the place of the old. A file that can't be read counts as quiet. It holds only
+`pdo team-refresh --leads` and `--lead`; `pdo new-work pause` holds the start of builders. Setting and ending it is for the human (outside any
+agent's session) and for a lead's own tab; else exit 3. Each use is a line in the fleet folder's repairs.log.
+"""
+import argparse
+import datetime
+import json
+import os
+import re
+import sys
+import time
+
+sys.dont_write_bytecode = True  # keep the engine checkout free of __pycache__
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import pdo_config  # noqa: E402
+import pdo_refresh  # noqa: E402
+
+FILE = "quiet.json"
+
+
+def clock(text, after):
+    """The next moment after <after> at which the clock shows <text>."""
+    m = re.fullmatch(r"(\d{1,2}):(\d{2})", text)
+    if not m or int(m[1]) > 23 or int(m[2]) > 59:
+        raise ValueError(f"{text[:10]!r} is not a time such as 01:00")
+    t = datetime.datetime.fromtimestamp(after).replace(hour=int(m[1]), minute=int(m[2]), second=0, microsecond=0)
+    return (t if t.timestamp() > after else t + datetime.timedelta(days=1)).timestamp()
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="quiet", usage=__doc__.split("\n\n")[1].removeprefix("Usage: "))
+    ap.add_argument("words", nargs="+")
+    ap.add_argument("--json", action="store_true")
+    a = ap.parse_args()
+    w, path = a.words, os.path.join(pdo_config.fleet_dir(), FILE)
+    if w != ["status"]:
+        if w != ["end"] and not (len(w) == 4 and w[0] == "from" and w[2] == "until"):
+            ap.error("quiet from <HH:MM> until <HH:MM>, quiet end, or quiet status")
+        try:
+            start = 0 if w == ["end"] else time.time() if w[1] == "now" else clock(w[1], time.time())
+            end = 0 if w == ["end"] else clock(w[3], start)
+        except ValueError as e:
+            ap.error(str(e))
+        ok, who = pdo_config.operator(set(pdo_refresh.leads()))
+        if not ok:
+            pdo_config.log_repair("quiet", who, "refused: not the human or a lead")
+            print(f"quiet: only the human or a lead does this; this is {who}. Nothing was changed", file=sys.stderr)
+            return 3
+        if w == ["end"]:
+            try:
+                os.unlink(path)
+            except FileNotFoundError:
+                pass
+        else:
+            pdo_config.write_atomic(path, {"from": int(start), "until": int(end), "by": who})
+        pdo_config.log_repair("quiet " + " ".join(w), who, "done")
+    try:
+        with open(path, encoding="utf-8") as f:
+            d = json.load(f)
+        d = d if float(d["until"]) > time.time() else None
+    except FileNotFoundError:
+        d = None
+    except (OSError, ValueError, KeyError, TypeError):
+        d = {"from": None, "until": None, "by": "unknown (its file can't be read)"}
+    on = pdo_refresh.quiet()
+    if a.json:
+        print(json.dumps({"on": bool(on), "window": d}))
+    elif not d:
+        print("no quiet window")
+    else:
+        when = lambda t: time.strftime("%Y-%m-%d %H:%M", time.localtime(t)) if t else "?"  # noqa: E731
+        print(f"{'quiet now' if on else 'a quiet window is set'}: {when(d['from'])} until {when(d['until'])}, by {d['by']}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
