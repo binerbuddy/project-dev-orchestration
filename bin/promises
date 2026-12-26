@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""promises — what the leads have promised to somebody, from every handoff file, with the soonest first.
+
+Usage: promises [--due] [--lead NAME] [--json]
+
+--due shows only what is due today or overdue. A promise is a line under "## Open promises" in <fleet folder>/handoffs/<lead>.md
+(bin/pdo_handoff.py has the form). The lead changes that line when the promise is made, kept, or dropped; this command only reads.
+Files that can't be read, and files older than 26 hours, are named at the end.
+"""
+import argparse
+import json
+import os
+import re
+import sys
+
+sys.dont_write_bytecode = True  # keep the engine checkout free of __pycache__
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import pdo_handoff  # noqa: E402
+
+
+def shown(v):
+    return re.sub(r"[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]", "?", v)
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="promises", usage=__doc__.split("\n\n")[1].removeprefix("Usage: "))
+    ap.add_argument("--due", action="store_true")
+    ap.add_argument("--lead")
+    ap.add_argument("--json", action="store_true")
+    a = ap.parse_args()
+    rows, notes = pdo_handoff.everyone()
+    if a.lead:
+        try:
+            want = os.path.basename(pdo_handoff.path(a.lead))[:-len(".md")]
+        except ValueError:
+            ap.error("--lead needs a name")
+        rows, notes = [r for r in rows if r["lead"] == want], [x for x in notes if x["lead"] == want]
+    if a.due:
+        rows = [r for r in rows if r["today"]]
+    if a.json:
+        print(json.dumps({"promises": rows, "files": notes}, indent=1))
+        return
+    for r in rows:
+        mark = "OVERDUE " if r["late"] else "today   " if r["today"] else "        "
+        print(shown(f"{mark}{r['due']:<17}{r['lead']} {r['id']}: {r['what']} (to {r['to'] or '?'}; {r['who has it'] or '?'} has it"
+                    + (f"; waits {r['waits id']}" if r["waits id"] not in ("", "-") else "") + ")"))
+    if not rows:
+        print("nothing is due" if a.due else "no open promises")
+    for x in notes:
+        print(shown(f"note: the handoff file of {x['lead']}: {x['why']}"))
+
+
+if __name__ == "__main__":
+    main()

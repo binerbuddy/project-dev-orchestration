@@ -292,3 +292,45 @@ def faults(p, asked, token, js):
     except ValueError as e:
         out.append(str(e))
     return out
+
+
+# ---------- every lead's promises ----------
+
+OLD = 26 * 3600
+
+
+def everyone(now=None):
+    """({lead, id, to, what, who has it, due, waits id, due_at, late} sorted by due, [{lead, why}] for files that are old or can't be read)"""
+    now, rows, notes = now or time.time(), [], []
+    end = datetime.datetime.combine(datetime.date.fromtimestamp(now) + datetime.timedelta(days=1), datetime.time()).timestamp()
+    for name in sorted(os.listdir(folder())):
+        p = os.path.join(folder(), name)
+        if not name.endswith(".md") or os.path.islink(p) or not os.path.isfile(p):
+            continue
+        lead = name[:-len(".md")]
+        try:
+            with open(p, encoding="utf-8") as f:
+                got = promises(f.read())
+            age = now - os.path.getmtime(p)
+        except (OSError, UnicodeDecodeError):
+            notes.append({"lead": lead, "why": "can't be read"})
+            continue
+        except ValueError as e:
+            notes.append({"lead": lead, "why": str(e)})
+            continue
+        if age > OLD:
+            notes.append({"lead": lead, "why": f"last written {round(age / 3600)} hours ago"})
+        for r in got:
+            late = r["due_at"] is not None and r["due_at"] <= now
+            rows.append(dict({k: v for k, v in r.items() if k != "line"}, lead=lead, late=late, today=late or (r["due_at"] is not None and r["due_at"] <= end)))
+    rows.sort(key=lambda r: (r["due_at"] is None, r["due_at"] or 0, r["lead"], r["id"]))
+    return rows, notes
+
+
+def due_line(now=None):
+    """The fixed line for the daily message: a number and a command, never a word from a file. Empty when nothing is due and every file can be read."""
+    rows, notes = everyone(now)
+    n, bad = sum(r["today"] for r in rows), any("hours ago" not in x["why"] for x in notes)
+    if not n and not bad:
+        return ""
+    return f"{n} promise{'s are' if n != 1 else ' is'} due today or overdue" + (" (some handoff files couldn't be read)" if bad else "") + ". Run `pdo promises`."

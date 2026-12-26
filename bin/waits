@@ -49,6 +49,7 @@ sys.dont_write_bytecode = True  # keep the engine checkout free of __pycache__
 BIN = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, BIN)
 import pdo_config  # noqa: E402
+import pdo_handoff  # noqa: E402
 import pdo_herdr  # noqa: E402
 
 UNIT = "pdo-waits-daily"
@@ -663,12 +664,18 @@ def cmd_daily(a):
         a.refresh, a.cached, a.urgent, a.project = True, False, True, None
         d = build(a)
         n, bad = len(d["items"]), bool(d["errors"])
-        if not n and not bad:
+        try:
+            owed = pdo_handoff.due_line()
+        except Exception:  # whatever is wrong with the handoffs, what waits on the human is still told
+            owed = "The promises couldn't be read. Run `pdo promises`."
+        if not n and not bad and not owed:
             pdo_config.write_atomic(path("waits-daily.json"), {"day": today, "count": 0, "told": "nobody: nothing is urgent"})
             print("waits: nothing is urgent")
             return
         line = f"From the engine: {n} thing{'s' if n != 1 else ''} waiting on the human that {'blocks' if n == 1 else 'block'} a team's next step, or {'is' if n == 1 else 'are'} due within 48 hours or overdue" + \
             (" (some sources couldn't be read)" if bad else "") + ". Run `pdo waits list --urgent` and pass them on."
+        if owed:
+            line = f"{line}\n{owed}" if n or bad else f"From the engine: {owed}"
         slot = ceo_slot()
         why = "the CEO isn't running" if not slot else "the CEO is working" if slot.get("status") not in ("idle", "done") else \
             "a question or unsent text is on the CEO's screen" if pdo_herdr.question_pending(slot) else \
@@ -680,7 +687,7 @@ def cmd_daily(a):
                 return
             told = "the desktop"
             if not shutil.which("notify-send") or subprocess.run(["notify-send", "--urgency=low", "--hint=boolean:suppress-sound:true",
-                                                                 "Waiting on you", f"{n} urgent: pdo waits list --urgent"], capture_output=True, timeout=15).returncode:
+                                                                 "Waiting on you", f"{n} urgent: pdo waits list --urgent" + (f". {owed}" if owed else "")], capture_output=True, timeout=15).returncode:
                 raise Stop(1, f"nobody could be told that {n} are urgent: {why}, and there is no desktop notification")
         pdo_config.write_atomic(path("waits-daily.json"), {"day": today, "count": n, "told": told})
         log("daily", count=n, told=told, why=why)

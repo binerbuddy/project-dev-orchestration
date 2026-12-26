@@ -2640,6 +2640,23 @@ dy() { PDO_FLEET_DIR="$WD/d" python3 "$WD/noread" "$BIN" "$@" | tail -1; }; mkdi
 eq "waits daily: waits while the CEO works or has a question open; then one fixed line, once a day" "$(dy 8 working no 3)/$(dy 8 idle asks 3)/$(dy 9 idle no 3)/$(dy 9 idle no 3)" \
   '//From the engine: 3 things waiting on the human that block a team'\''s next step, or are due within 48 hours or overdue. Run `pdo waits list --urgent` and pass them on./'
 rm "$WD/d/waits-daily.json"; eq "waits daily: by ten o'clock a silent notice on the desktop instead; nothing urgent, nothing sent" "$(dy 10 none no 2)/$(rm "$WD/d/waits-daily.json"; dy 8 idle no 0)" "notify-send --urgency=low --hint=boolean:suppress-sound:true/"
+# the leads' promises: the command, and a second line with a number only
+PH="$WD/d/handoffs"; mkdir -p "$PH"; day() { date -d "$1" +%F; }
+ph() { printf '## Open promises\n| id | to | what | who has it | due | waits id |\n|---|---|---|---|---|---|\n%s\n' "$2" >"$PH/$1.md"; }
+ph acme-lead "| a1 | Ann | the secret plan | me | $(day yesterday) | - |
+| a2 | Bo | a list | Cy | $(day today) | w7 |
+| a3 | Bo | later | me | $(day '3 days') | - |
+| a4 | Bo | some day | me | none | - |"
+pr() { PDO_FLEET_DIR="$WD/d" "$BIN/promises" "$@"; }
+eq "promises: the soonest first, and what is late or due today" "$(pr --json | jq -c '[.promises[] | [.id, .late, .today]]')" '[["a1",true,true],["a2",false,true],["a3",false,false],["a4",false,false]]'
+eq "promises: --due and --lead" "$(pr --due --json | jq '.promises | length') $(pr --lead "Acme Lead" --json | jq '.promises | length') $(pr --lead Other)" "2 4 no open promises"
+has "promises: a line for people" "$(pr --due)" "a2: a list (to Bo; Cy has it; waits w7)"
+rm -f "$WD/d/waits-daily.json"; eq "waits daily: the promises come as a second line, with a number only" "$(PDO_FLEET_DIR="$WD/d" python3 "$WD/noread" "$BIN" 8 idle no 1 | tail -1)" '2 promises are due today or overdue. Run `pdo promises`.'
+rm -f "$WD/d/waits-daily.json"; eq "waits daily: ... and alone when nothing else is urgent, once a day" "$(dy 8 idle no 0)/$(dy 8 idle no 0)" 'From the engine: 2 promises are due today or overdue. Run `pdo promises`./'
+echo "no table" >"$PH/bad.md"; touch -d '30 hours ago' "$PH/acme-lead.md"
+eq "promises: a file with a mistake and an old one are named" "$(pr --json | jq -c '[.files[] | [.lead, (.why | .[0:22])]]')" '[["acme-lead","last written 30 hours "],["bad","there must be exactly "]]'
+rm -f "$PH/acme-lead.md" "$WD/d/waits-daily.json"; eq "waits daily: a file that can't be read is said, too" "$(dy 8 idle no 0)" 'From the engine: 0 promises are due today or overdue (some handoff files couldn'"'"'t be read). Run `pdo promises`.'
+rm -rf "$PH" "$WD/d/waits-daily.json"; eq "waits daily: no promises, no line" "$(dy 8 idle no 0)" ""
 
 cp "$T/rem-tabs.json" "$T/rem-tabs.keep"; cp "$T/rem-agents.json" "$T/rem-agents.keep"
 AW="$T/repos/widget.git/7-feature"; back="$PWD"; cd "$T/elsewhere"  # a stop ends what runs in the agent's worktree
