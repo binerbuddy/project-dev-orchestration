@@ -3610,7 +3610,6 @@ check "special: ... running the special-team skill" grep -q "pane run wZ:p1 .*pr
 # team-refresh: the lead "Zeta Lead" is a workspace slot (no tab data in the fake)
 echo '{"result":{"workspaces":[{"label":"Zeta Lead","workspace_id":"wZ","agent_status":"idle"}]}}' >"$T/z-ws.json"
 printf '● HANDOFF-READY ab12cd\n\n' >"$T/z-ready.txt"
-printf '● Working on it.\n\n' >"$T/z-busy.txt"
 printf '● Which one?\n  1. this\n  Enter to select\n' >"$T/z-question.txt"
 ZR=(env PDO_CONFIG_DIRS="$SC" PDO_STATE_DIR="$SS" SMOKE_HERDR_WS="$T/z-ws.json" SMOKE_HERDR_AGENTS="$T/z-agents.json"
     TEAM_REFRESH_POLL_SEC=0.05 TEAM_REFRESH_SETTLE_SEC=0 TEAM_REFRESH_TOKEN=ab12cd)
@@ -3623,17 +3622,10 @@ eq "team-refresh: a question on screen -> refused, exit 4" "$rc" 4
 check "team-refresh: ... nothing typed" bash -c '! grep -q "agent prompt" "$0"' "$SMOKE_LOG"
 sed 's/"idle"/"working"/g' "$T/z-ws.json" >"$T/z-ws-busy.json"; sed 's/"idle"/"working"/g' "$T/z-agents.json" >"$T/z-agents-busy.json"
 out="$("${ZR[@]}" SMOKE_HERDR_WS="$T/z-ws-busy.json" SMOKE_HERDR_AGENTS="$T/z-agents-busy.json" "$BIN/team-refresh" zeta --if-idle 2>&1)"; rc=$?
-has "team-refresh --if-idle: a working lead is skipped" "$rc $out" "skip: Zeta Lead is working"
-: >"$SMOKE_LOG"; out="$("${ZR[@]}" SMOKE_HERDR_SCREEN="$T/z-busy.txt" "$BIN/team-refresh" zeta --wait-min 0.002 2>&1)"; rc=$?
-eq "team-refresh: no handoff in time -> exit 1" "$rc" 1
-check "team-refresh: ... the handoff was asked for, with its token" grep -q "agent prompt wZ:p1 Context refresh (ab12cd).*HANDOFF-READY ab12cd" "$SMOKE_LOG"
-check "team-refresh: ... and no /clear" bash -c '! grep -q "agent prompt wZ:p1 /clear" "$0"' "$SMOKE_LOG"
-: >"$SMOKE_LOG"; out="$("${ZR[@]}" SMOKE_HERDR_SCREEN="$T/z-ready.txt" "$BIN/team-refresh" zeta 2>&1)"; rc=$?
-eq "team-refresh: handoff seen -> refreshed" "$rc" 0
-eq "team-refresh: ... handoff, /clear, reload, in that order" \
-  "$(grep -o 'agent prompt wZ:p1 \(Context refresh\|/clear\|/pdo:project-special-team project=zeta refreshed\)' "$SMOKE_LOG" | cut -d' ' -f4- | paste -sd'|')" \
-  "Context refresh|/clear|/pdo:project-special-team project=zeta refreshed"
-check "team-refresh: ... recorded" jq -e '.token == "ab12cd" and .lead == "Zeta Lead"' "$SS/zeta-team-refresh.json"
+has "team-refresh --if-idle: a working lead is skipped" "$rc $out" "skip: Zeta Lead: it is working"
+out="$(python3 -B "$BIN/../tests/teamrefresh.py" "$BIN/.." "$T" 2>&1)"
+eq "team-refresh: every case with a made-up lead" "$(grep -c '^ok' <<<"$out") $(grep -v '^ok' <<<"$out")" "22 "
+jq -n '{at: (now | floor), token: "ab12cd", lead: "Zeta Lead"}' >"$SS/zeta-team-refresh.json"
 out="$("${ZR[@]}" SMOKE_HERDR_SCREEN="$T/z-ready.txt" "$BIN/team-refresh" --all --if-idle --min-hours 20 2>&1)"; rc=$?
 has "team-refresh --all --min-hours: refreshed just now -> skipped" "$rc $out" "0 "
 has "team-refresh --all --min-hours: ... says when" "$out" "skip: refreshed 0.0h ago"

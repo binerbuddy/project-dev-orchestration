@@ -12,12 +12,14 @@ Steps, for the team's lead (its MANAGER, e.g. "<Team> Lead"):
   1. It prompts the lead to write its handoff: update STATUS_FILE (default STATUS.md), commit and push
      it, then reply with one line, "HANDOFF-READY <token>" (a fresh token each run).
   2. It waits up to --wait-min minutes (TEAM_REFRESH_WAIT_MIN, default 30) for that reply in the lead's
-     transcript (or on its screen), then sends /clear.
+     transcript, checks that STATUS_FILE was committed after the request and that nothing came in after the reply
+     (else it asks again, at most three times), and sends /clear.
   3. It prompts the lead to reload: SPECIAL_TEAM_SKILL (project-special-team) re-reads STATUS_FILE and
      the open issues, and carries on.
 If the reply never comes, or the lead asks a question meanwhile, it stops before /clear: nothing is
-lost. It never types into a pending question or a person's unsent draft. --if-idle skips a lead that is
-working (else the prompt queues behind its current turn); --min-hours skips a team refreshed less than
+lost. It looks at the tab right before it types anything: never while the lead works, has a question, unsent text, a
+helper agent, a background command, or a session job due within 30 minutes, nor in a quiet window (bin/quiet). Then a run
+by hand is refused, and one with --if-idle skips the lead; --min-hours skips a team refreshed less than
 H hours ago. A lead that isn't running is skipped. --all runs every special team, one after another,
 except one with TEAM_REFRESH=0 (a lead without a handoff file, whose session must not be cleared by a timer).
 
@@ -33,7 +35,7 @@ session job due within 30 minutes, or in a quiet window (bin/quiet). A lead can 
 CEO is told. --off also stops a run of the timer that hasn't sent /clear yet; `quiet from now until <HH:MM>` stops any run, also one by hand. --on, --off, and --lead are for the human and for the leads' own tabs. The CEO goes last.
 
 Exit: 0 refreshed or skipped, 2 usage or not a special team, 3 another refresh of the team is running,
-4 refused (question or draft pending), 1 failed (no handoff in time, or herdr refused the prompt).
+4 refused (the lead can't be touched now), 1 failed (no handoff in time, or herdr refused the prompt).
 State: $PDO_STATE_DIR/<team>-team-refresh.json (the last refresh), $PDO_STATE_DIR/team-refresh.log.
 """
 import argparse
@@ -49,6 +51,7 @@ import time
 sys.dont_write_bytecode = True  # keep the engine checkout free of __pycache__
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import pdo_config  # noqa: E402
+import pdo_handoff  # noqa: E402
 import pdo_herdr  # noqa: E402
 import pdo_refresh  # noqa: E402
 
@@ -79,31 +82,23 @@ def last_refresh(cfg):
         return None
 
 
-def handoff_seen(slot, token):
-    """True when the lead has replied "HANDOFF-READY <token>": an assistant message in its transcript,
-    else (no transcript) the token in its latest reply on screen. Our own prompt holds the token too,
-    but as a user message (transcript) or a ❯ line (screen), so it never counts."""
-    want = f"HANDOFF-READY {token}"
-    path = pdo_herdr.transcript_of(slot)
-    if path:
-        try:
-            with open(path, "rb") as f:
-                f.seek(max(0, os.path.getsize(path) - 512 * 1024))
-                for raw in f.read().decode("utf-8", "replace").splitlines():
-                    if want not in raw:
-                        continue
-                    try:
-                        if json.loads(raw).get("type") == "assistant":
-                            return True
-                    except ValueError:
-                        continue
-        except OSError:
-            pass
-    return want in pdo_herdr.last_reply(pdo_herdr.screen_tail(slot.get("pane_id"), 80))
+def not_committed(cfg, since):
+    """What is wrong with the lead's status file, or None: it must be committed after <since>, with nothing left over. Outside git there is nothing to check."""
+    roots = cfg.get("repo_root") or {}
+    root, name = roots.get(cfg.get("primary_repo")) or next(iter(roots.values()), ""), cfg.get("status_file") or "STATUS.md"
 
-
-def prompt(slot, text):
-    return pdo_herdr.call("agent", "prompt", slot["pane_id"], text) is not None
+    def git(*args):
+        r = subprocess.run(["git", "-C", root, *args], capture_output=True, text=True, timeout=30)
+        return r.stdout.strip() if r.returncode == 0 else None
+    try:
+        if not root or git("rev-parse", "--git-dir") is None:
+            return None
+        at, left = git("log", "-1", "--format=%ct", "--", name), git("status", "--porcelain", "--", name)
+    except (OSError, subprocess.TimeoutExpired):
+        return f"{name} couldn't be checked"
+    if left is None or left:
+        return f"{name} has changes that aren't committed"
+    return None if at and int(at) >= int(since) else f"{name} wasn't committed after the request"
 
 
 def refresh(cfg, a):
@@ -111,53 +106,75 @@ def refresh(cfg, a):
     if not name:
         log(cfg, "skip: no MANAGER (the lead's name) in the project env")
         return 0
-    slot = pdo_herdr.find(name)
-    if not slot or (slot.get("agent") or {}).get("agent") != "claude" or not slot.get("pane_id"):
+    slot = pdo_refresh.slot_of(name)
+    if not slot:
         log(cfg, f"skip: {name} isn't running")
-        return 0
-    if pdo_herdr.question_pending(slot):
-        log(cfg, f"{'skip' if a.if_idle else 'refused'}: {name} has a question or an unsent draft on screen")
-        return 0 if a.if_idle else 4
-    if a.if_idle and slot.get("status") not in ("idle", "done"):
-        log(cfg, f"skip: {name} is {slot.get('status')}")
         return 0
     if a.min_hours is not None:
         at = last_refresh(cfg)
         if at and time.time() - at < a.min_hours * 3600:
             log(cfg, f"skip: refreshed {(time.time() - at) / 3600:.1f}h ago (--min-hours {a.min_hours:g})")
             return 0
-    status_file = cfg.get("status_file") or "STATUS.md"
-    token = os.environ.get("TEAM_REFRESH_TOKEN") or secrets.token_hex(3)  # fixed only in tests
-    if not prompt(slot, f"Context refresh ({token}): write your handoff now. Update {status_file} (current focus, "
-                        f"open threads, dated decisions, next steps, and who is waiting on whom), commit it and push, "
-                        f"then reply with exactly one line: HANDOFF-READY {token}. A /clear follows, and you will "
-                        f"reload from {status_file} and the open issues. If you can't hand off now, say why instead."):
-        log(cfg, f"failed: herdr refused the handoff prompt to {name}")
-        return 1
+    path, status_file, again = pdo_herdr.transcript_of(slot), cfg.get("status_file") or "STATUS.md", 0
+
+    def code():  # a new one for each request; fixed only in tests
+        return (os.environ.get("TEAM_REFRESH_TOKEN") or secrets.token_hex(3)) + (f"-{again}" if again else "")
+    token, asked = code(), time.time()
+    first = asked  # one commit after the first request is enough: whether a later message changes the file is for the lead to say
+    no = pdo_refresh.busy(slot, path) or pdo_refresh.type_into(
+        name, f"Context refresh ({token}): write your handoff now. Update {status_file} (current focus, "
+              f"open threads, dated decisions, next steps, and who is waiting on whom), commit it and push, "
+              f"then reply with exactly one line: HANDOFF-READY {token}. A /clear follows, and you will "
+              f"reload from {status_file} and the open issues. If you can't hand off now, say why instead.", path)
+    if no:
+        log(cfg, f"{'skip' if a.if_idle else 'refused'}: {name}: {no}")
+        return 0 if a.if_idle else 4
     log(cfg, f"handoff asked of {name} (token {token}); waiting up to {a.wait_min:g} min")
-    deadline = time.time() + a.wait_min * 60
+    deadline, no = first + a.wait_min * 60, None
     while True:
         time.sleep(POLL_SEC)
-        slot = pdo_herdr.find(name) or {}
-        if (slot.get("agent") or {}).get("agent") != "claude":
-            log(cfg, f"stopped: {name} went away during the handoff; no /clear")
+        slot, ready = pdo_refresh.slot_of(name), f"HANDOFF-READY {token}"
+        if not slot or pdo_herdr.transcript_of(slot) != path:
+            log(cfg, f"stopped: {name} went away, or its session changed, during the handoff; no /clear")
             return 1
-        if slot.get("status") in ("idle", "done") and handoff_seen(slot, token):
-            break
-        if pdo_herdr.question_pending(slot):
-            log(cfg, f"stopped: {name} asked a question during the handoff; no /clear (answer it, then re-run)")
-            return 1
+        if slot.get("status") in ("idle", "done") and ready in pdo_refresh.replies(path, asked):
+            new = pdo_refresh.came_after(path, ready)
+            wrong = "something came in after your handoff" if new else not_committed(cfg, first)
+            if wrong:
+                if again >= 3:
+                    log(cfg, f"stopped: asked {name} {again + 1} times, and still: {wrong}; no /clear")
+                    return 1
+                again += 1
+                fresh, now = code(), time.time()
+                no = pdo_refresh.type_into(name, f"Nothing is cleared yet: {wrong}. If that changes something, bring {status_file} up to date; commit it and push, "
+                                                 f"then reply with exactly one line: HANDOFF-READY {fresh}", path)
+                if no:
+                    again -= 1  # not typed: the next round looks again
+                else:
+                    token, asked = fresh, now
+                    log(cfg, f"asked again ({token}): {wrong}")
+            else:
+                no = pdo_refresh.busy(slot, path) or pdo_refresh.type_into(
+                    name, "/clear", path, lambda: (pdo_refresh.quiet() and "a quiet window is on") or (pdo_refresh.came_after(path, ready) and "something came in"))
+                if not no:
+                    break
         if time.time() > deadline:
-            log(cfg, f"stopped: no HANDOFF-READY {token} from {name} within {a.wait_min:g} min; no /clear")
+            log(cfg, f"stopped: {f'no /clear was possible ({no})' if no else f'no HANDOFF-READY {token} from {name}'} within {a.wait_min:g} min; no /clear")
             return 1
-    if not prompt(slot, "/clear"):
-        log(cfg, f"failed: herdr refused /clear for {name} (the handoff is written; re-run to clear)")
-        return 1
-    time.sleep(CLEAR_SETTLE_SEC)
     skill = cfg.get("special_team_skill") or "project-special-team"
-    if not prompt(slot, f"{skill} project={cfg['project']} refreshed"):
-        log(cfg, f"failed: herdr refused the reload prompt; {name} is cleared: type `{skill} project={cfg['project']}` in its tab")
-        return 1
+    reload, until, no = f"{skill} project={cfg['project']} refreshed", time.time() + pdo_refresh.TYPE, "no new session was seen"
+    while True:  # only into the new session, and not while somebody writes in the tab
+        time.sleep(CLEAR_SETTLE_SEC)
+        slot = pdo_refresh.slot_of(name)
+        now_path = pdo_herdr.transcript_of(slot) if slot else None
+        if now_path and now_path != path and path in pdo_handoff._records(now_path):
+            no = pdo_refresh.type_into(name, reload, now_path)
+            if not no:
+                break
+        if time.time() > until:
+            log(cfg, f"failed: {name} was sent /clear, but the reload couldn't be typed: {no}")
+            pdo_refresh.tell_ceo(name, f"{name} was cleared, but its role couldn't be started again: {no}. Type this into its tab: {reload}")
+            return 1
     tmp = record_path(cfg) + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump({"at": int(time.time()), "token": token, "lead": name}, f)

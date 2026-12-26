@@ -5,8 +5,8 @@ Usage: quiet from <HH:MM> until <HH:MM>    the next such window; "now" works in 
        quiet end                           it is over, or won't come
        quiet status [--json]
 
-At most 24 hours, and one window at a time: a new one takes the place of the old. A file that can't be read counts as quiet. It holds only
-`pdo team-refresh --leads` and `--lead`; `pdo new-work pause` holds the start of builders. Setting and ending it is for the human (outside any
+At most 24 hours, and one window at a time: a new one takes the place of the old. A file that can't be read counts as quiet. It holds every
+fresh start of `pdo team-refresh`; `pdo new-work pause` holds the start of builders. Setting and ending it is for the human (outside any
 agent's session) and for a lead's own tab; else exit 3. Each use is a line in the fleet folder's repairs.log.
 """
 import argparse
