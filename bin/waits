@@ -689,14 +689,11 @@ def tell_owners():
                 n = left.setdefault(x["owner"], {"n": 0, "project": x["project"], "plan": x["plan"]})
                 n["n"] += 1
         st = {"day": today, "left": left, "told": {}}
-    snap = pdo_herdr.slots() if st["left"] else []
     for who, n in list(st["left"].items()):
-        slot = pdo_herdr.find(who, snap)
-        if not slot or (slot.get("agent") or {}).get("agent") != "claude" or slot.get("status") not in ("idle", "done") or pdo_herdr.question_pending(slot):
-            continue
+        slot = pdo_herdr.find(who, pdo_herdr.slots())  # a fresh look for each, right before typing
         line = f"From the engine: {n['n']} open PR{'s' if n['n'] != 1 else ''} of yours {'have' if n['n'] != 1 else 'has'} no waiting label, no agent at work, and no place in a merge plan, so nobody was told." + \
             ("" if n["plan"] else " The project has no merge plan yet.") + f" Run `pdo waits untold --project {n['project']}` and label, plan, or close each one."
-        if pdo_herdr.call("agent", "prompt", slot["pane_id"], line) is not None:
+        if not pdo_herdr.typing_hold(slot) and pdo_herdr.call("agent", "prompt", slot["pane_id"], line) is not None:
             st["told"][who] = st["left"].pop(who)["n"]
             log("owner", who=who, count=st["told"][who])
     pdo_config.write_atomic(path("waits-owners.json"), st)
@@ -737,7 +734,7 @@ def cmd_daily(a):
             line = f"{line}\n{owed}" if n or bad else f"From the engine: {owed}"
         slot = ceo_slot()
         why = "the CEO isn't running" if not slot else "the CEO is working" if slot.get("status") not in ("idle", "done") else \
-            "a question or unsent text is on the CEO's screen" if pdo_herdr.question_pending(slot) else \
+            f"the CEO's tab can't take it: {hold}" if (hold := pdo_herdr.typing_hold(slot)) else \
             "herdr refused the message" if pdo_herdr.call("agent", "prompt", slot["pane_id"], line) is None else None
         told = "the CEO"
         if why:

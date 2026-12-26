@@ -3,7 +3,9 @@
 ask for the handoff -> check it -> /clear -> reload the role -> hear back. One lead at a time. Nothing is cleared unless every check passes
 twice: before the request, and again right before the /clear. A lead is only touched when its name was switched on (`team-refresh --on`).
 """
+import contextlib
 import datetime
+import fcntl
 import json
 import os
 import re
@@ -22,6 +24,8 @@ HOURS = 20               # or this long after the last fresh start
 REPLY = 10 * 60          # this long to hear back after the reload, twice
 POLL = float(os.environ.get("TEAM_REFRESH_POLL_SEC", "5"))
 SETTLE = float(os.environ.get("TEAM_REFRESH_SETTLE_SEC", "3"))
+TYPE = 15 * 60           # this long to get the reload typed when somebody is writing in the tab
+AGAIN = 3600             # after a run that stopped, the timer leaves the lead alone for this long
 GONE = 6 * 3600          # a helper agent that hasn't written for this long, and didn't end, was cut off
 CEO = "CEO"
 
@@ -46,10 +50,26 @@ def store(st):
     pdo_config.write_atomic(_file("lead-refresh.json"), st)
 
 
+@contextlib.contextmanager
+def state_lock():
+    """Held only while the state file is changed, never during a run: switching a lead off takes effect at once."""
+    with open(_file("lead-refresh.state.lock"), "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
+
 def note(name, **more):
-    st = state()
-    st["leads"].setdefault(name, {}).update(more)
-    store(st)
+    with state_lock():
+        st = state()
+        st["leads"].setdefault(name, {}).update(more)
+        store(st)
+
+
+def switch(name, on):
+    with state_lock():
+        st = state()
+        st["on"] = sorted({*st["on"], name} if on else set(st["on"]) - {name})
+        store(st)
 
 
 def log(name, msg):
@@ -157,15 +177,12 @@ def cleared(path):
 
 
 def busy(slot, path):
-    """Why this session mustn't be touched now, or None. What can't be told counts as a reason."""
+    """Why this session mustn't be touched now, or None. What can't be told counts as a reason. It reads the whole record, which takes a moment, so
+    the screen isn't its business: type_into looks at that, right before it types."""
     if quiet():
         return "a quiet window is on"
     if slot.get("status") not in ("idle", "done"):
         return f"it is {slot.get('status') or 'in an unknown state'}"
-    if pdo_herdr.PROMPT not in pdo_herdr.screen_tail(slot["pane_id"]):  # question_pending says "none" when it can't read the screen
-        return "its input box can't be seen"
-    if pdo_herdr.question_pending(slot):
-        return "a question or unsent text is on its screen"
     pr = pdo_handoff.process(slot)
     if not pr or not path:
         return "its session can't be read"
@@ -193,6 +210,43 @@ def due(name, path, started):
 
 def say(slot, text):
     return pdo_herdr.call("agent", "prompt", slot["pane_id"], text) is not None
+
+
+def type_into(name, text, path=None, last=None):
+    """Type a text into a lead's tab, if that is all right at this moment. None when it was typed, else why not. Everything that this file types goes
+    through here. <path>: only while the tab still has this session. <last>: one more quick check, a reason or None, made at the very end."""
+    slot = slot_of(name)
+    if slot and path and pdo_herdr.transcript_of(slot) != path:
+        return "its session changed"
+    why = pdo_herdr.typing_hold(slot) or (last() if last else None)
+    return why or (None if say(slot, text) else "herdr refused the text")
+
+
+# What Claude Code itself writes after a finished answer. Anything else means that something came in or that the lead went on.
+CALM = {"data-flow-records", "data-flow-incomplete", "api-request", "api-request-route", "api-request-blob", "api-request-shape", "last-prompt", "session-owner", "mode",
+        "atis-latch", "permission-mode", "ai-title", "file-history-snapshot", "bridge-session", "pr-link", "repl-mode", "custom-title", "agent-name", "cost-state",
+        "tools-used", "artifact-autoreact-ledger", "frame-link", ("system", "stop_hook_summary"), ("system", "turn_duration"), ("system", "away_summary"),
+        ("attachment", "hook_success")}
+
+
+def came_after(path, line):
+    """Did anything come into the session after the lead's own reply with this line? What can't be read, or isn't known, counts as something."""
+    try:
+        for raw in pdo_context._lines_back(path, 4 << 20):
+            if not raw.strip():
+                continue
+            d = json.loads(raw)
+            kind = d.get("type")
+            if kind == "assistant" and not d.get("isSidechain"):
+                c = (d.get("message") or {}).get("content") or []
+                return not (all(isinstance(x, dict) and x.get("type") == "text" for x in c)
+                            and line in [ln.strip().strip("`*") for x in c for ln in str(x.get("text")).splitlines()])
+            sub = d.get("subtype") if kind == "system" else (d.get("attachment") or {}).get("type") if kind == "attachment" else None
+            if (kind, sub) not in CALM and kind not in CALM:
+                return True
+    except (OSError, ValueError, AttributeError, TypeError):
+        pass
+    return True
 
 
 def replies(path, since):
@@ -235,8 +289,7 @@ def later(line, now=None):
 def tell_ceo(name, text):
     """A fixed line to the CEO. For the CEO's own session, or when its tab can't take it, a silent desktop notification. The log has it in any case."""
     log(name, f"told: {text}")
-    slot = slot_of(CEO) if name != CEO else None
-    if slot and slot.get("status") in ("idle", "done") and not pdo_herdr.question_pending(slot) and say(slot, f"From the engine: {text}"):
+    if name != CEO and not type_into(CEO, f"From the engine: {text}"):
         return
     if shutil.which("notify-send"):
         subprocess.run(["notify-send", "--urgency=low", "--hint=boolean:suppress-sound:true", "Fresh start", text], capture_output=True, timeout=15)
@@ -264,24 +317,40 @@ def refresh(name, skill, wait_min=30, force=False):
         return 0
     if not force and (mine.get("not_now") or 0) > time.time():
         return 0
+
+    def stop(result, tell=None):
+        """The end of a run without a /clear. The timer comes back in an hour, not in ten minutes."""
+        log(name, f"stopped: {result}; no /clear")
+        note(name, result=f"stopped: {result}", not_now=int(time.time() + AGAIN))
+        if tell:
+            tell_ceo(name, f"the fresh start of {name} stopped before /clear: {tell}. Nothing was lost.")
+        return 1
+
+    def off():
+        return "it was switched off meanwhile" if not force and name not in state()["on"] else None
+
+    def code():
+        return (os.environ.get("TEAM_REFRESH_TOKEN") or secrets.token_hex(3)) + (f"-{again}" if again else "")
+
+    again = 0
+    token, p, asked = code(), pdo_handoff.path(name), time.time()
     no = busy(slot, path)
+    if not no:
+        js = pdo_handoff.jobs(path, pr["startedAt"])
+        no = type_into(name, request(p, token, js), path)
     if no:
         log(name, f"not now: {no}")
         return 4 if force else 0
-    token, p, asked = os.environ.get("TEAM_REFRESH_TOKEN") or secrets.token_hex(3), pdo_handoff.path(name), time.time()
-    js = pdo_handoff.jobs(path, pr["startedAt"])
-    if not say(slot, request(p, token, js)):
-        log(name, "failed: herdr refused the request")
-        return 1
     log(name, f"handoff asked for ({token}): {why or 'by hand'}")
-    since, tries, end = asked, 0, asked + wait_min * 60
+    since, tries, end, no = asked, 0, asked + wait_min * 60, None
     while True:
         time.sleep(POLL)
+        if off():
+            return stop(off())
         slot = slot_of(name)
         if not slot or pdo_herdr.transcript_of(slot) != path:
-            log(name, "stopped: its session changed during the handoff; no /clear")
-            return 1
-        said = replies(path, since)
+            return stop("its session changed during the handoff")
+        said, ready = replies(path, since), f"HANDOFF-READY {token}"
         put_off = next((x for x in said if x.startswith("NOT-NOW")), None)
         if put_off:
             at, reason = later(put_off)
@@ -291,43 +360,47 @@ def refresh(name, skill, wait_min=30, force=False):
             if n >= 3:
                 tell_ceo(name, f"{name} has put off its fresh start {n} times. Run `pdo team-refresh --status` for the reasons.")
             return 0
-        if f"HANDOFF-READY {token}" in said and slot.get("status") in ("idle", "done"):
-            js = pdo_handoff.jobs(path, pr["startedAt"])
-            bad = pdo_handoff.faults(p, asked, token, js)
-            if not bad:
-                no = busy(slot, path)
-                if not no:
-                    break
-                if time.time() > end:
-                    log(name, f"stopped: the handoff is good, but {no}; no /clear")
-                    note(name, result=f"stopped: {no}")
-                    return 1
-                continue
-            tries += 1
-            if tries > 2 or time.time() > end:
-                log(name, f"stopped: the handoff still has {len(bad)} mistake(s); no /clear")
-                note(name, result="stopped: the handoff has mistakes")
-                tell_ceo(name, f"the fresh start of {name} stopped before /clear: its handoff doesn't pass the check. Nothing was lost.")
-                return 1
-            since = time.time()
-            if not pdo_herdr.question_pending(slot):
-                say(slot, "The handoff isn't complete yet, so nothing is cleared:\n- " + "\n- ".join(bad) + f"\nPlease correct {p}, then answer again: HANDOFF-READY {token}")
+        if ready in said and slot.get("status") in ("idle", "done"):
+            if came_after(path, ready):  # a message, a loop's tick, or more work: the handoff doesn't know about it
+                if again >= 3:
+                    return stop("something new came in after each handoff", "new work came in after each of its handoffs")
+                again += 1
+                fresh, now = code(), time.time()
+                no = type_into(name, f"Something came in after your handoff, so nothing is cleared yet. Please bring {p} up to date with it, put {fresh} in the file, "
+                                     f"and answer with one line of its own: HANDOFF-READY {fresh}\nOr put it off: NOT-NOW <HH:MM> <reason>", path)
+                if no:
+                    again -= 1  # not typed: the next round looks again
+                else:
+                    token, asked, since = fresh, now, now
+                    log(name, f"something came in after the handoff; asked again ({token})")
+            else:
+                js = pdo_handoff.jobs(path, pr["startedAt"])
+                bad = pdo_handoff.faults(p, asked, token, js)
+                if bad:
+                    if tries >= 2:
+                        return stop("the handoff has mistakes", "its handoff doesn't pass the check")
+                    now = time.time()
+                    no = type_into(name, "The handoff isn't complete yet, so nothing is cleared:\n- " + "\n- ".join(bad) + f"\nPlease correct {p}, then answer again: {ready}", path)
+                    if not no:
+                        tries, since = tries + 1, now
+                else:
+                    no = busy(slot, path)
+                    if not no:
+                        pdo_handoff.keep(p)
+                        # the slow checks are done; these are quick, and the last ones before the key press
+                        no = type_into(name, "/clear", path, lambda: off() or (quiet() and "a quiet window is on") or (came_after(path, ready) and "something came in"))
+                        if not no:
+                            break
         if time.time() > end:
-            log(name, f"stopped: no finished handoff within {wait_min:g} minutes; no /clear")
-            note(name, result="stopped: no handoff in time")
-            tell_ceo(name, f"the fresh start of {name} stopped before /clear: no finished handoff within {wait_min:g} minutes. Nothing was lost.")
-            return 1
-    pdo_handoff.keep(p)
-    if not say(slot, "/clear"):
-        log(name, "failed: herdr refused /clear; the handoff is written")
-        return 1
-    new, stop = None, time.time() + max(60, 20 * POLL)
+            return stop(f"no /clear was possible within {wait_min:g} minutes ({no})" if no else f"no finished handoff within {wait_min:g} minutes",
+                        f"{'it could not be cleared' if no else 'there was no finished handoff'} within {wait_min:g} minutes")
+    new, until = None, time.time() + max(60, 20 * POLL)
     while not new:
         time.sleep(SETTLE)
         slot = slot_of(name)
         now_path = pdo_herdr.transcript_of(slot) if slot else None
         new = now_path if now_path and now_path != path and path in pdo_handoff._records(now_path) else None
-        if not new and time.time() > stop:
+        if not new and time.time() > until:
             log(name, "failed: no new session seen after /clear; nothing more was sent")
             tell_ceo(name, f"{name} was sent /clear, but no new session was seen. Look at its tab; its handoff is {p}")
             note(name, result="failed after /clear")
@@ -336,24 +409,32 @@ def refresh(name, skill, wait_min=30, force=False):
     note(name, at=int(time.time()), not_now=0, count=0, reason="", result="cleared", before=os.path.basename(path)[:-len(".jsonl")])
     reload = (f"{skill} This is a fresh start. Read your handoff first, all of it: {p} Your session jobs are still running: list them with CronList, compare them with "
               f"\"Session jobs\" there, and make only one that is missing. Then answer with one line of its own: REFRESHED {token}")
-    since, asked_again = time.time(), False
-    if not say(slot, reload):
-        log(name, "failed: herdr refused the reload")
-        tell_ceo(name, f"{name} was cleared, but its role couldn't be started again. Type this into its tab: {skill}")
-        return 1
+    until = time.time() + TYPE
+    while True:  # somebody may be writing in the tab: then their text comes first
+        since = time.time()
+        no = type_into(name, reload, new)
+        if not no:
+            break
+        if time.time() > until:
+            log(name, f"failed: the reload couldn't be typed: {no}")
+            note(name, result="cleared, but its role wasn't started again")
+            tell_ceo(name, f"{name} was cleared, but its role couldn't be started again: {no}. Type this into its tab: {skill} Its handoff is {p}")
+            return 1
+        time.sleep(POLL)
+    until, asked_again = since + REPLY, False
     while True:
         time.sleep(POLL)
         if f"REFRESHED {token}" in replies(new, since):
             break
-        if time.time() > since + REPLY * (2 if asked_again else 1):
-            if asked_again:
-                log(name, "no answer after the reload")
-                note(name, result="cleared, but no answer")
-                tell_ceo(name, f"{name} had its fresh start, but hasn't said that it read its handoff. Please look at its tab.")
-                return 1
-            asked_again, slot = True, slot_of(name)
-            if slot and slot.get("status") in ("idle", "done") and not pdo_herdr.question_pending(slot):
-                say(slot, f"Please read your handoff, {p}, and answer with one line: REFRESHED {token}")
+        if time.time() > until:
+            if not asked_again and time.time() < since + 2 * REPLY:
+                if not type_into(name, f"Please read your handoff, {p}, and answer with one line: REFRESHED {token}", new):
+                    asked_again, until = True, time.time() + REPLY
+                continue
+            log(name, "no answer after the reload")
+            note(name, result="cleared, but no answer")
+            tell_ceo(name, f"{name} had its fresh start, but hasn't said that it read its handoff. Please look at its tab.")
+            return 1
     left, had = pdo_handoff.jobs(new, pr["startedAt"]), sorted((j["cron"], j["prompt"]) for j in js)
     twice = len(left) != len({(j["cron"], j["prompt"]) for j in left}) and len(had) == len(set(had))
     gone = [j for j in js if j["recurring"] and (j["cron"], j["prompt"]) not in {(x["cron"], x["prompt"]) for x in left}]

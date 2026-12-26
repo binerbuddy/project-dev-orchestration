@@ -845,7 +845,7 @@ eq "context: every case" "$(grep -c '^ok' <<<"$out") $(grep -v '^ok' <<<"$out")"
 # --- a tab that nobody named has its folder's name: it goes by its workspace, but only when it is the only tab there ---
 eq "slots: herdr's folder label isn't a name" "$(python3 -B - "$BIN" <<'EOF'
 import sys; sys.path.insert(0, sys.argv[1]); import pdo_herdr as h
-ws = [{"workspace_id": "a", "label": "CEO", "tab_count": 1}, {"workspace_id": "b", "label": "Lab", "tab_count": 2}, {"workspace_id": "c", "label": "Home", "tab_count": 1}]
+ws = [{"workspace_id": "a", "label": "CEO"}, {"workspace_id": "b", "label": "Lab"}, {"workspace_id": "c", "label": "Home"}]
 tabs = [{"tab_id": "a1", "workspace_id": "a", "number": 1, "label": "work"}, {"tab_id": "b1", "workspace_id": "b", "number": 1, "label": "work"}, {"tab_id": "b2", "workspace_id": "b", "number": 2, "label": "work"}, {"tab_id": "c1", "workspace_id": "c", "number": 1, "label": "Lead (x)"}]
 ag = [{"tab_id": t["tab_id"], "workspace_id": t["workspace_id"], "pane_id": t["tab_id"], "agent": "claude", "cwd": "/srv/work/"} for t in tabs]
 s = h.slots(ws, tabs, ag); print([x["name"] for x in s], h.find("CEO", s)["tab_id"], h.find("Lab", s))
@@ -2273,8 +2273,10 @@ json.dump({"untold": [row("other", "a#1", "Two", False), row("acme", "a#1", "One
 m.from_plans = lambda e: ([], {"acme/a#3": "wait"}); m.gather = lambda: []
 busy = {"Two"}
 m.pdo_herdr.slots = lambda: [{"name": n, "pane_id": n, "layout": "tab", "status": "working" if n in busy else "idle", "agent": {"agent": "claude"}} for n in ("One", "Two")]
-m.pdo_herdr.question_pending = lambda s: False
+blind = {"One"}
+m.pdo_herdr.typing_hold = lambda s, real=m.pdo_herdr.typing_hold: "its screen can't be read" if s["name"] in blind else None if s["status"] == "idle" else "it is working"
 m.pdo_herdr.call = lambda *a: sent.append((a[2], a[3])) or {}
+m.tell_owners(); assert not sent; blind.clear()
 m.tell_owners(); m.tell_owners(); first = [(w, t.split(" of yours")[0]) for w, t in sent]; busy.clear(); m.tell_owners(); m.tell_owners()
 print(first, [w for w, _ in sent], "a#" in str(sent), "no merge plan yet" in sent[0][1])
 EOF
@@ -2291,6 +2293,9 @@ eq "team-refresh --on: refused to an agent that isn't a lead, and to a session n
 eq "team-refresh --on and --off: by a lead" "$(as_tab CEO "$BIN/team-refresh" --on "$RM" >/dev/null; "$BIN/team-refresh" --status --json | jq -c '[.leads[] | select(.on) | .lead]'; as_tab CEO "$BIN/team-refresh" --off "$RM" >/dev/null; "$BIN/team-refresh" --status --json | jq -c '[.leads[] | select(.on) | .lead]')" "[\"$RM\"]
 []"
 eq "team-refresh: a lead doesn't refresh itself; an unknown name; two things at once" "$(as_tab CEO "$BIN/team-refresh" --lead CEO >/dev/null; echo $?) $("$BIN/team-refresh" --lead "widget-92 other" >/dev/null 2>&1; echo $?) $("$BIN/team-refresh" --leads --status >/dev/null 2>&1; echo $?)" "4 2 2"
+eq "team-refresh: a refused switch is in the repairs log" "$(jq -r 'select(.what | startswith("team-refresh --on")) | .by' "$PDO_FLEET_DIR/repairs.log" | sort -u | head -1)" "widget-92 other"
+eq "team-refresh --off: at once, also while a fresh start is running" "$(as_tab CEO "$BIN/team-refresh" --on "$RM" >/dev/null; exec 8>"$PDO_FLEET_DIR/lead-refresh.lock"; flock 8; as_tab CEO timeout 20 "$BIN/team-refresh" --off "$RM" >/dev/null; echo $?; exec 8>&-; "$BIN/team-refresh" --status --json | jq '[.leads[] | select(.on)] | length')" "0
+0"
 : >"$SMOKE_LOG"; "$BIN/team-refresh" --leads >/dev/null 2>&1; eq "team-refresh --leads: nobody is switched on at first, so nothing is typed" "$? $(grep -c 'agent prompt' "$SMOKE_LOG")" "0 0"
 eq "quiet: refused to an agent that isn't a lead" "$(as_tab "widget-92 other" "$BIN/quiet" from now until 23:59 >/dev/null; echo $?) $("$BIN/quiet" status --json | jq .on)" "3 false"
 eq "quiet: a lead sets it and ends it" "$(as_tab CEO "$BIN/quiet" from now until "$(date -d '+1 hour' +%H:%M)" --json | jq -c '[.on, .window.by]') $(as_tab CEO "$BIN/quiet" end --json | jq -c '[.on, .window]')" '[true,"CEO"] [false,null]'
@@ -2689,7 +2694,7 @@ class D(datetime.datetime):
 m.datetime.datetime = D; m.refresh = lambda: True
 m.build = lambda a, n=int(sys.argv[5]): {"items": [{}] * n, "errors": []}
 m.ceo_slot = lambda: None if state == "none" else {"pane_id": "p", "status": state}
-m.pdo_herdr.question_pending = lambda s: asks
+m.pdo_herdr.typing_hold = lambda s: "asks" if asks else None
 m.pdo_herdr.call = lambda *a: send.append(a[-1]) or {}
 m.shutil.which = lambda x: x
 real = m.subprocess.run

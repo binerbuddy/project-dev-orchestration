@@ -1,24 +1,26 @@
 """Tests of bin/pdo_refresh.py with a made-up lead: refresh.py <engine> <new folder>. No herdr, no real tab. Prints ok or FAIL for each."""
-import contextlib, datetime, io, json, os, sys, tempfile, time
+import contextlib, datetime, io, json, os, re, subprocess, sys, tempfile, time, types
 sys.dont_write_bytecode = True
 sys.path.insert(0, sys.argv[1] + "/bin")
 T = tempfile.mkdtemp(dir=sys.argv[2])
 os.environ.update(PDO_FLEET_DIR=T + "/fleet", PDO_STATE_DIR=T + "/state", TEAM_REFRESH_POLL_SEC="0.01", TEAM_REFRESH_SETTLE_SEC="0.01", TEAM_REFRESH_TOKEN="tok123")
 import pdo_handoff as h, pdo_herdr, pdo_refresh as r
-r.REPLY = 0.3
+r.REPLY, r.TYPE = 0.3, 0.3
+BOX = "● done\n" + "─" * 40 + "\n❯ %s\n" + "─" * 40
+code = lambda t: re.search(r"tok123(-\d)?", t)[0]
 bad = 0
 def ok(n, w, g):
     global bad
     print("ok  " if w == g else "FAIL", n, "" if w == g else f"wanted {w!r}, got {g!r}"); bad |= w != g
 iso = lambda t: datetime.datetime.fromtimestamp(t, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
 TABLES = ("tok123\n## Open promises\n| id | to | what | who has it | due | waits id |\n|---|---|---|---|---|---|\n", "\n## Session jobs\n| what | when | until | prompt |\n|---|---|---|---|\n")
-N = 0
+N, TELL = 0, r.tell_ceo
 class Lead:
     """Hears what the engine types, and does what its script says."""
     def __init__(self, script, full=80, jobs=()):
         global N
         N += 1
-        self.name, self.script, self.heard, self.status, self.asks, self.screen, self.cc, self.told = f"Lead {N}", script, [], "idle", False, "❯ ", "idle", []
+        self.name, self.script, self.heard, self.status, self.asks, self.screen, self.cc, self.told, self.on = f"Lead {N}", script, [], "idle", False, BOX % "", "idle", [], True
         self.sessions, self.started = 0, time.time() - 7200
         self.new(None)
         for i, (cron, prompt) in enumerate(jobs):
@@ -49,25 +51,27 @@ class Lead:
     def run(self, wait=0.02, **k):
         r.slot_of = lambda n: self.slot() if self.status else None
         pdo_herdr.transcript_of = lambda s: self.path
-        pdo_herdr.question_pending = lambda s: self.asks
-        pdo_herdr.screen_tail = lambda p, n=40: self.screen
+        pdo_herdr.subprocess = types.SimpleNamespace(TimeoutExpired=subprocess.TimeoutExpired, run=lambda *a, **k: self.look())  # typing_hold itself is the real one
+        if self.on: r.switch(self.name, True)
         h.process = lambda s: {"status": self.cc, "startedAt": self.started} if self.cc else None
         r.say, r.tell_ceo = self.hear, lambda n, t: self.told.append(t)
         with contextlib.redirect_stdout(io.StringIO()) as self.out:
             self.rc = r.refresh(self.name, "/role project=acme", wait, **k)
         return self
+    def look(self):
+        return types.SimpleNamespace(returncode=0, stdout="  1. this\nEnter to select" if self.asks else self.screen)
     def kinds(self):
-        return ["clear" if t == "/clear" else "ask" if t.startswith("Fresh start") else "fix" if t.startswith("The handoff isn't") else "reload" if t.startswith("/role") else "again" for t in self.heard]
+        return ["clear" if t == "/clear" else "ask" if t.startswith("Fresh start") else "fix" if t.startswith("The handoff isn't") else "more" if t.startswith("Something came in") else "reload" if t.startswith("/role") else "again" for t in self.heard]
     def result(self):
         return (r.state()["leads"].get(self.name) or {}).get("result")
 def good(jobs=""):
     def f(me, text):
-        if text.startswith(("Fresh start", "The handoff isn't")):
-            me.write(TABLES[0] + TABLES[1] + jobs); me.answer("Done.\nHANDOFF-READY tok123")
+        if text.startswith(("Fresh start", "The handoff isn't", "Something came in")):
+            c = code(text); me.write(TABLES[0].replace("tok123", c) + TABLES[1] + jobs); me.answer(f"Done.\nHANDOFF-READY {c}")
         elif text == "/clear":
             me.new(me.path)
         elif text.startswith("/role"):
-            me.answer("REFRESHED tok123")
+            me.answer(f"REFRESHED {code(text[-12:])}")
     return f
 x = Lead(good()).run(); ok("a good handoff: asked, cleared, reloaded, answered", (0, ["ask", "clear", "reload"], "done", []), (x.rc, x.kinds(), x.result(), x.told))
 ok("the reload names the role and the handoff first", True, x.heard[2].startswith("/role project=acme This is a fresh start. Read your handoff first") and h.path(x.name) in x.heard[2])
@@ -113,6 +117,59 @@ x = Lead(moved).run(); ok("another session in the tab: stopped", (1, ["ask"]), (
 def mute(me, t):
     if not t.startswith(("/role", "Please read")): good()(me, t)
 x = Lead(mute).run(); ok("no answer after the reload: asked once more, then the CEO", (1, ["ask", "clear", "reload", "again"], 1), (x.rc, x.kinds(), len(x.told)))
+# what comes in after the handoff
+def news(always):
+    def f(me, t):
+        good()(me, t)
+        if t.startswith("Fresh start") or (always and t.startswith("Something")):
+            me.put({"type": "user", "timestamp": iso(time.time()), "message": {"content": "please do it at 9"}}); me.answer("I will.")
+    return f
+x = Lead(news(False)).run(); ok("a message after the handoff: asked again, and only then cleared", (0, ["ask", "more", "clear", "reload"], "done"), (x.rc, x.kinds(), x.result())); ok("... with a new code, in the file, too", (True, True), ("HANDOFF-READY tok123-1" in x.heard[1], "tok123-1" in open(h.path(x.name)).read()))
+x = Lead(news(True)).run(0.05); ok("... each time again: never cleared", (1, ["ask", "more", "more", "more"], 1), (x.rc, x.kinds(), len(x.told))); n = len(x.heard); x.run(); ok("... and the timer leaves it alone for a while", n, len(x.heard))
+def after(d):
+    x = Lead(good()); x.answer("HANDOFF-READY tok123"); x.put(d) if isinstance(d, dict) else open(x.path, "a").write(d); return r.came_after(x.path, "HANDOFF-READY tok123")
+ok("after the reply: what Claude Code writes itself doesn't count", [False] * 3, [after(d) for d in ({"type": "system", "subtype": "turn_duration"}, {"type": "attachment", "attachment": {"type": "hook_success"}}, {"type": "last-prompt"})])
+ok("... a queued message, a loop's tick, a tool, an unknown kind, and a half line do", [True] * 5, [after(d) for d in ({"type": "queue-operation", "operation": "enqueue"}, {"type": "system", "subtype": "scheduled_task_fire"}, {"type": "assistant", "message": {"content": [{"type": "tool_use"}]}}, {"type": "something-new"}, '{"type": "us')])
+ok("... and so does a record that isn't there", True, r.came_after(T + "/none.jsonl", "x"))
+def during(change, wait=0.005):
+    """Something changes while the engine reads the jobs for the last time."""
+    x, jobs = Lead(good()), h.jobs
+    def slow(*a):
+        out = jobs(*a)
+        if x.heard: change(x)
+        return out
+    h.jobs = slow; x.run(wait); h.jobs = jobs; return x
+def write(x): x.screen = BOX % "wait, not yet"
+x = during(write); ok("unsent text that appears during the last check: not cleared", (1, ["ask"]), (x.rc, x.kinds()))
+x = during(lambda x: setattr(x, "screen", "")); ok("a screen that can't be read during the last check: not cleared", (1, ["ask"]), (x.rc, x.kinds()))
+x = Lead(good()); seen = x.look
+def look():
+    if len(x.heard) == 1: x.look = seen; x.put({"type": "user", "message": {"content": "one more thing"}})
+    return seen()
+x.look = look; x.run(); ok("a message in the very last moment: not cleared without a new handoff", ["ask", "more", "clear", "reload"], x.kinds())
+def blind(back):
+    def f(me, t):
+        good()(me, t)
+        if t == "/clear":
+            me.screen, n = BOX % "my text" if back else "", [0]; look = me.look
+            def later():
+                n[0] += 1
+                if back and n[0] > 3: me.screen = BOX % ""
+                return look()
+            me.look = later
+    return f
+x = Lead(blind(False)).run(); ok("a screen that can't be read before the reload: nothing is typed, and the CEO hears it", (1, ["ask", "clear"], 1, True), (x.rc, x.kinds(), len(x.told), "/role project=acme" in x.told[0]))
+x = Lead(blind(True)).run(); ok("somebody writes in the tab before the reload: typed when they are done", (0, ["ask", "clear", "reload"]), (x.rc, x.kinds()))
+def turned(me, t): good()(me, t); r.switch(me.name, False)
+x = Lead(turned).run(); ok("switched off during the handoff: never cleared", (1, ["ask"], []), (x.rc, x.kinds(), x.told)); ok("... and it stays off", False, x.name in r.state()["on"])
+x = Lead(turned); x.on = False; x.run(force=True); ok("... a run by hand doesn't need the switch", ["ask", "clear", "reload"], x.kinds())
+def hush(me, t): good()(me, t); json.dump({"from": time.time() - 9, "until": time.time() + 99, "by": "x"}, open(T + "/fleet/quiet.json", "w"))
+x = Lead(hush).run(0.005, force=True); os.remove(T + "/fleet/quiet.json"); ok("a quiet window that begins during a run by hand: not cleared", (1, ["ask"]), (x.rc, x.kinds()))
+# the CEO's own tab
+x = Lead(good()); r.slot_of = lambda n: x.slot(); r.say = x.hear; r.shutil = types.SimpleNamespace(which=lambda n: None); x.script = lambda me, t: None; pdo_herdr.subprocess.run = lambda *a, **k: x.look()
+with contextlib.redirect_stdout(io.StringIO()):
+    x.screen = BOX % "half a sen"; TELL("Lead 1", "one"); x.screen = ""; TELL("Lead 1", "two"); x.screen = BOX % ""; TELL("Lead 1", "three"); TELL("CEO", "four")
+ok("the CEO is told only when its tab can take it", ["From the engine: three"], x.heard)
 real = time.time
 class Clock:
     def __getattr__(self, k): return getattr(time, k)

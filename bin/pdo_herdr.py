@@ -226,7 +226,7 @@ def slots(workspaces=None, tabs=None, agents=None):
         else:
             name, layout = t.get("label"), "tab"
             # a workspace's only tab, with nothing but its folder's name on it, goes by the workspace's label (the CEO, intake)
-            if w.get("label") and w.get("tab_count", 1) == 1 and first.get(t.get("workspace_id")) is t and _folder_label(t, by_tab.get(t.get("tab_id"), [])):
+            if w.get("label") and sum(x.get("workspace_id") == t.get("workspace_id") for x in tabs) == 1 and first.get(t.get("workspace_id")) is t and _folder_label(t, by_tab.get(t.get("tab_id"), [])):
                 name = w["label"]
         a = pick(by_tab.get(t.get("tab_id"), []))
         out.append({"name": name, "workspace_id": t.get("workspace_id"), "workspace": w.get("label") or "",
@@ -357,7 +357,12 @@ def read_input(pane):
                            text=True, timeout=15)
     except (OSError, subprocess.TimeoutExpired):
         return {"draft": "", "suggestion": ""}
-    lines = r.stdout.replace("\r", "").splitlines()[-60:]
+    return _input_of(r.stdout)
+
+
+def _input_of(screen):
+    """read_input for a screen that was read already (with its colors)."""
+    lines = screen.replace("\r", "").splitlines()[-60:]
     start = next((i for i in range(len(lines) - 1, -1, -1)
                   if CSI.sub("", lines[i]).lstrip().startswith(PROMPT)), None)
     menu = start is not None and re.match(r"\d+\.\s", CSI.sub("", lines[start]).lstrip()[len(PROMPT):].lstrip()) \
@@ -380,6 +385,26 @@ def read_input(pane):
 def draft_pending(slot):
     """A person's unsent text sits in the agent's input box (Claude Code's dim suggestion doesn't count)."""
     return bool(slot and read_input(slot.get("pane_id"))["draft"])
+
+
+def typing_hold(slot):
+    """Why nothing may be typed into this agent's tab now, or None. Ask with a fresh slot, right before typing. One look at the screen decides:
+    the input box must be there, empty, and without a question. A screen that can't be read is a reason, unlike in question_pending."""
+    if not slot or not slot.get("pane_id") or (slot.get("agent") or {}).get("agent") != "claude":
+        return "it isn't running"
+    if slot.get("status") not in ("idle", "done"):
+        return f"it is {slot.get('status') or 'in an unknown state'}"
+    try:
+        r = subprocess.run(["herdr", "pane", "read", slot["pane_id"], "--format", "ansi"], capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.TimeoutExpired):
+        return "its screen can't be read"
+    lines = [CSI.sub("", x).replace("\xa0", " ").strip() for x in r.stdout.replace("\r", "").splitlines()[-60:]]
+    start = next((i for i in range(len(lines) - 1, -1, -1) if lines[i].startswith(PROMPT)), None)
+    if any(q in x for q in QUESTION_MARKERS for x in lines[-40:]):
+        return "a question is on its screen"
+    if r.returncode or start is None or not any(len(x) > 9 and set(x) <= set("\u2500\u2501\u2550") for x in lines[start + 1:]):
+        return "its input box can't be seen"
+    return "unsent text is in its input box" if _input_of(r.stdout)["draft"] else None
 
 
 def question_pending(slot):
