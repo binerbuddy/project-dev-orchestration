@@ -48,10 +48,11 @@ set -- ${ARGS[@]+"${ARGS[@]}"}
 [[ $# -ge 1 && -n "$1" ]] || die "$USAGE"
 [[ -z "$CHECKED" || "$CHECKED" == none || "$CHECKED" =~ ^([A-Za-z0-9._-]+)?#[0-9]+$ ]] \
   || die "--checked takes #<n>, <repo>#<n> or none (got '$CHECKED')"
-FROM="$1"
+FROM="$(printf '%s' "$1" | tr -s '[:cntrl:]' ' ')"  # one line: the lines after it are the engine's own
 if [[ $# -ge 2 ]]; then REPORT="$2"; else REPORT="$(cat)"; fi
 [[ -n "${REPORT//[[:space:]]/}" ]] || die "empty report"
 
+RAN_FOR="$("$HERE/bin/pdo-config" --json ${PROJECT:+--project "$PROJECT"} 2>/dev/null | jq -r '.project // empty' || true)"
 mkdir -p "$INBOX"
 SLUG="$(printf '%s' "$FROM" | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9' '-' | sed 's/^-//;s/-$//' | cut -c1-40)"
 OWN=""  # this sender's newest pending report
@@ -142,7 +143,7 @@ STAMP="$(date +%Y%m%d-%H%M%S)"
 FILE="$INBOX/$STAMP-${SLUG:-report}-$$.md"
 TMP="$(mktemp "$INBOX/.tmp.XXXXXX")"
 {
-  printf -- '---\nfrom: %s\nsubmitted: %s\nchecked: %s\n---\n\n' "$FROM" "$(date -Iseconds)" "$CHECK_NOTE"
+  printf -- '---\nfrom: %s\nsubmitted: %s\nchecked: %s\n%s---\n\n' "$FROM" "$(date -Iseconds)" "$CHECK_NOTE" "${RAN_FOR:+project: $RAN_FOR$'\n'}"
   printf '%s\n' "$REPORT"
 } > "$TMP"
 mv "$TMP" "$FILE"

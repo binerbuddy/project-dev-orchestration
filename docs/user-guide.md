@@ -213,6 +213,8 @@ start yourself (not dispatched) finds the engine through `pdo` on PATH, else thr
 | `mem-gate status` | the machine-wide memory gate: what is free and reserved (external jobs: `reserve --mb N --agent LABEL --wait S`, then `release --agent LABEL`) |
 | `qc start <pr#>` / `qc stop` / `qc status` | local QC servers |
 | `qc-fixture-push <pr#> <file>` | publish QC test data |
+| `inbox list` | intake reports with what was decided on each, and what the pickup waits for |
+| `inbox limit [<n>\|off]` | how many more decided reports the intake agent may be given; one until you set it |
 | `intake-submit [--checked <#n\|none>] "<ws>" "<report>"` | queue a defect report for intake (only what clears the reporting bar) |
 | `file-issue`, `claim`, `board-status` | board and issue helpers |
 | `claim --release <repo> <n> [--unassign]` | take a claim's `managed-by:` label off by hand (finished agents release on their own) |

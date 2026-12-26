@@ -552,6 +552,14 @@ root-cause guesses, asks at most one clarification round, and files through `bin
 labels validated, parent sub-issue attached, board status set). Agents never prompt it directly; they
 queue reports with `bin/intake-submit`, and only an explicit "inbox" run triages the queue.
 
+**Decided on the dashboard (2026-12-25).** `bin/inbox` lets the human decide one report at a time: file it as drafted, or
+with instructions, a repo, and a priority. A decision holds for the report's exact bytes (its sha256) and for the repos and visibility
+that were shown. `pickup` (a user timer, every 5 minutes) sends the idle intake agent one fixed line, and `next` hands it the
+decided report. `file` and `comment` check again right before GitHub is changed: the report's text, the repo's visibility now, security, and,
+for a public repo, private names, addresses, and the human's own words. What doesn't fit becomes a question to the human (`finish`). Before
+each creation a record is written and its ID goes into the text as an HTML comment, so a run that stopped halfway finds what it had created.
+Records and the log are in `<inbox>/.decisions/`. `limit` holds back further reports until the last results are checked.
+
 **Spec-first repos (`SPEC_REPO`, 2026-10-30).** Some code repos implement a spec kept in another repo
 (conformance cases, a rules corpus). For a code repo with `SPEC_REPO[<repo>]`, intake files a change to
 the governed behaviour (`SPEC_SCOPE[<repo>]`) as two issues: the spec issue first, then the code issue,
