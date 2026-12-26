@@ -41,7 +41,9 @@ while [[ $# -gt 0 ]]; do
     --append) APPEND=1; shift ;;
     -h|--help) sed -n '2,26p' "$0"; exit 0 ;;
     --) shift; ARGS+=("$@"); break ;;
-    *) ARGS+=("$1"); shift ;;
+    *) # a report may begin with a dash, but a single word like --dry-run is an option that doesn't exist
+      [[ ! "$1" =~ ^--?[A-Za-z][A-Za-z0-9-]*(=.*)?$ ]] || die "unknown option: $1; nothing was submitted (a text like this goes after --)"
+      ARGS+=("$1"); shift ;;
   esac
 done
 set -- ${ARGS[@]+"${ARGS[@]}"}

@@ -51,7 +51,7 @@ the CEO.
 | "stop the orchestrator" | Tell `Orchestrator (<p>)` to end its `/loop` (`herdr agent prompt "$(pdo herdr-agent agent-name orchestrator-<p>)" …` while it's idle with no question pending). Never close command agents' tabs: they hibernate on their own. For a full stop of the project: `pdo shutdown --project <p>` (dry run), then `--apply` once the human or the CEO says so. |
 | "pause" / "resume" / "set the floor to Px" | `pdo floor P1 --project <p>` / `pdo floor clear --project <p>` / `pdo floor Px --project <p>`, then tell the orchestrator in one line. |
 | "work #N now" | Tell `Orchestrator (<p>)` to put #N on its queue status now; it checks the floor and says if #N is below it. With no orchestrator running, ask whether to start one or `pdo spawn <repo> N --project <p>` directly. |
-| "QC PR #N" | `herdr agent prompt "$(pdo herdr-agent agent-name review-<p>)" "$(pdo project-env --project <p> QC_SKILL) N"` once `Human Review (<p>)` is idle with no question pending, or `pdo start-qc --project <p> N` when it isn't running. |
+| "QC PR #N" | `herdr agent prompt "$(pdo herdr-agent agent-name review-<p>)" "$(pdo project-env --project <p> QC_SKILL) project=<p> N"` once `Human Review (<p>)` is idle with no question pending, or `pdo start-qc --project <p> N` when it isn't running. |
 | "agent QC #N" / "what's agent QC doing" | `pdo agent-qc status --project <p>` / `pdo agent-qc queue --project <p>`; to jump the queue, tell `QC Agent (<p>)` when it's idle between ticks. |
 | "show me the screenshots for #N" | `pdo shots N --project <p>` (`--list` when there are several). |
 | an engine or overlay change | Hand it to the System Manager (see above); relay its report. |

@@ -5,7 +5,8 @@
 # (QC_SKILL, default ${PDO_SKILL_PREFIX}project-human-review) in CONTROL_DIR.
 #
 # Usage: start-qc [--project P] [--model opus] [<PR#>]
-# With a PR number the agent starts serving it immediately (<QC_SKILL> <PR#>).
+# The skill gets its project, as in every other standing tab, and with a PR number it starts serving that one
+# immediately: <QC_SKILL> project=<P> [<PR#>].
 set -euo pipefail
 HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 die() { echo "start-qc: $*" >&2; exit 1; }
@@ -33,11 +34,11 @@ pdo_standing "$NAME" "$(pdo_team_home)" || die "could not open a herdr tab for \
 PANE_ID="$STAND_PANE"
 if (( STAND_ALIVE )); then
   pdo_name_agent "$PANE_ID" "review-$PROJECT"
-  [[ -n "$PR" ]] && herdr agent prompt "$PANE_ID" "$QC_SKILL $PR" >/dev/null
+  [[ -n "$PR" ]] && herdr agent prompt "$PANE_ID" "$QC_SKILL project=$PROJECT $PR" >/dev/null
   echo "human review already running in $STAND_WHERE${PR:+; asked it to serve PR #$PR}"
   exit 0
 fi
-set +e; PDO_STANDING=1 launch_agent "$PANE_ID" "$CONTROL_DIR" "$NAME" "$MODEL" "$QC_SKILL $PR"; rc=$?; set -e
+set +e; PDO_STANDING=1 launch_agent "$PANE_ID" "$CONTROL_DIR" "$NAME" "$MODEL" "$QC_SKILL project=$PROJECT${PR:+ $PR}"; rc=$?; set -e
 [[ $rc -eq 0 ]] || die "human review did not start cleanly (rc=$rc); see $STAND_WHERE"
 pdo_name_agent "$PANE_ID" "review-$PROJECT"
 echo "human review running in $STAND_WHERE"

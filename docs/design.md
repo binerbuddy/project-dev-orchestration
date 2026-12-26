@@ -697,7 +697,7 @@ token itself isn't stopped. `/project-pr-review` falls back to a PR comment when
 | `IDENTITY_HOOK` | (none) | `hook <dir>` prints extra wrapper words for an agent in that checkout |
 | `TEAM_KEEP_UP` | `0` | `1`: `pdo team` leaves this team out |
 | `TEAM_PAUSED` | (none) | why the team is paused on purpose: `pdo team --everyone` leaves it out |
-| `TEAM_UP_HOOK` | (none) | extra `team-up` steps; gets team-up's unknown options |
+| `TEAM_UP_HOOK` | (none) | extra `team-up` steps; gets the options after `--` |
 | `SYSREPORT_HOOK` | (none) | extra `sysreport` lines |
 | `QC_HOOK` | (none) | the QC servers (contract below) |
 | `BRANCH_PREFIX` | `bug=fix default=feat` | `spawn`'s small-route branch prefix, `<key>=<prefix>` pairs matched without case against the issue type, or for an issue without a type (user-owned repos) its labels in order, else `default`; e.g. `bug=fix task=chore docs=docs default=feat` |
@@ -762,7 +762,7 @@ Hooks are executables. They get `PDO_HOME`, `PDO_PROJECT`, `PDO_ENV_DIR`, `PDO_S
 
 **`QC_HOOK <stop|start|wait|status> [options]`.** `bin/qc start` runs: `stop`, then fetch + checkout +
 clean, then `start`, then writes `$PDO_QC_STATE/current.json` (merging `$PDO_QC_STATE/hook-current.json`
-if `start` wrote one), then `wait`. Options `bin/qc` doesn't know (e.g. `--fresh-db`) are passed through.
+if `start` wrote one), then `wait`. `bin/qc` passes on the known hook options (`--fresh-db`, `--restore-db`, `--drop-db`, `--db-url`, `--web-editor`) and what stands after `--`, and refuses any other.
 Environment: `PDO_QC_STATE`, `PDO_QC_REPO`, `PDO_QC_ROOT`, `PDO_QC_WORKTREE`, `PDO_QC_PR`, `PDO_QC_REF`,
 `PDO_QC_SHA`, `PDO_QC_BASE`, `PDO_QC_PREV_SHA` (the worktree's previous head, to skip an unchanged
 dependency install) and `PDO_QC_KEY` (`pr:<n>` or `ref:<branch>`, e.g. to decide when to reseed a QC

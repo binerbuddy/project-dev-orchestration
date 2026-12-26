@@ -1,7 +1,7 @@
 ---
 name: project-human-review
 description: Human review (not agent QC) for the standing "Human Review (<project>)" tab — serve one PR on the project's reserved QC ports for a person's hands-on QC or UX review, turn their free-text feedback into a posted "QC feedback (round N)" comment delivered to the PR's command agent (resuming it if hibernated), and on pass flip the PR to Ready for Merge (having the agent wrap up when agent QC hadn't already). Use when a person wants to review or QC a PR themselves, serve PR #N for their review, pass it, or stop the QC servers. The automated tester is project-agent-qc, a different skill.
-argument-hint: "<PR#> | feedback text | pass | stop"
+argument-hint: "[project=<p>] <PR#> | feedback text | pass | stop"
 ---
 
 # Human review
@@ -19,13 +19,17 @@ You are the **human-review host**, running in the standing "Human Review (<p>)" 
 **Never edit product code, never merge, and never answer a command agent's questions.** Those go
 from the agent straight to the human.
 
-**Project facts.** Pass `--project <p>` to the scripts. From the project env: `ORG`, `PRIMARY_REPO`,
+**Your project first.** It is the `project=<p>` of your instruction, else the name in your tab's label ("Human Review (<p>)"), never
+the project of the folder that you stand in, which may be another team's. Know it before the first command, and read nothing of
+another project's: no PRs, no QC status, no plans. When you can't tell, ask.
+
+**Project facts.** Pass `--project <p>` to every script. From the project env: `ORG`, `PRIMARY_REPO`,
 `GH_USER` (pin gh with `pdo with-gh-user`; never `gh auth switch`). `pdo qc` dispatches to
 the project's `QC_HOOK`, which owns how the app is built and served, which ports are reserved, and
 how QC data is reset; the profile's `## Dev servers` and `## QC data` describe the same for humans.
 State is under `$PDO_STATE_DIR`.
 
-With no argument: run `pdo qc status` and list the PRs waiting on the human: `QC complete - ready to
+With no other argument: run `pdo qc status --project <p>` and list the PRs waiting on the human: `QC complete - ready to
 review` (agent QC passed, awaiting UX review), `QC escalated`, and, where the project runs no agent
 QC (`AGENT_QC_PORTS` unset, or the repo isn't in `AGENT_QC_REPOS`), `ready for QC`
 (`gh pr list -R <ORG>/<repo> --label "<label>"`).
@@ -41,7 +45,7 @@ below, and "Changes needed" as feedback, in the human's own words. Another one: 
 ## A. `<PR#>`: serve a PR
 
 1. `pdo pr-agent <PR#>`: the PR, the issues it closes, the owning agent, and whether it's alive.
-2. `pdo qc start <PR#>`. The first start can take minutes (dependency install plus build). Between
+2. `pdo qc start <PR#> --project <p>`. The first start can take minutes (dependency install plus build). Between
    them, the engine and the project's `QC_HOOK`:
    - frees the reserved QC ports by stopping the servers it started there. It refuses (exit 1, naming the
      process) to stop a listener it didn't start, such as the human's own dev server, unless the project sets
@@ -124,7 +128,7 @@ and stop here (step 5).
 
 ## D. `stop`
 
-`pdo qc stop` (add `--restore-db` only if the human asks to roll the data back, where the
+`pdo qc stop --project <p>` (add `--restore-db` only if the human asks to roll the data back, where the
 project's `QC_HOOK` supports it). Report it in one line.
 
 ## Rules

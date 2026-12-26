@@ -10,7 +10,7 @@ HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 source "$HERE/bin/lib.sh"
 PDO_SCRIPT=sysreport
 PROJECT=""
-[[ "${1:-}" == "--project" ]] && PROJECT="$2"
+if [[ $# -gt 0 ]]; then [[ "$1" == "--project" && $# -eq 2 ]] || { echo "usage: sysreport [--project P]" >&2; exit 2; }; PROJECT="$2"; fi
 pdo_resolve_project "$PROJECT"
 # shellcheck source=/dev/null
 HERE="$PDO_ENV_DIR" source "$PDO_ENV_FILE"; pdo_finalize

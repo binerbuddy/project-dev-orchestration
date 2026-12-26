@@ -19,7 +19,9 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --project) PROJECT="$2"; shift 2 ;;
     -h|--help) sed -n '2,11p' "$0"; exit 0 ;;
-    *) VALUE="$1"; shift ;;
+    -*) echo "floor: unknown option: $1; nothing was changed" >&2; exit 2 ;;
+    *) [[ -z "$VALUE" ]] || { echo "floor: one value only, got '$VALUE' and '$1'; nothing was changed" >&2; exit 2; }
+       VALUE="$1"; shift ;;
   esac
 done
 pdo_resolve_project "$PROJECT"

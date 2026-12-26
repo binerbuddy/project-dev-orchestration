@@ -756,6 +756,7 @@ check "qc worktree checked out" test -f "$T/repos/widget.git/qc/README.md"
 check "qc hook got the key and options" grep -q "hook start --fresh-db pr= ref=main key=ref:main wt=$T/repos/widget.git/qc" "$SMOKE_LOG"
 check "qc hook stop ran before start" grep -q "hook stop --fresh-db" "$SMOKE_LOG"
 eq "current.json merged hook fields" "$(jq -r '.ref + "/" + .db' "$T/state/qc-acme/current.json")" "main/fake"
+eq "qc: an option that nobody knows is refused before the servers stop" "$("$BIN/qc" stop --dry-run >/dev/null 2>&1; echo -n "$? "; "$BIN/qc" start --ref main --fresh >/dev/null 2>&1; echo -n "$? "; "$BIN/qc" status | grep -c '"ref":"main"')" "2 2 1"
 out="$("$BIN/qc" status)"; has "qc status shows current" "$out" '"ref":"main"'; has "qc status runs hook" "$out" ":3999 down"
 eq "qc stop" "$("$BIN/qc" stop)" "qc: servers stopped"
 check "qc stop removed current.json" test ! -e "$T/state/qc-acme/current.json"
@@ -796,6 +797,8 @@ agent-qc-one agent-qc
 # Human Review has the same rule: a second project's start, status and stop never touch the first one's served branch
 mkdir -p "$SQ/state/qc"; echo one >"$SQ/state/qc/project"; echo '{"pr":7,"ref":"held"}' >"$SQ/state/qc/current.json"
 HQ=("${SE[@]}" QC_HOOK=)
+eq "qc: a hook option in a project without a hook is refused, and what it serves stays" "$("${HQ[@]}" "$BIN/qc" stop --drop-db --project one >/dev/null 2>&1; echo $?; jq -r .ref "$SQ/state/qc/current.json")" "2
+held"
 eq "qc folders: project two starts, shows and stops its own; project one's stays served" "$("${HQ[@]}" "$BIN/qc" start --ref main --project two >/dev/null 2>&1; echo $?
   for p in one two; do "${HQ[@]}" "$BIN/qc" status --project "$p" | head -1 | jq -r .ref; done; "${HQ[@]}" "$BIN/qc" stop --project two >/dev/null 2>&1; jq -r .ref "$SQ/state/qc/current.json"; ls "$SQ/state/qc-two")" "0
 held
@@ -2964,6 +2967,9 @@ out="$("${HR[@]}" "$BIN/start-qc" --project acme 2>&1)"
 check "human review: start-qc opens a 'Human Review (acme)' tab in the home" grep -q "herdr tab create --workspace wH --cwd .* --label Human Review (acme) --no-focus" "$SMOKE_LOG"
 check "human review: its agent is named review-acme" grep -qx "herdr agent rename wH:p9 review-acme" "$SMOKE_LOG"
 check "human review: runs the human-review skill" grep -q "herdr pane run wH:p9 .*project-human-review" "$SMOKE_LOG"
+check "human review: ... with its project, in the instruction and for commands without --project" grep -q "herdr pane run wH:p9 .*PDO_PROJECT=acme .*project-human-review.*project=acme" "$SMOKE_LOG"
+: >"$SMOKE_LOG"; "${HR[@]}" "$BIN/start-qc" --project acme 12 >/dev/null 2>&1
+check "human review: ... and before the PR's number" grep -qE "herdr pane run wH:p9 .*project=acme.{1,3}12" "$SMOKE_LOG"
 echo '{"result":{"tabs":[{"label":"Orchestrator (acme)","number":1,"tab_id":"wH:t1","workspace_id":"wH","agent_status":"idle"},{"label":"QC (acme)","number":2,"tab_id":"wH:t2","workspace_id":"wH","agent_status":"idle"}]}}' >"$HL/hr-old-tabs.json"
 echo '{"result":{"agents":[{"agent":"claude","workspace_id":"wH","tab_id":"wH:t1","pane_id":"wH:p1","agent_status":"idle"},{"agent":"claude","workspace_id":"wH","tab_id":"wH:t2","pane_id":"wH:p2","agent_status":"idle"}]}}' >"$HL/hr-old-agents.json"
 HO=(env SMOKE_HERDR_WS="$HL/ws.json" SMOKE_HERDR_TABS="$HL/hr-old-tabs.json" SMOKE_HERDR_AGENTS="$HL/hr-old-agents.json")
@@ -2972,6 +2978,24 @@ out="$("${HO[@]}" "$BIN/start-qc" --project acme 2>&1)"
 has "human review: a live 'QC (acme)' tab (pre-0.15 name) is the same agent, not a second one" "$out" 'already running in tab "QC (acme)"'
 eq "human review: no second tab opened" "$(grep -c 'tab create' "$SMOKE_LOG")" 0
 check "human review: the old tab's agent takes the new name" grep -qx "herdr agent rename wH:p2 review-acme" "$SMOKE_LOG"
+: >"$SMOKE_LOG"; "${HO[@]}" "$BIN/start-qc" --project acme 12 >/dev/null 2>&1
+check "human review: a tab that runs already gets the project with the PR" grep -qE "herdr agent prompt wH:p2 .*project-human-review project=acme 12" "$SMOKE_LOG"
+
+# an option that a command doesn't know is refused before anything happens; `team-up --dry-run` once started a team
+refused() { local rc=0 n; : >"$SMOKE_LOG"; "$@" >"$T/ref.out" 2>&1 || rc=$?; n="$(grep -cE 'create|pane run|agent prompt|close|rename|mutation|-X (POST|PATCH|PUT|DELETE)' "$SMOKE_LOG")"; [[ $rc -ne 0 && $n -eq 0 ]] && echo ok || echo "rc=$rc calls=$n $(tail -1 "$T/ref.out")"; }
+printf '#!/usr/bin/env bash\necho "$@" >>"%s"\n' "$T/hook-got" >"$T/up-hook"; chmod +x "$T/up-hook"; : >"$T/hook-got"
+eq "team-up --dry-run, an unknown word, and --project without a name: exit 2, nothing starts, also with a hook" "$(for a in "--dry-run" "--no-tower" "now" "--project"; do TEAM_UP_HOOK="$T/up-hook" "${HR[@]}" "$BIN/team-up" --project acme $a >/dev/null 2>&1; echo -n "$? "; done; refused "${HR[@]}" TEAM_UP_HOOK="$T/up-hook" "$BIN/team-up" --project acme --dry-run; cat "$T/hook-got")" "2 2 2 2 ok"
+TEAM_UP_HOOK="$T/up-hook" "${HR[@]}" "$BIN/team-up" --project acme -- --extra one >/dev/null 2>&1; eq "team-up: what stands after -- goes to the hook" "$(cat "$T/hook-got")" "--extra one"
+echo P2 >"$T/state/acme-floor"; INB="$T/ref-inbox"; mkdir -p "$INB"
+eq "every command that changes something refuses --dry-run when it has none" "$(for c in "floor --project acme --dry-run P1" "floor P1 P3" "board-status widget 12 Backlog --dry-run" "rebase-mark widget-12 --dry-run" "qc-fixture-push 5 $T/sample.acme --dry-run" "shots 5 --dry-run" "sysreport --dry-run" "start-qc --project acme --dry-run" "start-agent-qc --project acme --dry-run" "start-orchestrator --project acme --dry-run" "start-manager --project acme --dry-run" "start-design-lead --project acme --dry-run" "start-intake --dry-run" "claim widget 12 --dry-run" "resume-agent widget 12 --dry-run" "recycle-agent-qc --project acme --dry-run"; do r="$(refused "$BIN/"$c)"; [[ "$r" == ok ]] || echo "$c: $r"; done; cat "$T/state/acme-floor")" P2
+eq "intake-submit: an option that doesn't exist is refused, a text that begins with a dash isn't" "$(PDO_INBOX="$INB" "$BIN/intake-submit" --checked none ws "## a [data]" --dry-run >/dev/null 2>&1; echo -n "$? "; ls "$INB" | wc -l; PDO_INBOX="$INB" "$BIN/intake-submit" --checked none ws "- a list, [data]" >/dev/null 2>&1; echo -n "$? "; ls "$INB" | wc -l)" "1 0
+0 1"
+rm -f "$T/state/acme-floor"
+# a tab that starts only on request, for team-up
+mkdir -p "$T/orfleet/team"; jq -n '{human_review: {by: "Agent A", why: "nobody needs it", at: 1}}' >"$T/orfleet/team/acme.on-request.json"
+out="$(PDO_FLEET_DIR="$T/orfleet" "${HR[@]}" "$BIN/team-up" --project acme --no-hook 2>&1)"
+has "team-up: leaves out a tab that starts only on request, and says why" "$out" "not started. Only on request, set by Agent A: nobody needs it"
+eq "team-up: ... really" "$(: >"$SMOKE_LOG"; PDO_FLEET_DIR="$T/orfleet" "${HR[@]}" "$BIN/team-up" --project acme --no-hook >/dev/null 2>&1; grep -c 'label Human Review' "$SMOKE_LOG")" 0
 rl="$("${HO[@]}" "$BIN/relayout" --project acme --json 2>&1)"
 eq "relayout: an idle 'QC (acme)' tab is relabelled to 'Human Review (acme)'" "$(jq -c '[.[0].steps[] | select(.kind == "qc") | "\(.action):\(.name)"]' <<<"$rl" 2>/dev/null)" '["relabel:QC (acme)"]'
 : >"$SMOKE_LOG"
@@ -3661,7 +3685,7 @@ eq "issue change: every start that a change brings is named, measured by the que
 out="$(python3 -B "$BIN/../tests/p4.py" "$BIN/.." "$T" 2>/dev/null)"
 eq "p4: every case with a made-up GitHub" "$(grep -c '^ok' <<<"$out") $(grep -v '^ok' <<<"$out")" "80 "
 out="$(python3 -B "$BIN/../tests/team.py" "$BIN/.." "$T" 2>/dev/null)"
-eq "team: every case with made-up teams and a stand-in for herdr" "$(grep -c '^ok' <<<"$out") $(grep -v '^ok' <<<"$out")" "117 "
+eq "team: every case with made-up teams and a stand-in for herdr" "$(grep -c '^ok' <<<"$out") $(grep -v '^ok' <<<"$out")" "129 "
 eq "triage, issue: a wrong call, exit 2" "$("$BIN/issue" show nonsense --json 2>/dev/null | jq -r .result) $("$BIN/issue" show nonsense --json >/dev/null 2>&1; echo $?) $("$BIN/triage" list --project none-such --json >/dev/null 2>&1; echo $?)" "usage 2 2"
 out="$(python3 -B "$BIN/../tests/teamrefresh.py" "$BIN/.." "$T" 2>&1)"
 eq "team-refresh: every case with a made-up lead" "$(grep -c '^ok' <<<"$out") $(grep -v '^ok' <<<"$out")" "32 "

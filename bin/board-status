@@ -9,7 +9,8 @@ HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 die() { echo "board-status: $*" >&2; exit 1; }
 [[ $# -ge 3 ]] || die 'usage: board-status <repo> <issue#> "<Status>" [--project P]'
 REPO="$1" NUM="${2#\#}" STATUS="$3"; shift 3
-PROJECT=""; [[ "${1:-}" == "--project" ]] && PROJECT="$2"
+PROJECT=""
+if [[ $# -gt 0 ]]; then [[ "$1" == "--project" && $# -eq 2 ]] || die "unknown option: $1; nothing was changed"; PROJECT="$2"; fi
 # shellcheck source=lib.sh
 source "$HERE/bin/lib.sh"
 pdo_resolve_project "$PROJECT"

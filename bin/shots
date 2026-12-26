@@ -20,6 +20,7 @@ while [[ $# -gt 0 ]]; do
     --list) MODE=list; shift ;;
     --print) MODE=print; shift ;;
     -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
+    -*) echo "shots: unknown option: $1" >&2; exit 2 ;;
     *) N="${1#\#}"; shift ;;
   esac
 done

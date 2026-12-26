@@ -716,6 +716,8 @@ agent_command() {
   for w in ${AGENT_ENV:-}; do
     if [[ "$w" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then extra+=("$w"); else echo "AGENT_ENV: skipped '$w' (not NAME=VALUE)" >&2; fi
   done
+  # a standing tab of a team: a command without --project then means its own project, whatever folder it stands in
+  [[ -z "${PDO_STANDING:-}" || -z "${PDO_PROJECT:-}" ]] || extra+=("PDO_PROJECT=$PDO_PROJECT")
   # shellcheck disable=SC2046
   printf -v cmd '%q ' env PDO_DISPATCHED=1 "${extra[@]}" "${noreap[@]}" $(identity_wrapper "$dir") claude "$@" "${rc[@]}" --model "$model" "$prompt"
   printf '%s' "$cmd"

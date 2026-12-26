@@ -122,7 +122,7 @@ The human steers with short directions; turn each into team operations and tell 
 | "stop <p>" | ask which parts first. Parts: tell its Repo Manager (or, without one, tell the orchestrator to end its `/loop`). Everything: `pdo shutdown --project <p>` (a dry run), then `--apply` on the human's yes; `pdo shutdown --all` for the whole fleet. Never close tabs by hand. |
 | "set the floor to Px on <p>" / "clear the floor" | `pdo floor Px --project <p>` / `pdo floor clear --project <p>`, then tell its orchestrator in one line. |
 | "work #N now" | the issue's owner does it: tell `Orchestrator (<p>)` (or `Repo Manager (<repo>)` for a self-managed repo) to put #N on its queue status now. It checks the floor and says if #N is below it. |
-| "QC PR #N" | `herdr agent prompt "$(pdo herdr-agent agent-name review-<p>)" "$(pdo project-env --project <p> QC_SKILL) N"` once `Human Review (<p>)` is idle with no question pending, or `pdo start-qc --project <p> N` when it isn't running. |
+| "QC PR #N" | `herdr agent prompt "$(pdo herdr-agent agent-name review-<p>)" "$(pdo project-env --project <p> QC_SKILL) project=<p> N"` once `Human Review (<p>)` is idle with no question pending, or `pdo start-qc --project <p> N` when it isn't running. |
 | "agent QC #N" / "what's agent QC doing" | `pdo agent-qc status --project <p>` / `pdo agent-qc queue --project <p>`; to jump the queue, tell `QC Agent (<p>)` when it's idle between ticks. |
 | "show me the screenshots for #N" | `pdo shots N --project <p>` (`--list` when there are several). |
 | "status" / "what's waiting on me" | the "Waiting on you" list from section 1. |
