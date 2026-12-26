@@ -5,6 +5,7 @@ look complete, and an author whose rights can't be read isn't trusted. What hold
 """
 import argparse
 import concurrent.futures
+import contextlib
 import datetime
 import json
 import os
@@ -429,10 +430,14 @@ def wrote(repo, cid, body):
     """Did `pdo issue` post exactly this comment for the human? An edited one no longer counts."""
     try:
         with open(wrote_file(), encoding="utf-8") as f:
-            rows = [json.loads(line) for line in f if line.strip()]
+            lines = f.read().splitlines()
     except FileNotFoundError:
         return False
-    return any(r["repo"].lower() == repo.lower() and r["id"] == cid and r["sha"] == sha(body) for r in rows)
+    rows = []
+    for line in lines:
+        with contextlib.suppress(ValueError):  # one that a crash cut off proves nothing
+            rows.append(json.loads(line))
+    return any(isinstance(r, dict) and [str(r.get("repo")).lower(), r.get("id"), r.get("sha")] == [repo.lower(), cid, sha(body)] for r in rows)
 
 
 def comment_row(repo, c):
@@ -489,9 +494,16 @@ def repos(project=None):
     return {"repos": sorted(got, key=lambda r: r["repo"].lower()), "errors": errors}
 
 
+def safe_output():
+    for f in (sys.stdout, sys.stderr):  # half a character in an argument is shown as its code, which is JSON too
+        if hasattr(f, "reconfigure"):
+            f.reconfigure(errors="backslashreplace")
+
+
 class Parser(argparse.ArgumentParser):
     """A wrong call is JSON too."""
     def error(self, message):
+        safe_output()
         print(json.dumps({"result": "usage", "error": message}, ensure_ascii=False))
         print(f"{self.prog}: {message}", file=sys.stderr)
         sys.exit(USAGE)
@@ -505,6 +517,7 @@ def run(name, do):
         out, code = {"result": {USAGE: "usage", FAILED: "failed", 3: "not-allowed", 4: "refused", 6: "changed", 7: "unsure"}[e.code], "error": e.why, **{k: v for k, v in e.out.items() if k != "recorded"}}, e.code
     except Exception as e:  # noqa: BLE001 - never a traceback in place of the JSON, and never GitHub's text
         out, code = {"result": "failed", "error": f"{type(e).__name__}"}, FAILED
+    safe_output()
     print(json.dumps(out, ensure_ascii=False))
     if code:
         print(f"{name}: {out['error']}", file=sys.stderr)

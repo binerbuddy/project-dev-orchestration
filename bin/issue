@@ -52,8 +52,8 @@ def main():
         x.add_argument("--json", action="store_true", required=True)
     a = ap.parse_args()
     do = {"show": lambda: pdo_issue.show(a.ref), "repos": lambda: pdo_issue.repos(a.project), "wrote": lambda: pdo_issue.said(a.ref, a.comment),
-          "change": lambda: pdo_issue_write.change(a.ref, a.if_revision, a.shown, a.request, sys.stdin.read(400000), a.remote),
-          "new": lambda: pdo_issue_write.new(a.repo, a.shown, a.request, sys.stdin.read(400000), a.remote)}
+          "change": lambda: pdo_issue_write.change(a.ref, a.if_revision, a.shown, a.request, sys.stdin.buffer.read(pdo_issue_write.INPUT + 1), a.remote),
+          "new": lambda: pdo_issue_write.new(a.repo, a.shown, a.request, sys.stdin.buffer.read(pdo_issue_write.INPUT + 1), a.remote)}
     return pdo_issue.run("issue", do[a.what])
 
 

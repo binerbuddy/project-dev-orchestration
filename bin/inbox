@@ -988,7 +988,7 @@ def readings(text):
     """The text as written, and as a page shows it: entities resolved, comments and emphasis gone, lookalike forms made plain."""
     shown = html.unescape(re.sub(r"<!--.*?-->|</?[A-Za-z][^>]*>", "", text, flags=re.S))
     plain = unicodedata.normalize("NFKC", shown)
-    return [text, shown, plain, re.sub(r"[*_`\\]", "", plain)]
+    return [text, shown, plain, re.sub(r"[*_`\\]", "", plain), re.sub(r"[*`\\]", "", plain)]  # the last one: a key may have _ in it
 
 
 def check_public(w, repo, text):

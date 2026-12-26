@@ -13,6 +13,7 @@ class T:
     def edit(self, f):
         h = json.load(open(self.hub)); f(h); json.dump(h, open(self.hub, "w"))
     def x(self, ref): r, n = ref.split("#"); return json.load(open(self.hub))["repos"]["acme/" + r]["issues"][n]
+    def x_all(self): return json.load(open(self.hub))["repos"]["acme/widget"]["issues"]
     def writes(self): return json.load(open(self.hub)).get("writes", [])
     def run(self, *a, stdin=None):
         p = subprocess.run([sys.executable, "-B", BIN + "/issue", *a, "--json"], input=None if stdin is None else stdin if isinstance(stdin, str) else json.dumps(stdin), capture_output=True, text=True, env=self.env)
@@ -101,4 +102,45 @@ c, d = t.new(title="A", body="b", priority="P2"); ok("a new P2 could start work"
 t = T(); q = str(uuid.uuid4()); t.edit(lambda h: h.update(crash={"write": "POST issues", "how": "lost"})); c, d = t.new(req=q, title="Once", body="b"); older(f"{t.d}/fleet/issue-requests/{q}.json"); c2, d2 = t.new(req=q, title="Once", body="b"); ok("the answer to a new issue got lost: found by its mark, not made twice", (7, 0, 1), (c, c2, sum(w == "POST issues" for w in t.writes())))
 c, d = t.new(repo="gadget", title="A", body="like acme/widget"); ok("a private name in a new public issue", (4, "private"), (c, d["reason"])); ok("a public security issue isn't filed", "security", t.new(repo="gadget", title="A", body="b", labels=["security"])[1].get("reason"))
 rows = [json.loads(l) for l in open(t.d + "/fleet/issue-log.jsonl")]; ok("each try is one line in the log, without the text", (4, False), (len(rows), "Once" in json.dumps(rows)))
+# what a second agent found
+def hub(t, n="11", repo="widget", **k): t.edit(lambda h: h["repos"]["acme/" + repo]["issues"].setdefault(n, {"title": "t" + n, "body": "", "labels": [], "board": "Backlog"}).update(k))
+def crash(t, write, how): t.edit(lambda h: h.update(crash={"write": write, "how": how}))
+def rec(t, q): return f"{t.d}/fleet/issue-requests/{q}.json"
+def count(t, w): return sum(x.startswith(w) for x in t.writes())
+codes = lambda d: [n["code"] for n in d.get("needs") or []]
+# a request that goes on asks again
+t = T(); hub(t, "13", labels=["needs-triage"], board="Backlog"); q, rev = str(uuid.uuid4()), t.show("widget#13")["revision"]; crash(t, "PATCH issues/13", "lost"); s = dict(title="New", priority="P2"); c, d = t.change("widget#13", rev, q, **s); ok("P2 on a blocked issue: no code needed, and the first answer got lost", 7, c)
+hub(t, "11", state="CLOSED", reason="COMPLETED"); hub(t, "13", comments=[{"id": 901, "author": "stranger", "body": "And this."}]); older(rec(t, q)); c, d = t.change("widget#13", rev, q, **s)
+ok("... then its blocker closed and a stranger wrote: going on needs a yes, and P2 isn't set", (6, ["starts-work", "untrusted-author:comment:901"], ["needs-triage"], True), (c, kinds(d), t.x("widget#13")["labels"], bool(d.get("steps"))))
+t = T(); hub(t, labels=["P4-low"]); c, d = t.new(title="A", body="b", priority="P1", blocked_by=["acme/widget#11"]); ok("... also a P4 without triage, which is named", (6, True), (c, "acme/widget#11" in d["needs"][0]["text"]))
+t = T(); hub(t, "11", labels=["P4-low"]); hub(t, "17", labels=["P4-low"], blocked_by=["acme/widget#11"]); hub(t, "13", labels=["P4-low"], blocked_by=["acme/widget#17"], board="Backlog"); c, d = t.change("widget#13", priority="P1"); ok("P1 two steps along the chain lifts the first one", (6, True), (c, "acme/widget#11" in json.dumps(d.get("needs"))))
+t = T(); hub(t, labels=["needs-triage"]); q = str(uuid.uuid4()); s = dict(title="A", body="b", priority="P2", blocked_by=["acme/widget#11"]); crash(t, "DELETE issues/23/labels", "lost"); c, d = t.new(req=q, **s); ok("a new P2, blocked by one in triage: no code; an answer gets lost", 7, c)
+hub(t, state="CLOSED", reason="COMPLETED"); older(rec(t, q)); c, d = t.new(req=q, **s); n = max(t.x_all(), key=int); ok("... its blocker closed: going on needs a yes, and P2 isn't set", (6, ["starts-work"], False), (c, kinds(d), "P2-high" in t.x("widget#" + n)["labels"]))
+# done is done
+def halfway(**s):
+    t = T(); q, rev = str(uuid.uuid4()), t.show("widget#11")["revision"]; crash(t, "POST issues/11/labels", "denied"); r = t.change("widget#11", rev, q, add_labels=["bug"], **s); ok("the label is refused after the first step", 7, r[0]); older(rec(t, q)); return t, lambda: t.change("widget#11", rev, q, add_labels=["bug"], **s)
+t, go = halfway(comment="Once."); t.edit(lambda h: h["repos"]["acme/widget"]["issues"]["11"]["comments"][0].update(body="changed")); c, d = go(); ok("somebody changed the comment: not posted again", (0, 1, 1), (c, count(t, "POST issues/11/comments"), len(t.x("widget#11")["comments"])))
+t, go = halfway(comment="Once."); hub(t, comments=[]); c, d = go(); ok("somebody deleted the comment: not posted again", (0, 1), (c, count(t, "POST issues/11/comments")))
+t, go = halfway(title="New"); hub(t, title="Sort by name"); c, d = go(); ok("somebody put the old title back: it stays", (6, "Sort by name"), (c, t.x("widget#11")["title"]))
+t = T(); q, rev = str(uuid.uuid4()), t.show("widget#11")["revision"]; crash(t, "POST issues/11/comments", "lost"); s = dict(comment="Once.", add_labels=["bug"]); t.change("widget#11", rev, q, **s); older(rec(t, q)); crash(t, "POST issues/11/labels", "denied"); c, d = t.change("widget#11", rev, q, **s)
+ok("a lost comment is found, then the label is refused: never 'nothing was written'", (7, True, True), (c, d["steps"][0]["ok"], os.path.exists(rec(t, q))))
+t = T(); q, rev = str(uuid.uuid4()), t.show("gadget#21")["revision"]; t.edit(lambda h: h["repos"]["acme/gadget"].update(visibility="PRIVATE")); crash(t, "POST issues/21/labels", "denied"); s = dict(title="New", add_labels=["bug"]); t.change("gadget#21", rev, q, shown="private", **s); older(rec(t, q)); t.edit(lambda h: h["repos"]["acme/gadget"].update(visibility="PUBLIC")); c, d = t.change("gadget#21", rev, q, shown="private", **s)
+ok("the repo became public halfway: the steps are named", (6, "visibility", True, False), (c, d["reason"], bool(d.get("steps")), "nothing was written" in d["error"]))
+# the record of comments
+t = T(); open(t.d + "/fleet/issue-comments.jsonl", "w").write('{"at": 17'); c, d = t.change("widget#11", comment="Hi."); cid = t.x("widget#11")["comments"][0]["id"]; ok("a cut line in the record of comments: it still works", (0, 1, True), (c, len(t.x("widget#11")["comments"]), t.run("wrote", "acme/widget#11", "--comment", str(cid))[1].get("by_human")))
+t = T(); os.mkdir(t.d + "/fleet/issue-comments.jsonl"); c, d = t.change("widget#11", comment="Hi."); ok("a record that can't be written after the comment: not certain, never 'failed'", (7, "unsure"), (c, d["result"]))
+# one yes for what was shown
+s = dict(state="closed", reason="completed", comment="Done."); t = T(); c, d = t.change("widget#11", **s); al = codes(d); hub(t, "17", labels=["P1-urgent"], author="stranger", blocked_by=["acme/widget#11"]); c, d = t.change("widget#11", confirm=al, **s)
+ok("another issue came to the list: the old yes doesn't count", (4, "confirm", "OPEN"), (c, d["reason"], t.x("widget#11").get("state", "OPEN"))); c, d = t.change("widget#11", **s); ok("... and the new text names it, with the stranger", True, "acme/widget#17 (with text by stranger" in json.dumps(d))
+t = T(); hub(t, "13", editor="stranger", edited="2026-12-05T00:00:00Z", comments=[{"id": 77, "author": "stranger", "body": "x"}]); c, d = t.change("widget#11", **s); ok("a freed issue with a stranger's edit and comment: it says so", True, "with text by stranger" in json.dumps(d["needs"]))
+al = codes(d); hub(t, "13", comments=[{"id": 77, "author": "stranger", "body": "y"}]); c, d = t.change("widget#11", confirm=al, **s); ok("... changed after the yes: refused", (4, "confirm"), (c, d["reason"]))
+t = T(); hub(t, "16", board="Done"); c, d = t.change("widget#16", state="open"); ok("reopening a P2 that the board has as Done", (6, ["starts-work"]), (c, kinds(d)))
+# form
+def raw(t, data, *a): p = subprocess.run([sys.executable, "-B", BIN + "/issue", *(a or ("change", "acme/widget#11", "--if-revision", "0" * 64, "--shown", "private", "--request", str(uuid.uuid4()))), "--json"], input=data, capture_output=True, env=t.env); return p.returncode, json.loads(p.stdout)["result"]
+t = T(); ok("not UTF-8, half a character, and very deep brackets", [(2, "usage")] * 3, [raw(t, x) for x in (b'{"title": "\xff"}', b'{"title": "\\ud800"}', b"[" * 200000)]); ok("a strange argument", [(2, "usage")] * 2, [raw(t, b"{}", "show", b"\xff"), raw(t, b"{}", "new", "--repo", b"\xff/x", "--shown", "private", "--request", str(uuid.uuid4()))])
+ok("60,000 emoji as JSON escapes fit", 0, t.change("widget#11", body="\U0001F600" * 60000)[0]); c, d = t.change("widget#11", add_labels=[key]); ok("a key as a label isn't repeated", (2, False), (c, key in json.dumps(d))); ok("... nor in the log", False, any(key in open(f).read() for f in [t.d + "/fleet/issue-log.jsonl"]))
+t.change("widget#11", more=("--remote", "phone"), title="x"); ok("a refused remote call is a line in the log", "not-allowed", json.loads(open(t.d + "/fleet/issue-log.jsonl").read().splitlines()[-1])["what"])
+c, d = t.change("gadget#21", comment=key[:12] + "**" + key[12:] + "**"); ok("a key split by emphasis", (4, "key"), (c, d["reason"]))
+t = T(); q = str(uuid.uuid4()); crash(t, "POST issues", "gone"); t.new(req=q, title="A", body="b"); older(rec(t, q)); crash(t, "POST issues", "gone"); t.new(req=q, title="A", body="b"); c, d = t.new(req=q, title="A", body="b"); ok("after a second lost answer it waits again", (7, 2), (c, count(t, "POST issues")))
+ok("no text is left in a file", [], [f for f in os.listdir(t.d + "/fleet/issue-requests") if f.startswith("tmp")])
 sys.exit(bad)

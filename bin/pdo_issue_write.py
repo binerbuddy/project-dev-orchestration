@@ -11,7 +11,6 @@ import json
 import os
 import re
 import sys
-import tempfile
 import time
 import urllib.parse
 import uuid
@@ -26,6 +25,7 @@ from pdo_card import CHANGED, FAILED, NOT_ALLOWED, REFUSED, UNSURE, USAGE, Stop,
 FIELDS = {"change": ("add_labels", "remove_labels", "priority", "title", "body", "state", "reason", "blocked_by", "comment", "confirm"),
           "new": ("title", "body", "labels", "priority", "type", "blocked_by", "confirm")}
 LIMITS = {"title": 200, "body": 60000, "comment": 10000}
+INPUT = 2_000_000  # bytes on stdin
 CHAIN = 30  # issues that are held up one behind the other; more than that counts as "could start"
 WAIT = 45  # seconds until a write whose answer was lost is looked for
 
@@ -37,14 +37,20 @@ def parse(kind, raw):
     def bad(why):
         return Stop(USAGE, why)
     try:
-        d = json.loads(raw)
-    except ValueError:
-        raise bad("stdin isn't JSON") from None
+        if len(raw) > INPUT:
+            raise ValueError
+        d = json.loads(raw.decode("utf-8") if isinstance(raw, bytes) else raw)
+        json.dumps(d, ensure_ascii=False).encode()  # half a character can't be written anywhere
+    except (ValueError, RecursionError):
+        raise bad("stdin isn't JSON in UTF-8, or it is too long") from None
     if not isinstance(d, dict) or set(d) - set(FIELDS[kind]):
         raise bad("stdin must be one JSON object with only these fields: " + ", ".join(FIELDS[kind]))
     for k in ("add_labels", "remove_labels", "labels", "blocked_by", "confirm"):
         if k in d and not (isinstance(d[k], list) and all(isinstance(v, str) and v for v in d[k]) and len({v.lower() for v in d[k]}) == len(d[k]) and len(d[k]) <= 50):
             raise bad(f"{k} must be a list of different texts, at most 50")
+    names = [v for k in ("add_labels", "remove_labels", "labels", "confirm") for v in d.get(k) or []] + [v for v in (d.get("type"),) if isinstance(v, str)]
+    if any(len(v) > 200 or mod("inbox").key_in(v) for v in names):  # they are repeated in errors and in the log
+        raise bad("a label, a type, or a confirm code is too long or looks like a key")
     for k, most in LIMITS.items():
         if k not in d:
             continue
@@ -173,12 +179,31 @@ class Others:
         """(cfg, issue), (None, None) for a repo of no project, or Unread."""
         repo, n = ref.split("#")
         cfg = next((c for r, c in self.owners.items() if r.lower() == repo.lower()), None)
+        if not cfg and I.box().idx["errors"]:
+            raise I.Unread("a project's settings can't be read")
         if ref not in self.seen:
             x = I.ask(repo, I.SHOW_Q, n=int(n), b=bool(cfg.get("project_number")))["issue"] if cfg else None
-            if x:
+            if cfg:
                 I.whole(x)
             self.seen[ref] = cfg, x
         return self.seen[ref]
+
+    def below(self, refs):
+        """Every open issue that these wait for, along the whole chain, with these: a level passes down through all of them. None when it is too long."""
+        todo, done = sorted(refs), []
+        while todo:
+            ref = todo.pop(0)
+            if ref in done:
+                continue
+            done.append(ref)
+            if len(done) > CHAIN:
+                return None
+            try:
+                _, t = self.get(ref)
+            except (I.Unread, Stop, KeyError, TypeError):
+                continue  # look() reads it again, and counts it
+            todo += [ref_of(b) for b in t["blockedBy"]["nodes"] if b["state"] == "OPEN"] if t else []
+        return done
 
     def lift_of(self, x):
         """The best that this issue can inherit from everything that it holds up, along the whole chain. What can't be read counts as the most."""
@@ -215,6 +240,8 @@ def newly(world, cfg, repo, x, before, after, lifts):
     """Could a builder start after the change and not before it, in any world that fits what could be read? before and after: (state, labels, open blockers, own lift)."""
     status, sure = I.board(cfg, x)
     columns = [status] if sure else [None, cfg["cwt_status"]]
+    if before[0] != after[0]:
+        columns.append(None)  # a board may move an issue that opens again
     aheads = [world.rule == "ahead" and f"{repo}#{x['number']}".lower() in world.wanted] if world.sure else [False, True]
 
     def one(w, side):
@@ -247,7 +274,7 @@ def text_needs(digest, now, spec, since):
 
     def add(place, text, person, words):
         name = person["login"] or "a deleted account"
-        out.append(need(f"untrusted-author:{place}", sha([digest, place, text]), f"{name}, who isn't trusted, {words}. The builder reads this text", reason="untrusted-author"))
+        out.append(need(f"untrusted-author:{place}", sha([digest, place, text]), f"{name}, who isn't trusted, {words}. The builder reads this text", reason="untrusted-author", by=name))
     author = I.who(repo, x["author"])
     if stays and not author["trusted"] and fresh(x["createdAt"]):
         add("issue", [x["title"], x["body"]], author, "wrote this issue")
@@ -280,32 +307,34 @@ def paused(meta):
     return (meta.get("paused") or {}) if meta.get("hibernated_at") and not meta.get("done_tracking") else {}
 
 
-def warnings(world, now, spec, target, digest, posts):
-    """Everything that the human has to accept for this change, as [{code, text}]."""
-    cfg, repo, x, ref = now.cfg, now.repo, now.x, now.ref
-    out = label_needs(cfg, digest, [l for l in target["labels"] if l not in now.labels and l.lower() in {a.lower() for a in spec.get("add_labels") or []}],
-                      [l for l in now.labels if l not in target["labels"] and l.lower() in {a.lower() for a in spec.get("remove_labels") or []}])
-    others = Others()
-    state = target["state"].upper()
-    before, after = (x["state"], now.labels, open_refs(now.blockers), NO_LIFT), (state, target["labels"], open_refs(target["blockers"]), NO_LIFT)
-    starts = newly(world, cfg, repo, x, before, after, [NO_LIFT, others.lift_of(x)] if state == "OPEN" else [NO_LIFT])
-    also = []  # other issues that this change sets free
+def strangers(cfg, ref):
+    """Who else wrote in this issue without being trusted: (words for the human, a checksum of those texts)."""
+    try:
+        repo, n = ref.split("#")
+        found = text_needs("", Now(cfg, repo, int(n), []), {}, None)
+    except (I.Unread, Stop, KeyError, TypeError):
+        return " (its texts can't be read)", None
+    who = sorted({n["by"] for n in found})
+    return (f" (with text by {', '.join(who)}, who isn't trusted)" if who else ""), sorted(n["code"] for n in found)
+
+
+def set_free(world, others, cfg, repo, x, before, after):
+    """[(another issue on which work may start or go on because of this change, words, checksum)]. before and after as in newly(), of the issue itself."""
+    ref, out = f"{repo}#{x['number']}".lower(), []
 
     def look(r, change):
+        c = None
         try:
             c, t = others.get(r)
-            if not t:
-                return
-            hit = change(c, r.split("#")[0], t)
-            names = [p for p in (I.who(r.split("#")[0], t["author"]),) if not p["trusted"]]
+            hit = bool(t) and change(c, r.split("#")[0], t)
         except (I.Unread, Stop, KeyError, TypeError):
-            hit, names = True, []
+            hit = True
         if hit:
-            also.append(r + (f" (written by {names[0]['login'] or 'a deleted account'}, who isn't trusted)" if names else ""))
-    if state == "CLOSED" and x["state"] == "OPEN":
+            out.append((r, *(strangers(c, r) if c else (" (it can't be read)", None))))
+    if after[0] == "CLOSED" and before[0] == "OPEN":
         def freed(c, r, t):
             b = open_refs({ref_of(k): k for k in t["blockedBy"]["nodes"]})
-            rest = {k for k in b if k.lower() != ref.lower()}
+            rest = {k for k in b if k.lower() != ref}
             agent = agent_of(c, r, t["number"])
             if not rest and (agent is None or paused(agent).get("reason") == "blocked"):
                 return True
@@ -313,35 +342,55 @@ def warnings(world, now, spec, target, digest, posts):
         for t in x["blocking"]["nodes"]:
             if t["state"] == "OPEN":
                 look(ref_of(t), freed)
-    elif state == "OPEN" and (x["state"] != "OPEN" or set(target["labels"]) != set(now.labels) or set(target["blockers"]) != set(now.blockers)):
-        def level(labels):
-            return min([5] + [i + 1 for i, l in enumerate(cfg["p_labels"]) if l.lower() in {k.lower() for k in labels}])
-        up = I.board(cfg, x)
-        inherits = (min(level(target["labels"]), others.lift_of(x)[0]), up[0] == cfg["cwt_status"] or not up[1], own_name(target["labels"], cfg.get("queue_label") or "") is not None)
+    elif after[0] == "OPEN" and before != after:
+        labels = {l.lower() for l in after[1]}
+        level, up = min([5] + [i + 1 for i, l in enumerate(cfg["p_labels"]) if l.lower() in labels]), I.board(cfg, x)
+        lift = others.lift_of(x)
+        inherits = (min(level, lift[0]), lift[1] or up[0] == cfg["cwt_status"] or not up[1], lift[2] or str(cfg.get("queue_label") or "").lower() in labels)
 
         def lifted(c, r, t):
             side = (t["state"], I.names(t), open_refs({ref_of(k): k for k in t["blockedBy"]["nodes"]}))
             return newly(world, c, r, t, side + (NO_LIFT,), side + (inherits,), [NO_LIFT])
-        for r in sorted(open_refs(target["blockers"])):
+        chain = others.below(after[2])
+        for r in chain or []:
             look(r, lifted)
-    if starts or also:
-        words = (["a builder may start on this issue by itself"] if starts else []) + ([f"work may start or go on by itself on {', '.join(also)}"] if also else [])
-        out.append(need("starts-work", digest, "After this change, " + ", and ".join(words)))
-    claim = next((l for l in now.labels if l.lower().startswith("managed-by:") and l.lower() != str(cfg.get("claim_label") or "").lower()), None)
+        if chain is None:
+            out.append((f"some of the more than {CHAIN} issues that this one waits for", "", None))
+    return out
+
+
+def start_need(digest, starts, also):
+    """The code covers the list too: an issue that comes to it later needs a new yes."""
+    words = (["a builder may start on this issue by itself"] if starts else []) + ([f"work may start or go on by itself on {', '.join(r + w for r, w, _ in also)}"] if also else [])
+    return [need("starts-work", sha([digest, bool(starts), also]), "After this change, " + ", and ".join(words))] if words else []
+
+
+def warnings(world, now, spec, target, digest, posts, had):
+    """Everything that the human has to accept for this change, as [{code, text}]. had: the issue as it was before the request, also when a part is written already."""
+    cfg, repo, x = now.cfg, now.repo, now.x
+    was, wanted, unwanted = had["labels"], {l.lower() for l in spec.get("add_labels") or []}, {l.lower() for l in spec.get("remove_labels") or []}
+    out = label_needs(cfg, digest, [l for l in target["labels"] if l not in was and l.lower() in wanted], [l for l in was if l not in target["labels"] and l.lower() in unwanted])
+    held_by = {r for r, st in had["blockers"].items() if (now.blockers[r]["state"] if r in now.blockers else st) == "OPEN"}
+    others, state = Others(), target["state"].upper()
+    before, after = (had["state"], was, held_by, NO_LIFT), (state, target["labels"], open_refs(target["blockers"]), NO_LIFT)
+    starts = newly(world, cfg, repo, x, before, after, [NO_LIFT, others.lift_of(x)] if state == "OPEN" else [NO_LIFT])
+    out += start_need(digest, starts, set_free(world, others, cfg, repo, x, before, after))
+    claim = next((l for l in was if l.lower().startswith("managed-by:") and l.lower() != str(cfg.get("claim_label") or "").lower()), None)
     if claim:
         out.append(need("claimed", digest, f"{claim.split(':', 1)[1]} works on this issue"))
     meta = agent_of(cfg, repo, now.n)
     pz, gate = paused(meta or {}), pdo_config.gate_open(meta or {})
-    labelled = [l for l in now.labels if l.lower() in I.GATES]
-    wakes, since = False, None
+    labelled = [l for l in was if l.lower() in I.GATES]
+    since = None
     if spec.get("comment") and (gate or labelled):
-        since = (gate or {}).get("since") or 0
+        times = [t for t in ((gate or {}).get("since"), pz.get("since")) if isinstance(t, (int, float))]
+        since = min(times) if gate and times else 0
         name, n = repo.split("/")[1], now.n
         out.append(need("gate-open", digest, f"This issue has an open question for you. A comment doesn't answer it, and it may wake the agent. `pdo gate clear {name} {n} --note \"...\"` or the card answers it"))
     elif meta is None or pz:
-        freed = {l.lower() for l in now.labels} & {"on-hold", "likely-fixed"} and not {l.lower() for l in target["labels"]} & {"on-hold", "likely-fixed"}
-        wakes = bool(spec.get("comment")) or bool(freed) and pz.get("reason") in ("parked", None) or pz.get("reason") in ("blocked", None) and open_refs(now.blockers) and not open_refs(target["blockers"])
-        if wakes:
+        parked = {"on-hold", "likely-fixed"}
+        freed = {l.lower() for l in was} & parked and not {l.lower() for l in target["labels"]} & parked
+        if spec.get("comment") or freed and pz.get("reason") in ("parked", None) or pz.get("reason") in ("blocked", None) and held_by and not after[2]:
             since = pz.get("since") or 0
             out.append(need("wakes-agent", digest, "The issue's agent is paused, and goes on because of this change" + (", with your comment as its answer" if spec.get("comment") else "")))
     if starts:
@@ -356,13 +405,14 @@ def word_needs(vis, digest, posts):
     return [need("security-words", digest, f"The word \"{m.group(0)}\" may mean that this is about security, and the repo is public. Exactly this would be public:\n\n" + "\n\n".join(posts.values()))] if m else []
 
 
-def accept(needs, given, issue):
+def accept(needs, given, issue, again=False):
+    """again: the request goes on after a failure. What is new since then needs a yes too, and a reason that is gone is no mistake."""
     known = {n["code"] for n in needs}
-    if set(given) - known:
+    if set(given) - known and not again:
         raise Stop(REFUSED, "a confirm code doesn't belong to this change as it is now; nothing was written", reason="confirm")
     left = [n for n in needs if n["code"] not in given]
     if left:
-        raise Stop(CHANGED, "this needs a yes first; nothing was written", reason="untrusted-author" if any(n.get("reason") for n in left) else "needs-confirm", needs=needs, issue=issue)
+        raise Stop(CHANGED, "this needs a yes first; nothing was written", reason="untrusted-author" if any(n.get("reason") for n in left) else "needs-confirm", needs=[{k: v for k, v in n.items() if k != "by"} for n in needs], issue=issue)
 
 
 # ---------- the text ----------
@@ -451,11 +501,11 @@ def send(repo, method, path, body=None):
     args = ["api", "-X", method, f"repos/{repo}/{path}"]
     if body is None:
         r = I.gh(repo, *args)
-    else:
-        with tempfile.NamedTemporaryFile("w", suffix=".json", encoding="utf-8", dir=folder()) as f:  # never on the command line
+    else:  # in memory only: never on the command line, and nothing stays on the disk when this is killed
+        with os.fdopen(os.memfd_create("issue"), "w", encoding="utf-8") as f:
             json.dump(body, f, ensure_ascii=False)
             f.flush()
-            r = I.gh(repo, *args, "--input", f.name)
+            r = I.gh(repo, *args, "--input", f"/proc/{os.getpid()}/fd/{f.fileno()}")
     if r.returncode == 0:
         try:
             return json.loads(r.stdout) if r.stdout.strip() else {}
@@ -466,15 +516,13 @@ def send(repo, method, path, body=None):
     raise Lost
 
 
-def find_comment(now, mark, body):
-    return next((c for c in now.comments if mark in (c["body"] or "") and norm(c["body"]) == norm(body)), None)
-
-
 def note_comment(repo, n, cid, body):
     if I.wrote(repo, cid, body):
         return
-    with open(I.wrote_file(), "a", encoding="utf-8") as f:
-        f.write(json.dumps({"at": int(time.time()), "repo": repo, "issue": n, "id": cid, "sha": sha(body)}) + "\n")
+    with open(I.wrote_file(), "a+b") as f:
+        size = f.seek(0, os.SEEK_END)
+        cut = size and (f.seek(size - 1), f.read(1))[1] != b"\n"  # a line that a crash cut off must not take this one with it
+        f.write((("\n" if cut else "") + json.dumps({"at": int(time.time()), "repo": repo, "issue": n, "id": cid, "sha": sha(body)}) + "\n").encode())
 
 
 def plan(now, target, posts, mark):
@@ -489,9 +537,10 @@ def plan(now, target, posts, mark):
     for r in [r for r in now.blockers if r not in target["blockers"]]:
         out.append((f"no blocker {r}", lambda r=r: send(repo, "DELETE", f"issues/{n}/dependencies/blocked_by/{int(now.blockers[r]['fullDatabaseId'])}")))
     if "comment" in posts:
-        old = find_comment(now, mark, posts["comment"])
+        old = next((c for c in now.comments if mark in (c["body"] or "")), None)  # nobody knew the mark before it was posted, so it was, also if somebody changed it since
         if old:
-            note_comment(repo, n, int(old["fullDatabaseId"]), old["body"])
+            if norm(old["body"]) == norm(posts["comment"]):
+                note_comment(repo, n, int(old["fullDatabaseId"]), old["body"])
         else:
             def comment():
                 c = send(repo, "POST", f"issues/{n}/comments", {"body": posts["comment"]})
@@ -500,8 +549,7 @@ def plan(now, target, posts, mark):
                 note_comment(repo, n, c["id"], c.get("body") or "")
             out.append(("comment", comment))
     new = [l for l in target["labels"] if l not in now.labels]
-    holds = [l for l in new if l.lower() in I.HOLDS or l.lower().startswith("managed-by:")]
-    for name, ls in (("labels that hold", holds), ("labels removed", None), ("labels", [l for l in new if l not in holds])):
+    for name, ls in (("labels that hold", [l for l in new if holds(l)]), ("labels removed", None), ("labels", [l for l in new if not holds(l)])):
         if ls is None:
             out += [(f"without {l}", lambda l=l: send(repo, "DELETE", f"issues/{n}/labels/{urllib.parse.quote(l, safe='')}")) for l in now.labels if l not in target["labels"]]
         elif ls:
@@ -511,44 +559,63 @@ def plan(now, target, posts, mark):
     return out
 
 
+def holds(label):
+    return label.lower() in I.HOLDS or label.lower().startswith("managed-by:")
+
+
 def facts(now):
     return {"title": sha(norm(now.x["title"])), "body": sha(norm(now.x["body"])), "state": [now.x["state"].lower(), (now.x["stateReason"] or "").lower()], "labels": sorted(now.labels), "blockers": sorted(now.blockers)}
 
 
 def untouched(rec, now):
-    """Is everything still as it was before the request, or as the request itself makes it? Else somebody else changed the issue in between."""
-    a, b, c = rec["before"], rec["target"], facts(now)
-    if any(c[k] not in (a[k], b[k]) for k in ("title", "body")) or c["state"][0] not in (a["state"][0], b["state"][0]):
+    """Is everything still as it was before the request, or as the request itself makes it, and is each step that was done still there? Else somebody else changed the issue in between."""
+    a, b, c, done = rec["before"], rec["target"], facts(now), {s["step"] for s in rec["steps"] if s["ok"]}
+    if any(c[k] != b[k] and ("text" in done or c[k] != a[k]) for k in ("title", "body")) or c["state"][0] != b["state"][0] and ("state" in done or c["state"][0] != a["state"][0]):
         return False
-    return all(set(a[k]) & set(b[k]) <= set(c[k]) <= set(a[k]) | set(b[k]) for k in ("labels", "blockers"))
+    if not all(set(a[k]) & set(b[k]) <= set(c[k]) <= set(a[k]) | set(b[k]) for k in ("labels", "blockers")):
+        return False
+    new = [l for l in b["labels"] if l not in a["labels"]]
+    must = [l for l in new if ("labels that hold" if holds(l) else "labels") in done] + [f"blocker {r}" for r in b["blockers"] if f"blocker {r}" in done]
+    gone = [l for l in a["labels"] if f"without {l}" in done] + [f"blocker {r}" for r in a["blockers"] if f"no blocker {r}" in done]
+    there = set(c["labels"]) | {f"blocker {r}" for r in c["blockers"]}
+    return set(must) <= there and not set(gone) & there
+
+
+def save(rec):
+    pdo_config.write_atomic(path_of(rec["request"]), rec)
 
 
 def finish(rec, now, target, posts, mark):
-    """Do what is left, note each step, and give the answer with the issue read again."""
-    for name, do in plan(now, target, posts, mark):
+    """Do what is left, note each step, and give the answer with the issue read again. A step that was done is never done again."""
+    done = {s["step"] for s in rec["steps"] if s["ok"]}
+    left = [(name, do) for name, do in plan(now, target, posts, mark) if name not in done]
+    for s in rec["steps"]:
+        if s["ok"] is None and s["step"] not in {name for name, _ in left}:
+            s["ok"] = True  # its answer was lost, and it is there
+    save(rec)
+    for name, do in left:
         step = {"step": name, "ok": None}
         rec["steps"] = [s for s in rec["steps"] if s["step"] != name] + [step]
         rec["at"] = int(time.time())
-        pdo_config.write_atomic(path_of(rec["request"]), rec)
+        save(rec)
         try:
             do()
         except Denied as e:
             step.update(ok=False, error=str(e))
-            first = not rec["ref_made"] and not any(s["ok"] for s in rec["steps"])
-            if first:
+            if not rec["ref_made"] and not any(s["ok"] for s in rec["steps"]):
                 os.remove(path_of(rec["request"]))
                 raise Stop(FAILED, f"GitHub refused it ({e}); nothing was written") from None
-            pdo_config.write_atomic(path_of(rec["request"]), rec)
+            save(rec)
             raise Stop(UNSURE, f"GitHub refused one step ({e}); the ones before it are done", steps=rec["steps"], ref=rec["ref"]) from None
         except Lost:
-            pdo_config.write_atomic(path_of(rec["request"]), rec)
             raise Stop(UNSURE, "GitHub's answer is missing, so one step isn't certain: call again with the same request ID after a minute", steps=rec["steps"], ref=rec["ref"]) from None
         step["ok"] = True
+        save(rec)
     for s in rec["steps"]:
         s["ok"] = True
         s.pop("error", None)
     rec["state"] = "done"
-    pdo_config.write_atomic(path_of(rec["request"]), rec)
+    save(rec)
     return again(rec, "done")
 
 
@@ -588,20 +655,50 @@ def allowed(remote):
         raise Stop(NOT_ALLOWED, "only the human does this, from the dashboard: not inside an agent's session")
 
 
-def guarded(ref, request, spec, remote, do):
-    """do() under the lock, with a line in the log for whatever comes of it."""
+CODES = {USAGE: "usage", FAILED: "failed", NOT_ALLOWED: "not-allowed", REFUSED: "refused", CHANGED: "changed", UNSURE: "unsure"}
+
+
+def first_look(ref, request, remote):
+    """Before anything is read: the request's form, and whether this may be called from here at all."""
+    request = uuid_of(request)
     try:
         allowed(remote)
+    except Stop:
+        log("not-allowed", ref if I.REF.fullmatch(ref) or re.fullmatch(r"[\w.-]{1,100}/[\w.-]{1,100}", ref) else "?", request, {})
+        raise
+    return request
+
+
+def begun(request):
+    """The steps of this request so far, or None when it has no record."""
+    try:
+        with open(path_of(request), encoding="utf-8") as f:
+            return json.load(f)["steps"]
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+
+
+def guarded(ref, request, spec, do):
+    """do() under the lock, with a line in the log for whatever comes of it. After the first write nothing says that nothing was written."""
+    try:
         with lock():
             out = do()
     except Stop as e:
-        log({USAGE: "usage", FAILED: "failed", NOT_ALLOWED: "not-allowed", REFUSED: "refused", CHANGED: "changed", UNSURE: "unsure"}[e.code], ref, request, spec, reason=e.out.get("reason"))
+        steps = begun(request) if e.code not in (USAGE, UNSURE) and e.out.get("reason") != "request" else None
+        if steps and any(s["ok"] is not False for s in steps):
+            e.out.setdefault("steps", steps)
+            e.why = e.why.replace("nothing was written", "what is left wasn't written")
+        log(CODES[e.code], ref, request, spec, reason=e.out.get("reason"))
         raise
-    except (I.Unread, KeyError, TypeError, AttributeError) as e:
-        why = str(e) if isinstance(e, I.Unread) else "GitHub's answer has an unknown form"
-        started = os.path.exists(path_of(request))
-        log("unsure" if started else "failed", ref, request, spec)
-        raise Stop(UNSURE if started else FAILED, f"{why}; " + ("call again with the same request ID" if started else "nothing was written")) from None
+    except Exception as e:  # noqa: BLE001  whatever it is: the caller has to know whether something may be written
+        why = str(e) if isinstance(e, I.Unread) else f"it ended with an error ({type(e).__name__})"
+        steps = begun(request)
+        log("failed" if steps is None else "unsure", ref, request, spec)
+        if steps is None:
+            raise Stop(FAILED, f"{why}; nothing was written") from None
+        raise Stop(UNSURE, f"{why}; call again with the same request ID", steps=steps) from None
     log(out["result"], out["ref"], request, spec)
     return out
 
@@ -619,8 +716,7 @@ def seen_as(shown, vis, **out):
 
 
 def change(ref, revision, shown, request, raw, remote=None):
-    request, spec = uuid_of(request), {}
-    allowed(remote)  # before anything is read
+    request = first_look(ref, request, remote)
     spec = parse("change", raw)
     repo, n, cfg = I.home_of(ref)
     said = {k: v for k, v in spec.items() if k != "confirm"}
@@ -635,31 +731,30 @@ def change(ref, revision, shown, request, raw, remote=None):
         seen_as(shown, now.vis, issue=now.shape())
         if not rec and now.revision != revision:
             raise Stop(CHANGED, "the issue changed since it was shown; nothing was written", reason="revision", issue=now.shape())
-        base = rec["had"] if rec else {"labels": now.labels, "blockers": sorted(now.blockers)}
+        base = rec["had"] if rec else {"state": now.x["state"], "labels": now.labels, "blockers": {r: b["state"] for r, b in now.blockers.items()}}
         labels = labels_after(cfg, now.all_labels, base["labels"], spec.get("add_labels") or [], spec.get("remove_labels") or [], spec.get("priority"), "priority" in spec)
-        target = {"labels": labels, "state": spec.get("state") or (rec["before"]["state"][0] if rec else now.x["state"].lower()), "reason": spec.get("reason"),
-                  "blockers": blockers_after(repo, now.vis, spec.get("blocked_by", base["blockers"]), now.blockers)}
+        target = {"labels": labels, "state": spec.get("state") or base["state"].lower(), "reason": spec.get("reason"),
+                  "blockers": blockers_after(repo, now.vis, spec.get("blocked_by", sorted(base["blockers"])), now.blockers)}
         if spec.get("priority") and target["state"] == "closed":
             raise Stop(REFUSED, "the issue is closed, so it gets no priority; nothing was written", reason="closed")
         posts = ready(repo, now.vis, [*base["labels"], *labels], spec, {"comment": mark})
         if now.vis == "public" and spec.get("state") == "closed" and "security" in {l.lower() for l in base["labels"]}:
             raise Stop(REFUSED, "a public security issue is closed on GitHub, not here; nothing was written", reason="security")
-        if rec:
-            if not untouched(rec, now):
-                raise Stop(CHANGED, "somebody else changed the issue in between; what is left wasn't written", reason="revision", issue=now.shape(), steps=rec["steps"])
-        else:
-            needs = warnings(I.World(), now, spec, target, sha([ref, revision, now.vis, said]), posts)
-            accept(needs, spec.get("confirm") or [], now.shape({int(m.group(1)) for m in (re.match(r"untrusted-author:comment:(\d+):", k["code"]) for k in needs) if m}) if needs else None)
+        if rec and not untouched(rec, now):
+            raise Stop(CHANGED, "somebody else changed the issue in between; what is left wasn't written", reason="revision", issue=now.shape(), steps=rec["steps"])
+        # also when an earlier try goes on: a blocker may have closed since, or a stranger written something
+        needs = warnings(I.World(), now, spec, target, sha([ref, revision, now.vis, said]), posts, base)
+        accept(needs, spec.get("confirm") or [], now.shape({int(m.group(1)) for m in (re.match(r"untrusted-author:comment:(\d+):", k["code"]) for k in needs) if m}) if needs else None, bool(rec))
+        if not rec:
             rec = {"request": request, "digest": digest, "ref": ref, "at": int(time.time()), "state": "started", "steps": [], "ref_made": False, "had": base, "before": facts(now),
                    "target": {**facts(now), **{k: sha(norm(posts[k])) for k in ("title", "body") if k in posts}, "labels": sorted(labels), "blockers": sorted(target["blockers"]),
                               "state": [target["state"], target["reason"] or ""]}}
         return finish(rec, now, target, posts, mark)
-    return guarded(ref, request, spec, remote, do)
+    return guarded(ref, request, spec, do)
 
 
 def new(repo, shown, request, raw, remote=None):
-    request = uuid_of(request)
-    allowed(remote)
+    request = first_look(repo, request, remote)
     spec = parse("new", raw)
     cfg = I.owners().get(repo)
     if not cfg:
@@ -683,23 +778,22 @@ def new(repo, shown, request, raw, remote=None):
         labels = labels_after(cfg, all_labels, start, spec.get("labels") or [], [], spec.get("priority"), True)
         blockers = blockers_after(repo, vis, spec.get("blocked_by") or [], {})
         posts = ready(repo, vis, labels, spec, {"body": mark})
+        code = sha([repo, vis, said])
+        added = [l for l in labels if l.lower() in {a.lower() for a in spec.get("labels") or []}]
+        x = {"number": 0, "state": "OPEN", "assignees": {"nodes": []}, "issueType": {"name": spec["type"]} if spec.get("type") else None, "blocking": {"nodes": []}, "projectItems": {"nodes": []}}
+        world, before, side = I.World(), ("CLOSED", [], set(), NO_LIFT), ("OPEN", labels, open_refs(blockers), NO_LIFT)
+        starts = newly(world, cfg, repo, x, before, side, [NO_LIFT])
+        needs = label_needs(cfg, code, added, []) + start_need(code, starts, set_free(world, Others(), cfg, repo, x, before, side)) + word_needs(vis, code, {k: posts[k].replace(mark, "").strip() for k in posts})
+        accept(needs, spec.get("confirm") or [], None, bool(rec))
+        tried = bool(rec)
         if not rec:
-            code = sha([repo, vis, said])
-            added = [l for l in labels if l.lower() in {a.lower() for a in spec.get("labels") or []}]
-            needs = label_needs(cfg, code, added, [])
-            x = {"number": 0, "state": "OPEN", "assignees": {"nodes": []}, "issueType": {"name": spec["type"]} if spec.get("type") else None, "blocking": {"nodes": []}, "projectItems": {"nodes": []}}
-            side = ("OPEN", labels, open_refs(blockers), NO_LIFT)
-            if newly(I.World(), cfg, repo, x, ("CLOSED", *side[1:]), side, [NO_LIFT]):
-                needs.append(need("starts-work", code, "After this, a builder may start on the issue by itself"))
-            accept(needs + word_needs(vis, code, {k: posts[k].replace(mark, "").strip() for k in posts}), spec.get("confirm") or [], None)
             rec = {"request": request, "digest": digest, "ref": None, "at": int(time.time()), "state": "started", "steps": [{"step": "issue", "ok": None}], "ref_made": True}
-            pdo_config.write_atomic(path_of(request), rec)
-            tried = False
-        else:
-            tried = True
+            save(rec)
         if not rec["ref"]:
             made = find_issue(repo, mark, rec["at"]) if tried else None
             if not made:
+                rec["at"] = int(time.time())
+                save(rec)
                 try:
                     d = send(repo, "POST", "issues", {"title": posts["title"], "body": posts["body"], "labels": start, **({"type": spec["type"]} if spec.get("type") else {})})
                     made = d.get("number")
@@ -711,17 +805,17 @@ def new(repo, shown, request, raw, remote=None):
                 if not made:
                     raise Stop(UNSURE, "GitHub's answer is missing, so it isn't certain that the issue exists: call again with the same request ID after a minute", steps=rec["steps"])
             rec.update(ref=f"{repo}#{made}", steps=[{"step": "issue", "ok": True}])
-            pdo_config.write_atomic(path_of(request), rec)
+            save(rec)
         now = Now(cfg, repo, int(rec["ref"].split("#")[1]), all_labels)
         if norm(now.x["title"]) != norm(posts["title"]) or norm(now.x["body"]) != norm(posts["body"]) or now.x["state"] != "OPEN" or set(now.labels) - set(start) - set(labels) or set(now.blockers) - set(blockers):
             raise Stop(CHANGED, "somebody else changed the new issue in between; what is left wasn't written", reason="revision", issue=now.shape(), steps=rec["steps"], ref=rec["ref"])
         return finish(rec, now, {"labels": labels, "blockers": blockers, "state": "open"}, {}, mark)
-    return guarded(repo, request, spec, remote, do)
+    return guarded(repo, request, spec, do)
 
 
 def find_issue(repo, mark, since):
     """The number of the issue that has our mark, or None when it certainly isn't there."""
-    when = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(since - 300))
+    when = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(since - 86400))  # this machine's clock may be ahead of GitHub's
     r = I.gh(repo, "api", f"repos/{repo}/issues?state=all&since={when}&per_page=100", "--paginate", "--jq", ".[] | {number, body}")
     if r.returncode:
         raise Stop(UNSURE, "GitHub can't be read now, so it isn't certain that the issue exists")
