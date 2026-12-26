@@ -90,6 +90,13 @@ a short note when it changes; `pdo priority mine --project <p>` always shows the
 - **Done:** `pdo priority report <id> --by "<your name>"` with evidence. The human closes it, or sends it back with a note.
 - **Shared with other teams:** the owner writes the plan and reports; each other lead writes its own part (`pdo priority part`).
 
+## What waits on the human
+
+**What waits on the human.** A request to the human counts as asked only when it is in `pdo waits list`. Gates, questions, reviews, and PRs that are
+ready to merge get there by themselves: check that yours is there. Add anything else, with what it blocks, how long it takes, and the steps:
+`pdo waits add --title "…" --kind do|decide|review|read --minutes <n> --steps-file <f> (--blocks <repo#n> | --blocks-text "…" | --blocks-nothing) [--about <repo#n>] [--due <date>]`.
+A line in a merge plan, a comment, or STATUS.md isn't enough; in a merge plan, fill in `needs_human`. When it is answered: `pdo waits done <id>`.
+
 ## Rules
 
 - Never type into a tab with a question pending (`herdr pane read`: "Enter to select", "Do you want

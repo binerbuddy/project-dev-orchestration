@@ -1,0 +1,613 @@
+#!/usr/bin/env python3
+"""waits — one list of everything that waits on the human, whichever team or tool knows about it.
+
+A Repo Manager or another lead adds a request; decision gates, questions, reviews, merge plans, and PRs that are ready to
+merge join the same list by themselves.
+
+  waits [list] [--json] [--project P] [--urgent] [--refresh | --cached]
+  waits add --title T --kind do|decide|review|read --minutes N --steps-file F
+            (--blocks <repo#n> [--blocks ...] | --blocks-text T | --blocks-nothing)
+            [--about <repo#n>] [--due YYYY-MM-DD] [--link URL] [--project P]
+  waits edit <id> [the same options]     the waiting time goes on
+  waits done <id>                        it was answered or done  [--if-revision R] [--request UUID]
+  waits drop <id> --why T                it isn't needed any more
+  waits daily                            tell the CEO how many are urgent (the timer runs this)
+  waits --install-timer | --remove-timer | --timer-status      every day from 8:00
+
+An entry is a request, never an answer: it clears no gate and approves nothing. It ends by itself when the PR or issue it is
+about is merged or closed. Urgent: waiting for more than 24 hours, or due in less than 48.
+The list reads GitHub when its last read is older than 10 minutes; --cached never does, --refresh always.
+
+Who may change it: the human, Repo Managers and leads, the System Manager, the CEO, and the tabs named in waits-askers.txt in the
+fleet folder (one name per line). Exit: 0 done, 1 or 2 a failure or a wrong call, 3 not allowed here, 4 refused, 6 changed meanwhile.
+Files in the fleet folder: waits.json (entries), waits-seen.json (when each was first seen), waits.jsonl (log), waiting.json (from fleet).
+"""
+import argparse
+import calendar
+import concurrent.futures
+import contextlib
+import datetime
+import fcntl
+import hashlib
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import uuid
+
+sys.dont_write_bytecode = True  # keep the engine checkout free of __pycache__
+BIN = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, BIN)
+import pdo_config  # noqa: E402
+import pdo_herdr  # noqa: E402
+
+UNIT = "pdo-waits-daily"
+MAX_AGE = 600
+DAY, SOON = 86400, 48 * 3600
+KEEP_ENDED = 30 * DAY
+KINDS = ("do", "decide", "review", "read")
+REF_RE = re.compile(r"(?:([A-Za-z0-9][\w.-]*)/)?([A-Za-z0-9_][\w.-]*)#([1-9]\d{0,7})")
+TITLES = {1: "Blocks a team's next step", 2: "Ready to merge", 3: "Reading", 4: "Blocks nothing, or nobody said"}
+
+
+class Stop(Exception):
+    def __init__(self, code, why):
+        super().__init__(why)
+        self.code = code
+
+
+def load(name):
+    loader = importlib.machinery.SourceFileLoader("pdo_" + name.replace("-", "_"), os.path.join(BIN, name))
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(mod)
+    return mod
+
+
+def path(name):
+    return os.path.join(pdo_config.fleet_dir(), name)
+
+
+def read(name, default):
+    """A file's content; the default only when there is no file. One that can't be read stops the command."""
+    try:
+        with open(path(name), encoding="utf-8") as fh:
+            return json.load(fh)
+    except FileNotFoundError:
+        return default
+    except (OSError, ValueError) as e:
+        raise Stop(1, f"{path(name)} can't be read: {e}")
+
+
+@contextlib.contextmanager
+def lock(name="waits.lock", wait=True):
+    with open(path(name), "a", encoding="utf-8") as fh:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        except OSError:
+            yield False
+            return
+        yield True
+
+
+def log(what, **more):
+    with open(path("waits.jsonl"), "a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"at": int(time.time()), "what": what, **more}, ensure_ascii=False) + "\n")
+
+
+def revision(e):
+    return hashlib.sha256(json.dumps(e, sort_keys=True).encode()).hexdigest()
+
+
+def url_of(ref):
+    m = REF_RE.fullmatch(ref)
+    return f"https://github.com/{m.group(1)}/{m.group(2)}/issues/{m.group(3)}"  # GitHub forwards it when it is a PR
+
+
+# ---------- who ----------
+
+def allowed():
+    """The name of who runs this, or exit 3."""
+    names = {"CEO"}
+    for p in pdo_config.projects():
+        c = pdo_config.cached_load(p) or {}
+        names |= {c.get("manager"), (c.get("design_lead") or {}).get("name"), *(c.get("repo_manager") or {}).values()}
+        names |= {h["name"] for r in c.get("repo_root") or {} for h in pdo_config.route_chain(p, r, addresses=False)}
+    with contextlib.suppress(FileNotFoundError):
+        with open(path("waits-askers.txt"), encoding="utf-8") as fh:
+            names |= {x.strip() for x in fh if x.strip() and not x.startswith("#")}
+    ok, who = pdo_config.operator(names - {None, ""})
+    if not ok:
+        raise Stop(3, f"only a Repo Manager or another lead changes this list, and this is {who}. A command agent uses its gate, or asks its Repo Manager")
+    return who
+
+
+# ---------- a team's entry ----------
+
+def ref_of(text, cfg):
+    """org/repo#n of a repo that a project uses."""
+    m = REF_RE.fullmatch(text or "")
+    if not m:
+        raise Stop(2, f"{text!r} isn't <repo#n> or <org/repo#n>")
+    org, repo, n = m.group(1) or cfg["org"], m.group(2), m.group(3)
+    for p in pdo_config.projects():
+        c = pdo_config.cached_load(p) or {}
+        for r in c.get("repo_root") or {}:
+            if (c.get("org") or "").lower() == org.lower() and r.lower() == repo.lower():
+                return f"{c['org']}/{r}#{n}"
+    raise Stop(2, f"{org}/{repo} isn't a repo of any project here")
+
+
+def one_line(v, what, limit):
+    if v is None:
+        return None
+    v = v.strip()
+    if not v or len(v) > limit or any(ord(c) < 32 or ord(c) == 127 for c in v):
+        raise Stop(2, f"{what} must be one line of text, at most {limit} characters")
+    return v
+
+
+def fields(a, cfg, e, new):
+    """The entry's fields from the options; an edit keeps what isn't named."""
+    if a.title is not None:
+        e["title"] = one_line(a.title, "--title", 160)
+    if a.kind:
+        e["kind"] = a.kind
+    if a.minutes is not None:
+        if not 0 < a.minutes <= 600:
+            raise Stop(2, "--minutes must be a whole number from 1 to 600")
+        e["minutes"] = a.minutes
+    if a.steps_file:
+        try:
+            with (contextlib.nullcontext(sys.stdin) if a.steps_file == "-" else open(a.steps_file, encoding="utf-8")) as fh:
+                text = fh.read(8001).replace("\r\n", "\n").strip()
+        except (OSError, UnicodeDecodeError) as x:
+            raise Stop(2, f"--steps-file: {x}")
+        if not text or len(text) > 8000:
+            raise Stop(2, "--steps-file must hold 1 to 8000 characters")
+        e["steps"] = text
+    if a.about is not None:
+        e["about"] = [ref_of(a.about, cfg)] if a.about != "none" else []
+    if a.blocks is not None or a.blocks_text is not None or a.blocks_nothing:
+        if a.blocks_nothing and (a.blocks or a.blocks_text):
+            raise Stop(2, "--blocks-nothing doesn't go with --blocks or --blocks-text")
+        e.update(blocks=sorted({ref_of(x, cfg) for x in a.blocks or []}), blocks_text=one_line(a.blocks_text, "--blocks-text", 200), blocks_nothing=a.blocks_nothing)
+    if a.due is not None:
+        try:
+            e["due"] = datetime.date.fromisoformat(a.due).isoformat() if a.due != "none" else None
+        except ValueError:
+            raise Stop(2, "--due must be a date such as 2026-01-31, or none")
+    if a.link is not None:
+        if not re.fullmatch(r"https?://[^\s<>\"'`\\]{1,1000}", a.link):
+            raise Stop(2, "--link must be an http or https link")
+        e["link"] = a.link
+    missing = [n for n in ("title", "kind", "minutes", "steps") if not e.get(n)] if new else []
+    if missing:
+        raise Stop(2, "missing: " + ", ".join("--steps-file" if n == "steps" else "--" + n for n in missing))
+    if new and not (e.get("blocks") or e.get("blocks_text") or e.get("blocks_nothing")):
+        raise Stop(2, "say what it blocks: --blocks <repo#n>, --blocks-text, or --blocks-nothing")
+    for k in ("title", "steps", "blocks_text", "link"):
+        hit = load_keys(e.get(k) or "")
+        if hit:
+            raise Stop(4, f"{k}: line {hit[1]} looks like {hit[0]}. Say where it is kept, never the value")
+    return e
+
+
+def load_keys(text):
+    global _KEYS
+    if _KEYS is None:
+        _KEYS = load("inbox").key_in
+    return _KEYS(text)
+
+
+_KEYS = None
+
+
+def entries():
+    d = read("waits.json", {"entries": []})
+    return d["entries"]
+
+
+def store(rows):
+    now = time.time()
+    pdo_config.write_atomic(path("waits.json"), {"entries": [e for e in rows if not e.get("ended") or now - e["ended"]["at"] < KEEP_ENDED]})
+
+
+def cmd_add(a):
+    who = allowed()
+    cfg = pdo_config.load(a.project, "waits")
+    now = int(time.time())
+    e = fields(a, cfg, {"id": uuid.uuid4().hex[:10], "project": cfg["project"], "by": who, "added": now, "about": [], "due": None, "link": None}, True)
+    with lock():
+        rows = entries()
+        same = next((x for x in rows if not x.get("ended") and x["project"] == e["project"]
+                     and (x["title"] == e["title"] or (e["about"] and x["about"] == e["about"]))), None)
+        if same:
+            raise Stop(4, f"already in the list as {same['id']} (\"{same['title']}\"): use `pdo waits edit {same['id']}`")
+        store(rows + [e])
+        log("added", id=e["id"], project=e["project"], by=who, title=e["title"])
+    print(json.dumps({"result": "added", "id": e["id"]}) if a.json else f"waits: added {e['id']}: {e['title']}")
+
+
+def find(rows, wid):
+    e = next((x for x in rows if x["id"] == wid), None)
+    if not e:
+        raise Stop(2, f"no entry {wid}. What the engine found by itself ends where it is answered or merged")
+    return e
+
+
+def cmd_edit(a):
+    who = allowed()
+    with lock():
+        rows = entries()
+        e = find(rows, a.id)
+        if e.get("ended"):
+            raise Stop(6, f"{a.id} has ended ({e['ended']['how']})")
+        cfg = pdo_config.load(e["project"], "waits")
+        fields(a, cfg, e, False)
+        store(rows)
+        log("edited", id=e["id"], by=who)
+    print(json.dumps({"result": "edited", "id": e["id"], "revision": revision(e)}) if a.json else f"waits: changed {e['id']}")
+
+
+def cmd_end(a):
+    who = allowed()
+    how, why = ("done", None) if a.action == "done" else ("dropped", one_line(a.why, "--why", 400))
+    if a.action == "drop" and not why:
+        raise Stop(2, "drop needs --why")
+    if a.request is not None:
+        try:
+            uuid.UUID(a.request)
+        except ValueError:
+            raise Stop(2, "--request must be a UUID")
+    with lock():
+        rows = entries()
+        e = find(rows, a.id)
+        if e.get("ended"):
+            if a.request and e["ended"].get("request") == a.request:
+                print(json.dumps({"result": how, "id": e["id"], "again": True}))
+                return
+            raise Stop(6, f"{a.id} has already ended ({e['ended']['how']})")
+        if a.if_revision and a.if_revision != revision(e):
+            raise Stop(6, f"{a.id} changed since it was shown")
+        e["ended"] = {"at": int(time.time()), "how": how, "by": who, "why": why, "request": a.request}
+        store(rows)
+        log(how, id=e["id"], by=who, why=why)
+    print(json.dumps({"result": how, "id": e["id"]}) if a.json else f"waits: {e['id']} is {how}")
+
+
+# ---------- what the engine knows ----------
+
+def refresh():
+    """Read GitHub again through fleet and the merge plans, and end the entries whose PR or issue is closed. What failed, as text."""
+    def quiet(*args):
+        try:
+            return subprocess.run([os.path.join(BIN, args[0]), *args[1:]], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=180).returncode
+        except (OSError, subprocess.TimeoutExpired):
+            return 1
+    before = (read("waiting.json", {}) or {}).get("at", 0)
+    with concurrent.futures.ThreadPoolExecutor(2) as pool:
+        list(pool.map(lambda args: quiet(*args), (("merge-plan", "--json", "--refresh"), ("fleet", "--json", "--no-queue"))))
+    after = (read("waiting.json", {}) or {}).get("at", 0)
+    with lock():
+        rows = entries()
+        refs = {r for e in rows if not e.get("ended") for r in e["about"]}
+        if refs:
+            fleet = load("fleet")
+            states = fleet.ref_states(refs, fleet.org_envs())
+            for e in rows:
+                if not e.get("ended") and e["about"] and all(states.get(r) in ("closed", "merged") for r in e["about"]):
+                    e["ended"] = {"at": int(time.time()), "how": "merged or closed", "by": "the engine", "why": None, "request": None}
+                    log("ended", id=e["id"], why="merged or closed")
+            store(rows)
+    return after > before
+
+
+def stamp(iso):
+    try:
+        return calendar.timegm(time.strptime(iso, "%Y-%m-%dT%H:%M:%SZ"))
+    except (TypeError, ValueError):
+        return None
+
+
+def item(project, title, kind, source, refs=(), **more):
+    return dict({"project": project, "title": title, "kind": kind, "about": set(refs), "sources": {source}, "link": None, "minutes": None, "steps": None,
+                 "due": None, "by": None, "blocks": set(), "blocks_text": None, "blocks_nothing": False, "ready": False, "entry": None, "asked": None}, **more)
+
+
+def from_fleet(snap, planned, by_team):
+    """Items from fleet's waiting list."""
+    out = []
+    for x in snap.get("waiting") or []:
+        why, p = x["why"], x["project"]
+        org = (snap.get("orgs") or {}).get(p)
+        m = REF_RE.fullmatch(x.get("item") or "")
+        ref = f"{m.group(1) or org}/{m.group(2)}#{m.group(3)}" if m and (m.group(1) or org) else None
+        refs, link = [ref] if ref else [], x.get("url")
+        if why == "merge (QC passed)":
+            if p in by_team or (ref in planned and planned[ref] != "ready"):
+                continue  # the team merges it, or its plan says that something else comes first
+            out.append(item(p, x["title"], "do", "merge-ready", refs, link=link, ready=True))
+        elif why in ("UX review", "QC", "QC escalated"):
+            if planned.get(ref) == "later":
+                continue  # counted with the plan's
+            out.append(item(p, x["title"], "review", "review", refs, link=link))
+        elif why.startswith(("decision gate", "UX gate")):
+            out.append(item(p, x["title"], "review" if why.startswith("UX") else "decide", "gate", refs, link=link, blocks_text=f"the work on {x['item']}"))
+        elif why == "question" or why.startswith("paused: question"):
+            out.append(item(p, x["title"] if x["title"] and "Enter to select" not in x["title"] else f"A question from {x['item']}", "decide", "question", link=link, blocks_text=f"the agent {x['item']}", agent=x["item"]))
+        elif why.startswith("needs you"):
+            out.append(item(p, x["title"], "do", "label", refs, link=link))
+    return out
+
+
+def from_plans(errors):
+    """(items, {ref: ready|later|wait}, projects whose team merges, {project: not up yet}, {blocker: refs it blocks}, {ref: opened})."""
+    mp = load("merge-plan")
+    out, planned, by_team, later, blocks, opened = [], {}, set(), {}, {}, {}
+    for name in pdo_config.projects():
+        cfg = pdo_config.cached_load(name)
+        if not cfg or not cfg.get("org"):
+            if not cfg:
+                errors.append({"source": "config", "project": name, "error": "its settings can't be read", "last_ok": None})
+            continue
+        v = mp.view(cfg)
+        if v["merged_by"] == "team":
+            by_team.add(name)
+        if v["check_error"]:
+            errors.append({"source": "merge-plan", "project": name, "error": v["check_error"], "last_ok": v["checked_at"]})
+        for i in v["items"]:
+            ref = f"{cfg['org']}/{i['repo']}#{i['number']}"
+            need = i["for_human"]
+            planned[ref] = "ready" if i["state"] == "ready" else "later" if need == "later" else "wait"
+            opened[ref] = i["opened"]
+            for w in i["waits_on"]:
+                if not w["done"]:
+                    blocks.setdefault(f"{cfg['org']}/{w['repo']}#{w['number']}", set()).add(ref)
+            if need == "later":
+                later[name] = later.get(name, 0) + 1
+            elif need:
+                out.append(item(name, need["what"] if need["kind"] != "review" else i["title"] or i["summary"], need["kind"], "merge-plan", [ref],
+                                link=i["review_url"] or i["url"], minutes=need["minutes"], steps=need["steps"]))
+            elif i["state"] == "ready" and v["merged_by"] != "team":
+                out.append(item(name, i["title"] or i["summary"], "do", "merge-plan", [ref], link=i["url"], ready=True))
+    return out, planned, by_team, later, blocks, opened
+
+
+def joined(items):
+    """Items about the same PR or issue become one. A team's own words win, then the merge plan's."""
+    rank = {"team": 0, "merge-plan": 1, "gate": 2, "question": 3, "review": 4, "label": 5, "merge-ready": 6}
+    done = []
+    for x in sorted(items, key=lambda i: min(rank[s] for s in i["sources"])):
+        # two of a team's own entries stay two, even about the same PR
+        hits = [y for y in done if y["project"] == x["project"] and y["about"] & x["about"] and not (x["entry"] and y["entry"])]
+        if not hits:
+            done.append(x)
+            continue
+        y = hits[0]
+        y["sources"] |= x["sources"]
+        y["blocks"] |= x["blocks"]
+        for k in ("link", "minutes", "steps", "due", "blocks_text"):
+            if y[k] is None and not (k == "blocks_text" and y["blocks_nothing"]):
+                y[k] = x[k]
+        y["ready"] = y["ready"] and x["ready"]
+    return done
+
+
+def due_at(day):
+    """The end of that day, here."""
+    return time.mktime((datetime.date.fromisoformat(day) + datetime.timedelta(days=1)).timetuple())
+
+
+def build(a):
+    now, errors = int(time.time()), []
+    snap = read("waiting.json", {}) or {}
+    age = now - snap.get("at", 0)
+    if a.refresh or (not a.cached and not 0 <= age < MAX_AGE):
+        with lock("waits-refresh.lock", wait=a.refresh) as mine:
+            if mine and not refresh():
+                errors.append({"source": "fleet", "project": None, "error": "GitHub and the agents couldn't be read again", "last_ok": snap.get("at")})
+        snap = read("waiting.json", {}) or {}
+    if not snap:
+        errors.append({"source": "fleet", "project": None, "error": "never read yet", "last_ok": None})
+    elif a.cached and now - snap["at"] > 2 * MAX_AGE:
+        errors.append({"source": "fleet", "project": None, "error": "the last read is old", "last_ok": snap["at"]})
+    for r in snap.get("unread") or []:
+        errors.append({"source": "github", "project": None, "error": f"{r} couldn't be read, so its items are missing", "last_ok": None})
+    plans, planned, by_team, later, blocks, opened = from_plans(errors)
+    opened.update(snap.get("opened") or {})
+    for blocker, blocked in snap.get("edges") or []:
+        blocks.setdefault(blocker, set()).add(blocked)
+    fleet_items = from_fleet(snap, planned, by_team)
+    own = [item(e["project"], e["title"], e["kind"], "team", e["about"], link=e["link"], minutes=e["minutes"], steps=e["steps"], due=e["due"], by=e["by"],
+                blocks=set(e["blocks"]), blocks_text=e["blocks_text"], blocks_nothing=e["blocks_nothing"], entry=e, asked=e["added"])
+           for e in entries() if not e.get("ended")]
+    rows = joined(own + plans + fleet_items)
+    complete = not errors
+    with lock():
+        seen, fresh = read("waits-seen.json", {}), {}
+        for x in rows:
+            for r in x["about"]:
+                x["blocks"] |= blocks.get(r, set()) - x["about"] if not x["blocks_nothing"] else set()
+            keys = sorted(x["about"]) or [x.get("agent") or x["title"]]
+            keys = [f"{x['project']} {k}" for k in keys]
+            first = min([seen[k] for k in keys if k in seen] or [now])
+            fresh.update({k: first for k in keys})
+            x["id"] = x["entry"]["id"] if x["entry"] else hashlib.sha256(keys[0].encode()).hexdigest()[:10]
+            x["since"], x["since_kind"] = (x["asked"], "asked") if x["entry"] else (first, "seen")
+        # what is gone starts anew when it comes back; after a failed or old read nobody can tell, so the times stay
+        pdo_config.write_atomic(path("waits-seen.json"), fresh if complete else {**seen, **fresh})
+    out = []
+    for x in rows:
+        over, soon = now - x["since"] > DAY, bool(x["due"]) and due_at(x["due"]) - now < SOON
+        group = 1 if x["blocks"] or x["blocks_text"] else 2 if x["ready"] else 3 if x["kind"] == "read" else 4
+        first_opened = [t for t in (stamp(opened.get(r)) for r in x["about"]) if t]
+        out.append({"id": x["id"], "project": x["project"], "title": x["title"], "kind": x["kind"], "group": group,
+                    "about": next(({"ref": r, "url": url_of(r), "type": "pr" if r in opened else "issue"} for r in sorted(x["about"])), None), "link": x["link"],
+                    "blocks": [{"ref": r, "url": url_of(r), "text": None} for r in sorted(x["blocks"])] + ([{"ref": None, "url": None, "text": x["blocks_text"]}] if x["blocks_text"] else []),
+                    "blocks_nothing": x["blocks_nothing"],
+                    "minutes": x["minutes"], "steps": x["steps"], "due": x["due"], "since": x["since"], "since_kind": x["since_kind"],
+                    "opened": min(first_opened, default=None), "over_a_day": over, "due_soon": soon, "urgent": over or soon,
+                    "sources": sorted(x["sources"]), "by": x["by"], "can_finish": bool(x["entry"]), "revision": revision(x["entry"]) if x["entry"] else None})
+    if a.project:
+        out = [x for x in out if x["project"] == a.project]
+        later = {k: v for k, v in later.items() if k == a.project}
+    out.sort(key=lambda x: (x["group"], x["due"] or "9999", x["since"], -sum(1 for b in x["blocks"] if b["ref"]), x["opened"] or now, x["project"], x["about"]["ref"] if x["about"] else "~", x["title"]))
+    if a.urgent:
+        out = [x for x in out if x["urgent"]]
+    return {"at": snap.get("at"), "errors": errors, "later": later, "items": out}
+
+
+def ago(t):
+    h = (time.time() - t) / 3600
+    return f"{h / 24:.0f} days" if h >= 48 else f"{h:.0f} hours" if h >= 1 else "under an hour"
+
+
+def cmd_list(a):
+    d = build(a)
+    if a.json:
+        print(json.dumps(d, ensure_ascii=False, indent=1))
+        return
+    for e in d["errors"]:
+        print(f"INCOMPLETE: {e['project'] or e['source']}: {e['error']}")
+    last = None
+    for x in d["items"]:
+        if x["group"] != last:
+            last = x["group"]
+            print(f"\n== {TITLES[last]}")
+        refs = x["about"]["ref"].split("/")[1] if x["about"] else ""
+        blocks = ", ".join(r["text"] or r["ref"].split("/")[1] for r in x["blocks"])
+        bits = [f"{x['kind']}", f"{x['minutes']} min" if x["minutes"] else None, f"due {x['due']}" if x["due"] else None,
+                ("asked " if x["since_kind"] == "asked" else "seen for ") + ago(x["since"]) + (" ago" if x["since_kind"] == "asked" else ""), f"blocks {blocks}" if blocks else None]
+        print(f"{'!' if x['urgent'] else ' '} [{x['project']}] {refs + ': ' if refs else ''}{x['title']}  ({'; '.join(b for b in bits if b)})  {x['id']}")
+        if x["link"]:
+            print(f"    {x['link']}")
+    if d["later"]:
+        print("\nReviews that aren't up yet, because something else comes first: " + ", ".join(f"{k} {v}" for k, v in sorted(d["later"].items())))
+
+
+# ---------- the daily check ----------
+
+def ceo_slot():
+    name = "CEO"
+    slot = pdo_herdr.find(name)
+    if slot and (slot.get("agent") or {}).get("agent") == "claude":
+        return slot
+    ws = pdo_herdr.workspace_named(name)
+    return next((x for x in pdo_herdr.slots() if ws and x.get("workspace_id") == ws.get("workspace_id") and (x.get("agent") or {}).get("agent") == "claude"), None)
+
+
+def cmd_daily(a):
+    """Once a day, one fixed line to the CEO, with a number and a command: no text of an entry goes into a tab."""
+    with lock("waits-daily.lock", wait=False) as mine:
+        if not mine:
+            return
+        today, last = datetime.date.today().isoformat(), read("waits-daily.json", {})
+        if last.get("day") == today:
+            print("waits: already reported today")
+            return
+        a.refresh, a.cached, a.urgent, a.project = True, False, True, None
+        d = build(a)
+        n, bad = len(d["items"]), bool(d["errors"])
+        if not n and not bad:
+            pdo_config.write_atomic(path("waits-daily.json"), {"day": today, "count": 0, "told": "nobody: nothing is urgent"})
+            print("waits: nothing is urgent")
+            return
+        line = f"From the engine: {n} thing{'s' if n != 1 else ''} waiting on the human for more than a day, or due within 48 hours" + \
+            (" (some sources couldn't be read)" if bad else "") + ". Run `pdo waits list --urgent` and pass them on."
+        slot = ceo_slot()
+        why = "the CEO isn't running" if not slot else "the CEO is working" if slot.get("status") not in ("idle", "done") else \
+            "a question or unsent text is on the CEO's screen" if pdo_herdr.question_pending(slot) else \
+            "herdr refused the message" if pdo_herdr.call("agent", "prompt", slot["pane_id"], line) is None else None
+        told = "the CEO"
+        if why:
+            if datetime.datetime.now().hour < 10:
+                print(f"waits: {n} urgent; trying again later: {why}")
+                return
+            told = "the desktop"
+            if not shutil.which("notify-send") or subprocess.run(["notify-send", "--urgency=low", "--hint=boolean:suppress-sound:true",
+                                                                 "Waiting on you", f"{n} urgent: pdo waits list --urgent"], capture_output=True, timeout=15).returncode:
+                raise Stop(1, f"nobody could be told that {n} are urgent: {why}, and there is no desktop notification")
+        pdo_config.write_atomic(path("waits-daily.json"), {"day": today, "count": n, "told": told})
+        log("daily", count=n, told=told, why=why)
+        print(f"waits: {n} urgent; told {told}")
+
+
+def timer(what):
+    d = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "systemd", "user")
+
+    def ctl(*args):
+        return subprocess.run(["systemctl", "--user", *args], capture_output=True, text=True)
+    if not shutil.which("systemctl"):
+        raise Stop(1, "no systemctl here: run `pdo waits daily` every day another way")
+    if what == "status":
+        r = ctl("list-timers", f"{UNIT}.timer", "--all", "--no-pager")
+        print(r.stdout.strip() or r.stderr.strip())
+        return
+    if what == "remove":
+        ctl("disable", "--now", f"{UNIT}.timer")
+        for ext in ("timer", "service"):
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(os.path.join(d, f"{UNIT}.{ext}"))
+        ctl("daemon-reload")
+        print(f"removed {UNIT}.timer")
+        return
+    os.makedirs(d, exist_ok=True)
+    env = "".join(f"Environment={k}={os.environ[k]}\n" for k in ("PATH", "PDO_CONFIG_DIRS", "PDO_STATE_DIR", "PDO_FLEET_DIR") if os.environ.get(k))
+    for ext, text in (("service", f"[Unit]\nDescription=pdo: tell the CEO what waits on the human\n\n[Service]\nType=oneshot\n{env}ExecStart={os.path.realpath(__file__)} daily\n"),
+                      ("timer", "[Unit]\nDescription=pdo: every day from 8:00, what waits on the human\n\n[Timer]\nOnCalendar=*-*-* 08,09:00/15:00\n"
+                                "OnCalendar=*-*-* 10:00:00\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n")):
+        with open(os.path.join(d, f"{UNIT}.{ext}"), "w", encoding="utf-8") as fh:
+            fh.write(text)
+    ctl("daemon-reload")
+    r = ctl("enable", "--now", f"{UNIT}.timer")
+    if r.returncode:
+        raise Stop(1, f"systemctl enable failed: {r.stderr.strip()}")
+    print(f"installed {d}/{UNIT}.timer; remove it with: pdo waits --remove-timer")
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="waits", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    t = ap.add_mutually_exclusive_group()
+    for w in ("install", "remove"):
+        t.add_argument(f"--{w}-timer", dest="timer", action="store_const", const=w)
+    t.add_argument("--timer-status", dest="timer", action="store_const", const="status")
+    ap.add_argument("action", nargs="?", default="list", choices=("list", "add", "edit", "done", "drop", "daily"))
+    ap.add_argument("id", nargs="?")
+    ap.add_argument("--json", action="store_true")
+    ap.add_argument("--project")
+    ap.add_argument("--urgent", action="store_true")
+    r = ap.add_mutually_exclusive_group()
+    r.add_argument("--refresh", action="store_true")
+    r.add_argument("--cached", action="store_true")
+    ap.add_argument("--title")
+    ap.add_argument("--kind", choices=KINDS)
+    ap.add_argument("--minutes", type=int)
+    ap.add_argument("--steps-file")
+    ap.add_argument("--about")
+    ap.add_argument("--blocks", action="append")
+    ap.add_argument("--blocks-text")
+    ap.add_argument("--blocks-nothing", action="store_true")
+    ap.add_argument("--due")
+    ap.add_argument("--link")
+    ap.add_argument("--why")
+    ap.add_argument("--if-revision")
+    ap.add_argument("--request")
+    a = ap.parse_args()
+    try:
+        if a.timer:
+            return timer(a.timer)
+        if (a.action in ("edit", "done", "drop")) != bool(a.id):
+            raise Stop(2, f"{a.action} takes {'an id' if not a.id else 'no id'}")
+        return {"list": cmd_list, "add": cmd_add, "edit": cmd_edit, "done": cmd_end, "drop": cmd_end, "daily": cmd_daily}[a.action](a)
+    except Stop as e:
+        print(f"waits: {e}", file=sys.stderr)
+        return e.code
+
+
+if __name__ == "__main__":
+    sys.exit(main() or 0)

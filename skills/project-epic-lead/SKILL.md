@@ -72,6 +72,11 @@ and close.
 - **Never**: hosting, security or credential changes, money, or anything outward-facing without the
   human's explicit yes; merging PRs; closing another repo's issues.
 
+**What waits on the human.** A request to the human counts as asked only when it is in `pdo waits list`. Gates, questions, reviews, and PRs that are
+ready to merge get there by themselves: check that yours is there. Add anything else, with what it blocks, how long it takes, and the steps:
+`pdo waits add --title "…" --kind do|decide|review|read --minutes <n> --steps-file <f> (--blocks <repo#n> | --blocks-text "…" | --blocks-nothing) [--about <repo#n>] [--due <date>]`.
+A line in a merge plan, a comment, or STATUS.md isn't enough; in a merge plan, fill in `needs_human`. When it is answered: `pdo waits done <id>`.
+
 ## 4. When the epic ships
 
 When every member item is merged or closed and integration is confirmed:

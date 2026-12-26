@@ -22,7 +22,9 @@ Nothing here merges. The human pastes the printed command, which runs `gh pr mer
    "needs_label": {"label": "reviewed", "check": "gate"},   a check that fails by design until the human adds
                                         this label: shown as "it needs your label", not as a failure
    "waits_on": ["widget#99"],           PRs that must merge first
-   "hold": null}]}]}                    the reason it must not merge now
+   "hold": null,                        the reason it must not merge now
+   "needs_human": null}]}]}             what the human must do for it before anything else, for `pdo waits`:
+                                        {"what": "one line", "kind": "do|decide|review|read", "minutes": 10, "steps": "one line"}
 A top-level "merged_by": "team" says that this team merges its own PRs (default "human"); its groups may be [].
 Groups and PRs are in merge order. A batch passes over waiting and held PRs, so put any real ordering in
 waits_on. after_previous: the group waits until the one before it is merged (held PRs aside) and `passed`.
@@ -54,6 +56,7 @@ BRANCH_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._/#+@-]*")
 REUSE_SEC = 60           # --refresh reuses a good check this young
 CHUNK = 20               # PRs per GraphQL query
 ALREADY_MERGED, REFUSED = 10, 3
+HUMAN_RE = re.compile(r"\b(you|your|the human)\b", re.I)  # a hold in these words probably waits on the human
 
 
 def num_env(name, default):
@@ -169,7 +172,7 @@ def validate(cfg, raw):
                "after_previous": flag(g, "after_previous", gw), "prs": []}
         for p in g["prs"]:
             known(p, ("repo", "number", "summary", "reviewed_commit", "method", "target_branch", "review_first",
-                      "review_why", "review_where", "review_url", "needs_label", "waits_on", "hold"), f"{gw}: a PR")
+                      "review_why", "review_where", "review_url", "needs_label", "waits_on", "hold", "needs_human"), f"{gw}: a PR")
             repo, n = p.get("repo"), p.get("number")
             if repo not in repos:
                 raise PlanError(f"{gw}: {repo!r} isn't one of this project's repos ({', '.join(repos)})")
@@ -193,6 +196,16 @@ def validate(cfg, raw):
                 if not isinstance(nl, dict) or set(nl) != {"label", "check"}:
                     raise PlanError(f'{k}: needs_label must be {{"label": ..., "check": ...}}')
                 nl = {x: text_field(nl, x, f"{k} needs_label", 100, required=True) for x in ("label", "check")}
+            nh = p.get("needs_human")
+            if nh is not None:
+                known(nh, ("what", "kind", "minutes", "steps"), f"{k} needs_human")
+                kind, minutes = nh.get("kind") or "do", nh.get("minutes")
+                if kind not in ("do", "decide", "review", "read"):
+                    raise PlanError(f"{k}: needs_human kind must be do, decide, review, or read")
+                if minutes is not None and (type(minutes) is not int or not 0 < minutes <= 600):
+                    raise PlanError(f"{k}: needs_human minutes must be a whole number from 1 to 600")
+                nh = {"what": text_field(nh, "what", f"{k} needs_human", 200, True), "kind": kind, "minutes": minutes,
+                      "steps": text_field(nh, "steps", f"{k} needs_human", 1000)}
             waits = p.get("waits_on") or []
             if not isinstance(waits, list):
                 raise PlanError(f'{k}: waits_on must be a list such as ["{repo}#12"]')
@@ -206,7 +219,7 @@ def validate(cfg, raw):
                                "reviewed_commit": sha, "method": method, "target_branch": base,
                                "review_first": flag(p, "review_first", k), "review_why": text_field(p, "review_why", k),
                                "review_where": text_field(p, "review_where", k), "review_url": link, "needs_label": nl,
-                               "waits_on": waits, "hold": text_field(p, "hold", k)})
+                               "waits_on": waits, "hold": text_field(p, "hold", k), "needs_human": nh})
         groups.append(out)
     order = [key(p["repo"], p["number"]) for g in groups for p in g["prs"]]
     for g in groups:
@@ -224,7 +237,7 @@ def group_shape(g):
 
 # ---------- GitHub ----------
 
-PR_FIELDS = """number title url state isDraft headRefOid baseRefName mergeable mergeStateStatus reviewDecision
+PR_FIELDS = """number title url createdAt state isDraft headRefOid baseRefName mergeable mergeStateStatus reviewDecision
  author{login} labels(first:50){nodes{name}}
  latestOpinionatedReviews(first:30){nodes{state author{__typename login} commit{oid}}}
  baseRef{branchProtectionRule{requiredStatusCheckContexts}
@@ -300,7 +313,7 @@ def facts(n):
     for rule in (base.get("rules") or {}).get("nodes") or []:
         required |= {c["context"] for c in (rule.get("parameters") or {}).get("requiredStatusChecks") or []}
     author = (n.get("author") or {}).get("login")
-    return {"title": n["title"], "url": n["url"], "state": n["state"], "draft": n["isDraft"], "head": n["headRefOid"],
+    return {"title": n["title"], "url": n["url"], "opened": n.get("createdAt"), "state": n["state"], "draft": n["isDraft"], "head": n["headRefOid"],
             "base": n["baseRefName"], "mergeable": n["mergeable"], "merge_state": n["mergeStateStatus"],
             "decision": n.get("reviewDecision"), "labels": [x["name"] for x in n["labels"]["nodes"]],
             "approved": [(r.get("commit") or {}).get("oid") for r in n["latestOpinionatedReviews"]["nodes"]
@@ -458,6 +471,26 @@ def judge(cfg, p, f, default, dep_facts, group_wait, batch=()):
     return "ready", None, note, False
 
 
+def for_human(cfg, p, f, prs, group_wait):
+    """What this PR needs from the human now: {what, kind, minutes, steps}, "later" when something else comes first, or None."""
+    if not f or f["state"] != "OPEN":
+        return None
+    review = p["review_first"] and not review_done(cfg, p, f)
+    nh = p.get("needs_human")
+    label = p.get("needs_label")
+    if nh:
+        return dict(nh)
+    if review:
+        waits = group_wait or any((prs.get(w) or {}).get("state") != "MERGED" for w in p["waits_on"])
+        said = p["hold"] and HUMAN_RE.search(p["hold"])  # the plan itself says that it waits on the human, draft or not
+        if not said and (waits or f["draft"] or p["hold"]):
+            return "later"
+        return {"what": p["review_why"] or p["summary"], "kind": "review", "minutes": None, "steps": p["review_where"]}
+    if label and label["label"] not in f["labels"] and not p["hold"]:
+        return {"what": f"Decide on the label {label['label']}: {p['summary']}", "kind": "decide", "minutes": None, "steps": None}
+    return None
+
+
 def group_waits(groups, prs):
     """Per group, why after_previous still holds it back, or None."""
     out = []
@@ -521,6 +554,7 @@ def view(cfg):
                           "review_first": p["review_first"], "review_why": p["review_why"],
                           "review_where": p["review_where"], "review_url": p["review_url"],
                           "review_done": bool(f) and not err and review_done(cfg, p, f),
+                          "for_human": for_human(cfg, p, f, prs, waits[gi]), "opened": (f or {}).get("opened"),
                           "waits_on": [dict(zip(("repo", "number"), split(w)),
                                             done=(prs.get(w) or {}).get("state") == "MERGED") for w in p["waits_on"]],
                           "method": p["method"], "reviewed_commit": p["reviewed_commit"],
@@ -615,6 +649,11 @@ def cmd_set(cfg, a):
         if not a.dry_run:
             write_json(path_of(cfg, "plan"), {"schema": 1, "rev": time.time_ns(), "updated_at": int(time.time()),
                                               "updated_by": by, "merged_by": raw.get("merged_by") or old.get("merged_by") or "human", "groups": groups})
+    for g in groups:
+        for p in g["prs"]:
+            if p["hold"] and HUMAN_RE.search(p["hold"]) and not p["needs_human"]:
+                print(f"merge-plan: warning: the hold of {key(p['repo'], p['number'])} speaks of the human, but needs_human is empty. "
+                      "Say there what the human must do, so that it shows in `pdo waits`", file=sys.stderr)
     print(f"merge-plan: {cfg['project']}: {n} PRs in {len(groups)} groups {'are valid; nothing stored' if a.dry_run else 'stored'}")
     return 0
 

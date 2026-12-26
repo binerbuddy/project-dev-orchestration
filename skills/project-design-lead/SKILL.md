@@ -168,6 +168,11 @@ Add the repo's own items from your notes and the intent doc. Where the notes nam
 answered only with the section you cite and the words "SME to confirm"; escalate it if the agent can't
 proceed on that basis.
 
+**What waits on the human.** A request to the human counts as asked only when it is in `pdo waits list`. Gates, questions, reviews, and PRs that are
+ready to merge get there by themselves: check that yours is there. Add anything else, with what it blocks, how long it takes, and the steps:
+`pdo waits add --title "…" --kind do|decide|review|read --minutes <n> --steps-file <f> (--blocks <repo#n> | --blocks-text "…" | --blocks-nothing) [--about <repo#n>] [--due <date>]`.
+A line in a merge plan, a comment, or STATUS.md isn't enough; in a merge plan, fill in `needs_human`. When it is answered: `pdo waits done <id>`.
+
 ## 4. Learning loop
 
 Every escalation the human answers is written back into your intent doc, so the same question never reaches them

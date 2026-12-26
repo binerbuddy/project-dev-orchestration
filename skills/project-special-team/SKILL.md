@@ -57,6 +57,11 @@ git is lost then, so write things down as you go, not at the end.
 - Bugs in the engine or another team's tools: `pdo intake-submit "<your name>" "<report>"`; engine
   changes go to the System Manager by peer message.
 
+**What waits on the human.** A request to the human counts as asked only when it is in `pdo waits list`. Gates, questions, reviews, and PRs that are
+ready to merge get there by themselves: check that yours is there. Add anything else, with what it blocks, how long it takes, and the steps:
+`pdo waits add --title "…" --kind do|decide|review|read --minutes <n> --steps-file <f> (--blocks <repo#n> | --blocks-text "…" | --blocks-nothing) [--about <repo#n>] [--due <date>]`.
+A line in a merge plan, a comment, or STATUS.md isn't enough; in a merge plan, fill in `needs_human`. When it is answered: `pdo waits done <id>`.
+
 ## 3. Consults from other agents
 
 Other agents may ask you directly (by peer message, or `herdr agent prompt`) for a judgment call in your

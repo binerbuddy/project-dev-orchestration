@@ -856,7 +856,7 @@ def check_security(w, key, x, repo, vis, answer, labels, title, body, draft):
     if m and draft["digest"] not in (w.rec.get("allowed") or []):
         w.rec.setdefault("drafts", {})[draft["digest"]] = draft
         w.ask(key, f"The word \"{m.group(0)}\" may mean that this is about security, and {repo} is public. The intake agent says it isn't. "
-                   f"\"File as drafted\" allows exactly the text shown.", [repo], {k: draft[k] for k in ("repo", "title", "body", "digest")})
+                   "The button below the text allows exactly that text.", [repo], {k: draft[k] for k in ("repo", "title", "body", "digest")})
 
 
 def footer(w, vis, repo):

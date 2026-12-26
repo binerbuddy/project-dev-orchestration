@@ -197,6 +197,8 @@ start yourself (not dispatched) finds the engine through `pdo` on PATH, else thr
 | `queue [--all]` | the ranked queue (and exclusions with reasons) |
 | `floor [P1..P4\|clear]` | show or set the spawn floor |
 | `merge-plan [--json] [--refresh]` | what to merge next, in order, with each PR's live state and the one-line command for the next safe batch; it never merges, you paste the command |
+| `waits [--urgent] [--project P]` | everything that waits on you, in one list: what blocks a team first, then PRs to merge, reading, and the rest |
+| `waits add\|edit\|done\|drop` | Repo Managers and leads: put a request to you in that list, change it, or end it |
 | `merge-plan set\|export\|passed` | Repo Managers: store the plan, print it to edit, and mark the combined check after a group as passed |
 | `loops [rearm]` | every `/loop` session, with those that stopped; `rearm` sends each stopped one its `/loop` command again, once (run it after a restart) |
 | `loops pause\|resume "<tab>"` | a loop stopped on purpose: not reported, and not re-armed |

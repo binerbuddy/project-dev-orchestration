@@ -244,7 +244,7 @@ def herdr_state():
 # ---------- GitHub per repo ----------
 
 FLEET_Q = """query fleet($o:String!,$r:String!){repository(owner:$o,name:$r){
-  pullRequests(states:OPEN,first:100){totalCount nodes{number title url isDraft headRefName labels(first:30){nodes{name}}}}
+  pullRequests(states:OPEN,first:100){totalCount nodes{number title url createdAt isDraft headRefName labels(first:30){nodes{name}}}}
   gates: issues(states:OPEN,labels:["awaiting-ux-gate","awaiting-decision"],first:50){nodes{number title url labels(first:20){nodes{name}}}}}}"""
 CLAIMS_Q = """query fleetclaims($o:String!,$r:String!){repository(owner:$o,name:$r){
   claims: labels(first:50,query:"managed-by:"){nodes{name issues(states:OPEN,first:100){totalCount nodes{number title url}}}}}}"""
@@ -333,7 +333,7 @@ def repo_facts(org, repo, env, cache):
               timeout=30, env=env) if env is not None else None
     try:
         d = json.loads(raw)["data"]["repository"]
-        prs = [{"number": n["number"], "title": n["title"], "url": n["url"], "draft": n["isDraft"],
+        prs = [{"number": n["number"], "title": n["title"], "url": n["url"], "draft": n["isDraft"], "opened": n.get("createdAt"),
                 "branch": n["headRefName"], "labels": [l["name"] for l in n["labels"]["nodes"]]}
                for n in d["pullRequests"]["nodes"]]
         gates = [{"number": n["number"], "title": n["title"], "url": n["url"],
@@ -1428,6 +1428,22 @@ def main():
               "advice": advice, "deps": deps, "native_deps": native,
               "claims": sorted(claims.values(), key=lambda e: (-e["count"], e["slug"])), "stale_claims": stale,
               "advice_written": written, "warnings": WARN}
+    if not a.project:  # what `pdo waits` joins with the teams' own entries, so that it needn't read GitHub again
+        # one checkout can be the home of a second team under another org name, where GitHub has no such repo: read once is read
+        def store(c, r):
+            d = run(["git", "-C", c["repo_root"][r], "rev-parse", "--path-format=absolute", "--git-common-dir"], timeout=10)
+            return (d or "").strip() or c["repo_root"][r]
+        failed = [(c, r) for c in cfgs for r in c["repo_root"] if not facts.get((c["org"], r))]
+        seen = {store(c, r) for c in cfgs for r in c["repo_root"] if r in {x for _, x in failed} and facts.get((c["org"], r))}
+        unread = {f"{c['org']}/{r}" for c, r in failed if store(c, r) not in seen}
+        edges = {(e["blocker"], e["blocked"]) for f in facts.values() for e in (f or {}).get("native_deps") or []} | {(d["blocker"], d["blocked"]) for d in deps}
+        try:
+            pdo_config.write_atomic(os.path.join(pdo_config.fleet_dir(), "waiting.json"), {
+                "at": int(time.time()), "waiting": report["waiting_on_you"], "orgs": {c["project"]: c["org"] for c in cfgs},
+                "read": sorted(f"{o}/{r}" for (o, r), f in facts.items() if f), "unread": sorted(unread),
+                "edges": sorted(edges), "opened": {f"{o}/{r}#{x['number']}": x["opened"] for (o, r), f in facts.items() for x in (f or {}).get("prs") or [] if x.get("opened")}})
+        except OSError as e:
+            warn(f"waiting.json: {e}")
     if a.json:
         json.dump(report, sys.stdout, indent=1)
         print()
