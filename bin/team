@@ -6,6 +6,7 @@ Usage: team status [--team <team>] [--plan] --json
        team down --team <team>=<revision> [--team ...] [--everyone] --request <uuid> --json      all or nothing
        team keep --team <team> [--team ...] --request <uuid> --json      the brake: ends a shutdown that goes on. What is stopped already stays stopped
        team confirm --team <team> [--team ...] --json      in a terminal: the standing tabs that run now under this team's names are the engine's
+       team on-request --team <team> --tab "<name>" --by "<who>" (--why "<reason>" | --clear) --json      a start of the team leaves this tab out
 
 A team is a project's Repo Manager, Design Lead, orchestrator, QC Agent, and Human Review; a shutdown takes its builders too. Special teams, epic and category
 leads, and the CEO, the System Manager, and intake are never part of it. TEAM_KEEP_UP=1 in a project's env leaves its team out; TEAM_PAUSED="<why>" keeps it
@@ -19,6 +20,10 @@ From `down` on, no builder of the team starts or resumes, until `up` or `keep`. 
 Design Lead, and the Repo Manager last. A tab is closed only when the engine's own record says that it started it, its turn has ended, nothing runs in the
 background except a builder's own tools and dev servers that the engine knows (not one that runs as a background command of its session), no question is open, and no unsent text stands in it; else it waits, or stays, and the row says
 why. A tab from before the engine kept this record stays until `confirm`, or until the engine starts it again. Nothing is committed, stashed, or deleted.
+
+`on-request` marks one tab, for instance a Design Lead that isn't needed now: `up` and `pdo team-up` leave it out, and the plan names it with the reason. It never
+stops a tab, changes no setting, and the tab's own start command still starts it. The Repo Manager can't be marked. An agent may use it on the word of the human or
+the CEO, and names them in --by; each change is in the log.
 
 `keep` also lifts a hold that a call left behind when it was killed. If the disk is full, taking the hold away is enough to stop a shutdown.
 
@@ -52,6 +57,15 @@ def main():
         p.add_argument("--request", required=True)
         if what != "keep":
             p.add_argument("--everyone", action="store_true", help="refused unless these are exactly the teams that aren't paused and whose plan has can: true")
+    p = sub.add_parser("on-request")
+    p.add_argument("--team", action="append", required=True)
+    p.add_argument("--tab", required=True, help="its name, or design_lead, orchestrator, qc_agent, or human_review")
+    p.add_argument("--by", required=True, help="who does it, and on whose word")
+    g = p.add_mutually_exclusive_group(required=True)
+    g.add_argument("--why")
+    g.add_argument("--clear", action="store_true")
+    p.add_argument("--json", action="store_true", required=True)
+    p.add_argument("--remote", metavar="DEVICE", help="always refused")
     a = ap.parse_args()
     for s in (signal.SIGTERM, signal.SIGHUP):  # a caller that gives up: the call puts everything back that it had begun
         signal.signal(s, lambda *_: sys.exit(1))
@@ -59,6 +73,8 @@ def main():
         return pdo_issue.run("team", lambda: pdo_team.status(a.team, a.plan))
     if a.what == "confirm":
         return pdo_issue.run("team", lambda: pdo_team.confirm(a.team, a.remote))
+    if a.what == "on-request":
+        return pdo_issue.run("team", lambda: pdo_team.set_on_request(a.team, a.tab, a.by, a.why, a.clear, a.remote))
     if a.what == "keep":
         return pdo_issue.run("team", lambda: pdo_team.keep(a.team, a.request, a.remote))
     return pdo_issue.run("team", lambda: pdo_team.change(a.what, a.team, a.request, a.everyone, a.remote))

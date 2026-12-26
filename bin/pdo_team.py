@@ -8,6 +8,7 @@ In <fleet folder>/team/, per project:
   <p>.op.json        the start or shutdown that goes on, or the last one: a process of its own does it, and writes each step here
   <p>.keep           "stop the stopping", for one request: the shutdown reads it before every step. No lock holds it up
   <p>.starting/      a file for each builder that is past the hold's check, and not yet in agents/: a shutdown counts it as a builder
+  <p>.on-request.json  the tabs that a start of the team leaves out, {part: {by, why, at}}. It says nothing about a tab that runs, or about who is the lead
   tabs/<name>.json   which tab and which program the engine started under this name. Without it, a tab isn't the engine's to close
 """
 import contextlib
@@ -510,6 +511,44 @@ def asleep(f, m):
     write(f, {**m, "session_id": c["session"], "hibernated_at": c["at"], "hibernate_reason": "shutdown", "workspace_id": None, "pane_id": None, "tab_id": None})
 
 
+def on_request(project):
+    """{part: why, with who said it} for the tabs that only start by hand. An error when it can't be read: then no team start may guess."""
+    try:
+        d = read(file_of(project, "on-request.json")) or {}
+        return {str(k): f"Only on request, set by {v['by']}: {v['why']}" for k, v in d.items()}
+    except (OSError, ValueError, KeyError, TypeError):
+        raise Unread("which tabs start only on request can't be read") from None
+
+
+def set_on_request(teams, tab, by, why=None, clear=False, remote=None):
+    """Mark one tab of a team, or take its mark away. An agent may do it on the word of the human or the CEO: it stops nothing, and starts nothing."""
+    if remote is not None:
+        raise Stop(NOT_ALLOWED, "not from a remote device")
+    for what, text in (("--by", by), ("--why", why)):
+        if text is None and what == "--why":
+            continue
+        if not text.strip() or len(text) > 200 or not text.isprintable():
+            raise Stop(USAGE, f"{what} is one line of plain text, up to 200 characters")
+    p, cfgs = next(iter(asked_for(teams, False))), configs()
+    if len(teams) != 1 or p not in cfgs:
+        raise Stop(USAGE, "one team of this command: --team <team>")
+    part = next((k for k, n in names_of(cfgs[p]).items() if tab in (k, n)), None)
+    if not part or part == "manager":
+        raise Stop(USAGE, f"--tab is one of these: {', '.join(n for k, n in names_of(cfgs[p]).items() if k != 'manager')}")
+    with lock(p):
+        try:
+            d = read(file_of(p, "on-request.json")) or {}
+        except (OSError, ValueError):
+            raise Stop(FAILED, "the marks can't be read; nothing was changed") from None
+        old, new = d.get(part), None if clear else {"by": by.strip(), "why": why.strip(), "at": int(time.time())}
+        if (old is None) == clear and (clear or [old.get("by"), old.get("why")] == [new["by"], new["why"]]):
+            return {"result": "already", "teams": status([p])["teams"]}
+        d.pop(part, None)
+        write(file_of(p, "on-request.json"), {**d, part: new} if new else d)
+    log("on-request", team=p, part=part, name=names_of(cfgs[p])[part], cleared=clear, by=by.strip(), why=(why or "").strip() or None)
+    return {"result": "done", "teams": status([p])["teams"]}
+
+
 def follows(cfg):
     """What comes after a start: the orchestrator starts builders by itself, from this floor on, and so many."""
     import pdo_issue
@@ -547,29 +586,35 @@ def row(cfg, snap, deep):
     except Unread as e:
         out["error"] = out["up"]["why_not"] = out["down"]["why_not"] = str(e)
         return out
-    out["parts"] = [{"part": k, "name": n, "state": "up" if s else "down", "why": None} for k, n, s in parts]
+    try:
+        left_out, unread = on_request(p), None
+    except Unread as e:  # a shutdown doesn't need it
+        left_out, unread = {}, f"{str(e)[0].upper()}{str(e)[1:]}."
+    left_out = {k: left_out[k] for k, _, s in parts if k in left_out and not s}
+    out["parts"] = [{"part": k, "name": n, "state": "up" if s else "down", "why": left_out.get(k)} for k, n, s in parts]
     if op:
         out["since"], out["last"] = op.get("at"), {"direction": op.get("dir"), "state": op.get("state"), "at": op.get("at"), "steps": op.get("steps") or []}
     ups, goes = sum(bool(s) for _, _, s in parts), running(p)
-    out["state"] = (op["state"] if op and op.get("state") in ("starting", "stopping") else "stopping" if held else "starting") if goes else "up" if ups == len(parts) else "down" if not ups and not builders and not begun else "partly"
+    out["state"] = (op["state"] if op and op.get("state") in ("starting", "stopping") else "stopping" if held else "starting") if goes else "up" if ups and ups + len(left_out) == len(parts) else "down" if not ups and not builders and not begun else "partly"
     if op and op.get("state") in ("starting", "stopping", "unknown") and not goes:
         out["stalled"] = True
         out["state"] = op["state"] if op["state"] == "stopping" else out["state"]
     if goes or out["stalled"]:
         out["waits"] = [s for s in (op or {}).get("steps") or [] if s.get("state") == "waits"]
     pause = pdo_config.new_work_paused()
-    missing = [n for _, n, s in parts if not s]
+    missing = [n for k, n, s in parts if not s and k not in left_out]
     up, down = out["up"], out["down"]
-    up["why_not"] = "It is being started or shut down now." if goes else "All new work is paused." if pause else "Everything runs already." if not missing and not held else None
+    up["why_not"] = "It is being started or shut down now." if goes else "All new work is paused." if pause else unread if unread else "Everything runs already." if not missing and not held else None
     down["why_not"] = "It is being started or shut down now." if goes else "Nothing runs." if not ups and not builders and not begun else None
     up["can"], down["can"] = not up["why_not"], not down["why_not"]
     if not deep:
         return out
     # up
     up.update(starts=missing, memory_mb=PART_MB * len(missing), then=follows(cfg),
-              not_run=[{"name": "the project's own start script", "why": "It only runs from a terminal."}] if cfg.get("team_up_hook") else [])
+              not_run=[{"name": n, "why": left_out[k]} for k, n, _ in parts if k in left_out]
+              + ([{"name": "the project's own start script", "why": "It only runs from a terminal."}] if cfg.get("team_up_hook") else []))
     if up["can"]:
-        up["revision"] = sha([p, "up", missing, up["then"], paused, bool(held)])
+        up["revision"] = sha([p, "up", missing, up["then"], paused, bool(held), *([sorted(left_out.items())] if left_out else [])])
     # down
     for part, name, slot in parts:
         if not slot:
@@ -1050,6 +1095,11 @@ class Run:
         for part, name, slot in parts_of(self.cfg, slots()):
             if slot:
                 continue
+            try:
+                if part in on_request(self.p):  # as it is now: a mark may have come after the click
+                    continue
+            except Unread as e:
+                stuck = str(e)
             stuck = stuck or self.room()
             if stuck:
                 self.step(name, "failed", stuck)
@@ -1087,12 +1137,16 @@ def run(project, request):
 
 
 def main(argv):
-    """For the engine's own scripts: begin <project> <key> <pid> | held <project> | launched <name> <pane> <since> [open] | run <project> <request>"""
+    """For the engine's own scripts: begin <project> <key> <pid> | held <project> | on-request <project> <part> | launched <name> <pane> <since> [open] | run <project> <request>"""
     try:
         if argv[0] in ("begin", "held"):
             why = begin(argv[1], argv[2], int(argv[3])) if argv[0] == "begin" else why_held(argv[1])
             print(why or "free")
             return 4 if why else 0
+        if argv[0] == "on-request":  # 0 and the reason: a team start leaves it out. 1: it may start
+            why = on_request(argv[1]).get(argv[2])
+            print(why or "")
+            return 0 if why else 1
         if argv[0] == "launched":
             launched(argv[1], argv[2], float(argv[3]), float(argv[3]) + OPEN_START if argv[4:] == ["open"] else None)
             return 0

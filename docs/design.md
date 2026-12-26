@@ -359,7 +359,8 @@ watcher).
   A turn has ended when herdr, the screen, the session's own file, its helpers, and the programs in its worktree all say so, twice in a row; what can't be
   read counts as working. `keep` is the brake: a mark that is read before every step, so no lock holds it up; a hold that is gone counts the same. The process
   holds `<project>.run` locked while it lives, which is how anybody else knows. If it dies, the hold stays and `status`
-  says `stalled`. `tests/team-trial` sets up made-up teams with a stand-in for herdr.
+  says `stalled`. `team on-request` marks a tab that a start leaves out; it is kept in `<project>.on-request.json`, not in the project's env, because it changes from day
+  to day, and nothing else reads it: who is the lead stays a setting. `tests/team-trial` sets up made-up teams with a stand-in for herdr.
 - **Pause all and stop one (2026-12-25).** Repairs for a terminal, over SSH too. Neither takes text, and only the human and
   leads may use them, except that anyone may pause (`pdo_config.operator`). `bin/new-work` is a switch of its own rather than saved and restored
   limits: nothing is overwritten, so nothing can be restored wrongly. It acts in `mem-gate reserve`, which every spawn and

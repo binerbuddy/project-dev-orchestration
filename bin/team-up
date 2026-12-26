@@ -51,8 +51,15 @@ if [[ "${AGENT_LAYOUT:-tabs}" == tabs && -n "${MANAGER:-}" && "$MANAGER" != "$OR
   echo "team-up: $MANAGER isn't running; start it first (pdo start-manager --project $PROJECT), then run team-up from it"
   exit 1
 fi
+# left_out <part>: succeeds and says why, when a team start leaves this tab out (`pdo team on-request`). What can't be read doesn't start either
+left_out() {
+  local why rc=0; why="$(python3 -B "$HERE/bin/pdo_team.py" on-request "$PROJECT" "$1" 2>&1)" || rc=$?
+  [[ $rc -ne 1 || -n "$why" ]] || return 1
+  echo "not started. $why"
+}
 start_orchestrator() {
 step "$ORCH"
+! left_out orchestrator || return 0
 out="$("$HERE/bin/start-orchestrator" --project "$PROJECT" 2>&1)"; rc=$?
 if [[ $rc -ne 0 && "$out" == *"already running"* ]]; then
   # The tab surviving doesn't mean its /loop does: after a "shut down" the agent sits idle with the
@@ -81,9 +88,9 @@ else result <<<"$out"; fi
 }
 [[ "${MANAGER:-}" == "$ORCH" ]] && start_orchestrator
 step "intake";                 "$HERE/bin/start-intake" --project "$PROJECT" 2>&1 | result
-step "Human Review ($PROJECT)"; "$HERE/bin/start-qc" --project "$PROJECT" 2>&1 | result
+step "Human Review ($PROJECT)"; left_out human_review || "$HERE/bin/start-qc" --project "$PROJECT" 2>&1 | result
 if [[ -n "${AGENT_QC_PORTS:-}" ]]; then
-  step "QC Agent ($PROJECT)";  "$HERE/bin/start-agent-qc" --project "$PROJECT" 2>&1 | result
+  step "QC Agent ($PROJECT)";  left_out qc_agent || "$HERE/bin/start-agent-qc" --project "$PROJECT" 2>&1 | result
 else
   step "QC Agent ($PROJECT)"
   why="$("$HERE/bin/qc-agent" missing --project "$PROJECT" 2>/dev/null | sed -n "s/^QC Agent ($PROJECT): //p")"
