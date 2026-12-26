@@ -1,8 +1,9 @@
-"""pdo_issue — issues as a dashboard shows them: `pdo triage list`, `pdo issue show`, and `pdo issue repos`. This part only reads.
+"""pdo_issue — issues as a dashboard shows them: `pdo triage list`, `pdo issue show`, and `pdo issue repos`. This part only reads; what writes is in pdo_issue_write.
 
 One GraphQL query per repo or issue. What GitHub can't tell for certain is an error of that repo or issue, never a guess: a short list must not
 look complete, and an author whose rights can't be read isn't trusted. What holds an issue comes from bin/queue's own function.
 """
+import argparse
 import concurrent.futures
 import datetime
 import json
@@ -28,15 +29,18 @@ LEVELS = ("P1", "P2", "P3", "P4")
 
 WHO = "author{login __typename}"
 CORE = f"""number title body url state stateReason createdAt {WHO} editor{{login __typename}} lastEditedAt issueType{{name}}
- assignees(first:20){{nodes{{login}}}} labels(first:100){{totalCount nodes{{name}}}}
- blockedBy(first:50){{totalCount nodes{{number state title repository{{nameWithOwner}}}}}}
- blocking(first:50){{totalCount nodes{{number state repository{{nameWithOwner}} labels(first:50){{nodes{{name}}}}}}}}
- projectItems(first:20) @include(if:$b){{nodes{{project{{number owner{{... on Organization{{login}} ... on User{{login}}}}}} fieldValueByName(name:"Status"){{... on ProjectV2ItemFieldSingleSelectValue{{name}}}}}}}}
+ fullDatabaseId assignees(first:20){{totalCount nodes{{login}}}} labels(first:100){{totalCount nodes{{name}}}}
+ blockedBy(first:50){{totalCount nodes{{number state title fullDatabaseId repository{{nameWithOwner}}}}}}
+ blocking(first:50){{totalCount nodes{{number state repository{{nameWithOwner}} labels(first:100){{totalCount nodes{{name}}}}}}}}
+ projectItems(first:50) @include(if:$b){{totalCount nodes{{project{{number owner{{... on Organization{{login}} ... on User{{login}}}}}} fieldValueByName(name:"Status"){{... on ProjectV2ItemFieldSingleSelectValue{{name}}}}}}}}
  timelineItems(last:1,itemTypes:[RENAMED_TITLE_EVENT]){{nodes{{... on RenamedTitleEvent{{createdAt actor{{login __typename}}}}}}}}"""
 LIST_Q = f"""query($o:String!,$r:String!,$l:[String!],$c:String,$b:Boolean!){{repository(owner:$o,name:$r){{nameWithOwner visibility
  issues(first:50,after:$c,states:OPEN,labels:$l,orderBy:{{field:CREATED_AT,direction:ASC}}){{pageInfo{{hasNextPage endCursor}} nodes{{{CORE}}}}}}}}}"""
+COMMENT = f"fullDatabaseId createdAt body lastEditedAt editor{{login __typename}} {WHO}"
 SHOW_Q = f"""query($o:String!,$r:String!,$n:Int!,$b:Boolean!){{repository(owner:$o,name:$r){{nameWithOwner visibility issue(number:$n){{{CORE}
- comments(last:{NEWEST}){{totalCount nodes{{fullDatabaseId createdAt body {WHO}}}}}}}}}}}"""
+ comments(last:{NEWEST}){{totalCount nodes{{{COMMENT}}}}}}}}}}}"""
+COMMENTS_Q = f"""query($o:String!,$r:String!,$n:Int!,$c:String){{repository(owner:$o,name:$r){{nameWithOwner visibility issue(number:$n){{
+ comments(first:100,after:$c){{totalCount pageInfo{{hasNextPage endCursor}} nodes{{{COMMENT}}}}}}}}}}}"""
 REPO_Q = """query($o:String!,$r:String!,$c:String){repository(owner:$o,name:$r){nameWithOwner visibility issueTypes(first:50){nodes{name isEnabled}}
  labels(first:100,after:$c){pageInfo{hasNextPage endCursor} nodes{name}}}}"""
 
@@ -45,13 +49,28 @@ class Unread(Exception):
     """This repo or issue can't be read now. The text is for the human and never holds GitHub's own text."""
 
 
+def gh(repo, *args):
+    """The project's own GitHub login. In a trial (pdo_card.trial) a made-up GitHub in the trial's folder: never the real one."""
+    if pdo_card.trial() is None:
+        return box().gh(repo, *args)
+    if "hub" not in _HUB:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("issuehub", os.path.join(pdo_card.BIN, "..", "tests", "issuehub.py"))
+        _HUB["hub"] = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(_HUB["hub"])
+    return _HUB["hub"].Hub(os.path.join(pdo_card.folder(), "trial-issues.json")).gh(repo, *args)
+
+
+_HUB = {}
+
+
 def ask(repo, query, **var):
     o, r = repo.split("/")
     args = ["-f", f"query={query}", "-f", f"o={o}", "-f", f"r={r}"]
     for k, v in var.items():
         if v is not None:
             args += ["-F" if isinstance(v, int) else "-f", f"{k}={json.dumps(v) if isinstance(v, bool) else v}"]
-    got = box().gh(repo, "api", "graphql", *args)
+    got = gh(repo, "api", "graphql", *args)
     try:
         d = json.loads(got.stdout)
     except ValueError:
@@ -76,10 +95,12 @@ _TRUST, _TRUST_LOCK = {}, threading.Lock()
 
 
 def who(repo, actor):
-    """{login, trusted}: the login is one of the project's own accounts, or may write to the repo. Not certain means not trusted."""
+    """{login, trusted, shared}. trusted: one of the project's own accounts, or it may write to the repo; not certain means not trusted. shared: the agents
+    of some project write with this account too, so it says "from the team", never "from the human"."""
     login = (actor or {}).get("login")
     if not login:
-        return {"login": None, "trusted": False}
+        return {"login": None, "trusted": False, "shared": False}
+    shared = login.lower() in {str(t.get("gh_user") or "").lower() for t in box().teams}
     key = (repo.lower(), login.lower())
     with _TRUST_LOCK:
         if key not in _TRUST:
@@ -89,9 +110,9 @@ def who(repo, actor):
             elif actor.get("__typename") != "User" or not re.fullmatch(r"[A-Za-z0-9-]+", login):
                 _TRUST[key] = False
             else:
-                r = box().gh(repo, "api", f"repos/{repo}/collaborators/{login}/permission", "--jq", ".permission")
+                r = gh(repo, "api", f"repos/{repo}/collaborators/{login}/permission", "--jq", ".permission")
                 _TRUST[key] = r.returncode == 0 and r.stdout.strip() in ("admin", "write")
-        return {"login": login, "trusted": _TRUST[key]}
+        return {"login": login, "trusted": _TRUST[key], "shared": shared}
 
 
 # ---------- labels ----------
@@ -175,6 +196,15 @@ def in_words(reason):
             }.get(head, "the System Manager works on it" if head.startswith("orchestrator-system") else reason)
 
 
+def board(cfg, x):
+    """(the issue's column on the project's own board or None, whether that is certain)."""
+    if not cfg.get("project_number"):
+        return None, True
+    mine = [i for i in (x.get("projectItems") or {}).get("nodes") or [] if str(i["project"]["number"]) == str(cfg["project_number"]) and i["project"]["owner"]["login"].lower() == cfg["org"].lower()]
+    status = next((i["fieldValueByName"]["name"] for i in mine if i.get("fieldValueByName")), None)
+    return status, status is not None or not mine and x.get("projectItems") is not None
+
+
 class World:
     """What decides about a start besides the issue itself, read once per command."""
     def __init__(self):
@@ -186,8 +216,9 @@ class World:
         self.paused = bool(pdo_config.new_work_paused())
         try:
             self.wanted, self.rule = pdo_config.priority_issues()
+            self.sure = True
         except (OSError, ValueError):
-            self.wanted, self.rule = set(), "ahead"
+            self.wanted, self.rule, self.sure = set(), "ahead", False
         self.failed = {}
 
     def failures(self, cfg):
@@ -216,8 +247,7 @@ class World:
             return {"will": False, "held_by": ["this project has no queue"]}
         p = [l.lower() for l in cfg["p_labels"]]
         labels = [l for l in names(x) if l.lower() not in p and l.lower() != TRIAGE] + [cfg["p_labels"][level - 1]]
-        status = next((i["fieldValueByName"]["name"] for i in (x.get("projectItems") or {}).get("nodes") or [] if i and i.get("fieldValueByName") and cfg.get("project_number")
-                       and str(i["project"]["number"]) == str(cfg["project_number"]) and i["project"]["owner"]["login"].lower() == org.lower()), None)
+        status = board(cfg, x)[0]
         rest = {"assignees": x["assignees"]["nodes"], "labels": [{"name": l} for l in labels], "type": x["issueType"],
                 "issue_dependencies_summary": {"blocked_by": sum(b["state"] == "open" for b in blockers)}}
         held = self.q.exclusions(cfg, rest, name, status, any(w.startswith(f"{name}-{n} ") for w in self.names), (name, n) in self.failures(cfg),
@@ -261,11 +291,15 @@ def when(t):
     return datetime.datetime.fromisoformat(t.replace("Z", "+00:00"))
 
 
+def whole(x):
+    lists = [x[k] for k in ("labels", "blockedBy", "blocking", "assignees")] + [t["labels"] for t in x["blocking"]["nodes"] if t] + ([x["projectItems"]] if x.get("projectItems") else [])
+    if any(v["totalCount"] > len(v["nodes"]) or None in v["nodes"] for v in lists):
+        raise Unread(f"#{x['number']} has more labels, blockers, or boards than can be read")
+
+
 def item(world, cfg, repo, vis, x):
     """An issue in the form of `triage list`, with its whole text."""
-    for k in ("labels", "blockedBy", "blocking"):
-        if x[k]["totalCount"] > len(x[k]["nodes"]) or None in x[k]["nodes"]:
-            raise Unread(f"#{x['number']} has more labels or blockers than can be read")
+    whole(x)
     renamed = next((e for e in x["timelineItems"]["nodes"] if e), None)
     edits = {"body": who(repo, x["editor"]) | {"at": x["lastEditedAt"]} if x["lastEditedAt"] else None,
              "title": who(repo, renamed["actor"]) | {"at": renamed["createdAt"]} if renamed else None}
@@ -379,32 +413,69 @@ def repo_labels(repo):
 
 
 def by_human(repo, c):
-    """Only what the engine's own record of a posted comment proves."""
+    """Only what the engine's own record of a posted comment proves: an answer to a card, or a comment written with `pdo issue`."""
     try:
-        return pdo_card.is_ours(repo, int(c["fullDatabaseId"]), c["body"]) is True
+        cid = int(c["fullDatabaseId"])
+        return pdo_card.is_ours(repo, cid, c["body"]) is True or wrote(repo, cid, c["body"])
     except (OSError, ValueError, KeyError, TypeError):
         return False
 
 
-def show(ref):
-    repo, n, cfg = home_of(ref)
+def wrote_file():
+    return os.path.join(pdo_config.fleet_dir(), "issue-comments.jsonl")
+
+
+def wrote(repo, cid, body):
+    """Did `pdo issue` post exactly this comment for the human? An edited one no longer counts."""
     try:
-        x, (_, all_labels) = ask(repo, SHOW_Q, n=n, b=bool(cfg.get("project_number"))), repo_labels(repo)
-        i, vis = x["issue"], visibility(x)
-        out = item(World(), cfg, repo, vis, i)
-        out["comments"] = [{"id": int(c["fullDatabaseId"]), "author": who(repo, c["author"]), "at": c["createdAt"], "body": c["body"], "by_human": by_human(repo, c)} for c in i["comments"]["nodes"]]
-    except Unread as e:
-        raise Stop(FAILED, f"{ref} can't be read: {e}") from None
+        with open(wrote_file(), encoding="utf-8") as f:
+            rows = [json.loads(line) for line in f if line.strip()]
+    except FileNotFoundError:
+        return False
+    return any(r["repo"].lower() == repo.lower() and r["id"] == cid and r["sha"] == sha(body) for r in rows)
+
+
+def comment_row(repo, c):
+    return {"id": int(c["fullDatabaseId"]), "author": who(repo, c["author"]), "at": c["createdAt"], "body": c["body"], "by_human": by_human(repo, c),
+            "editor": who(repo, c["editor"]) | {"at": c["lastEditedAt"]} if c.get("lastEditedAt") else None}
+
+
+def view(cfg, repo, vis, x, comments, total, all_labels, world=None):
+    """The form of `issue show`."""
+    out = item(world or World(), cfg, repo, vis, x)
     why, secret = {}, vis == "public" and "security" in {l.lower() for l in out["labels"]}
-    if i["state"] != "OPEN":
+    if x["state"] != "OPEN":
         why = {"priority": "the issue is closed", "close": "the issue is closed"}
     elif secret:
         why = {"close": "a public security issue is closed on GitHub, not here"}
     missing = [l for l in cfg["p_labels"] if l not in all_labels]
     if "priority" not in why and missing:
         why["priority"] = "the repo has no label " + ", ".join(missing)
-    return {**out, "state": i["state"].lower(), "state_reason": (i["stateReason"] or "").lower() or None, "comments_total": i["comments"]["totalCount"],
+    return {**out, "comments": [comment_row(repo, c) for c in comments], "state": x["state"].lower(), "state_reason": (x["stateReason"] or "").lower() or None, "comments_total": total,
             "repo_labels": label_rows(cfg, all_labels, set(out["labels"])), "allowed": {"priority": "priority" not in why, "close": "close" not in why, "why_not": why}}
+
+
+def show(ref):
+    repo, n, cfg = home_of(ref)
+    try:
+        x, (_, all_labels) = ask(repo, SHOW_Q, n=n, b=bool(cfg.get("project_number"))), repo_labels(repo)
+        c = x["issue"]["comments"]
+        return view(cfg, repo, visibility(x), x["issue"], c["nodes"], c["totalCount"], all_labels)
+    except Unread as e:
+        raise Stop(FAILED, f"{ref} can't be read: {e}") from None
+
+
+def said(ref, cid):
+    """`issue wrote`: did the human write this comment through the engine? Direction only; it approves nothing."""
+    repo, _, _ = home_of(ref)
+    r = gh(repo, "api", f"repos/{repo}/issues/comments/{cid}")
+    try:
+        c = json.loads(r.stdout) if r.returncode == 0 else {}
+    except ValueError:
+        c = {}
+    if not c.get("id") or not str(c.get("issue_url") or "").lower().endswith(f"/{repo}/issues/{ref.split('#')[1]}".lower()):
+        raise Stop(FAILED, "this comment can't be read, or it is on another issue")
+    return {"by_human": by_human(repo, {"fullDatabaseId": c["id"], "body": c["body"]}), "covers": "It is direction, and nothing more: no gate, merge, release, permission, or final go."}
 
 
 def repos(project=None):
@@ -418,12 +489,20 @@ def repos(project=None):
     return {"repos": sorted(got, key=lambda r: r["repo"].lower()), "errors": errors}
 
 
+class Parser(argparse.ArgumentParser):
+    """A wrong call is JSON too."""
+    def error(self, message):
+        print(json.dumps({"result": "usage", "error": message}, ensure_ascii=False))
+        print(f"{self.prog}: {message}", file=sys.stderr)
+        sys.exit(USAGE)
+
+
 def run(name, do):
     """Print what do() gives as one JSON object, also for an error; return the exit code."""
     try:
         out, code = do(), 0
     except Stop as e:
-        out, code = {"result": {USAGE: "usage", FAILED: "failed"}.get(e.code, "refused"), "error": e.why}, e.code
+        out, code = {"result": {USAGE: "usage", FAILED: "failed", 3: "not-allowed", 4: "refused", 6: "changed", 7: "unsure"}[e.code], "error": e.why, **{k: v for k, v in e.out.items() if k != "recorded"}}, e.code
     except Exception as e:  # noqa: BLE001 - never a traceback in place of the JSON, and never GitHub's text
         out, code = {"result": "failed", "error": f"{type(e).__name__}"}, FAILED
     print(json.dumps(out, ensure_ascii=False))

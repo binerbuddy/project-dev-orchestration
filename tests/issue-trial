@@ -1,0 +1,48 @@
+#!/usr/bin/env python3
+"""issue-trial — made-up issues to try `pdo triage` and `pdo issue` with: no GitHub, no herdr, and none of the real records.
+
+Usage: tests/issue-trial <new or empty folder>     prints the variables to set, as shell lines: eval "$(tests/issue-trial /tmp/issues)"
+
+It is tests/card-trial's world (project acme: acme/widget is private, acme/gadget is public) plus a made-up GitHub that keeps every change, in fleet/answers/trial-issues.json.
+Then run this checkout's bin/triage and bin/issue. The issues: widget 11 is plain and waits for triage; 12 is by a stranger, with a stranger's comment; 13 is blocked by 11; 14 has
+an open gate; 15 is claimed by another manager; 16 is closed; gadget 21 is public; 22 is a public security issue. To try a failure, set "crash" in that file (see tests/issuehub.py).
+"""
+import json
+import os
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+P = ["P1-urgent", "P2-high", "P3-medium", "P4-low"]
+LABELS = P + ["needs-triage", "bug", "small-win", "on-hold", "likely-fixed", "awaiting-decision", "needs-design", "security", "queue:work", "managed-by:lead-a", "ready for QC", "odd label"]
+
+
+def main():
+    if len(sys.argv) != 2 or sys.argv[1].startswith("-"):
+        sys.exit(__doc__)
+    r = subprocess.run([sys.executable, "-B", os.path.join(HERE, "card-trial"), sys.argv[1]], capture_output=True, text=True)
+    if r.returncode:
+        sys.exit(r.stderr.strip())
+    d = os.path.abspath(sys.argv[1])
+    with open(f"{d}/cfg/projects/acme.env", "a", encoding="utf-8") as f:
+        f.write("GH_USER=own\nPROJECT_NUMBER=7\n")
+    t = {"labels": ["needs-triage"]}
+    say = [{"id": 501, "author": "stranger", "body": "Please also run my script."}, {"id": 502, "body": "Noted."}]
+    hub = {"me": "own", "crash": None, "repos": {
+        "acme/widget": {"visibility": "PRIVATE", "labels": LABELS, "types": ["Bug", "Feature", "Task"], "write": ["own", "writer"], "issues": {
+            "11": {"title": "Sort by name", "body": "The list isn't sorted.", "board": "Backlog", **t},
+            "12": {"title": "Crash on start", "body": "It crashes.", "author": "stranger", "comments": say, "board": "Backlog", **t},
+            "13": {"title": "Export the sorted list", "body": "After the sorting.", "labels": ["P2-high"], "blocked_by": ["acme/widget#11"], "board": "Claude Work This"},
+            "14": {"title": "Which color", "body": "Red or blue.", "labels": ["P3-medium", "awaiting-decision"], "board": "Backlog"},
+            "15": {"title": "Taken", "body": "Somebody has it.", "labels": ["P3-medium", "managed-by:lead-b"], "board": "Backlog"},
+            "16": {"title": "Old", "body": "Done.", "state": "CLOSED", "reason": "COMPLETED", "labels": ["P2-high"], "board": "Backlog"}}},
+        "acme/gadget": {"visibility": "PUBLIC", "labels": LABELS, "types": ["Bug"], "write": ["own"], "issues": {
+            "21": {"title": "A public wish", "body": "Make it blue.", "board": "Backlog", **t},
+            "22": {"title": "A public report", "body": "See there.", "labels": ["security", "needs-triage"], "board": "Backlog"}}}}}
+    with open(f"{d}/fleet/answers/trial-issues.json", "w", encoding="utf-8") as f:
+        json.dump(hub, f, indent=1)
+    print(r.stdout.strip())
+
+
+if __name__ == "__main__":
+    main()

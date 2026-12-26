@@ -338,7 +338,14 @@ watcher).
 - **Issues for a dashboard (2026-12-26).** `bin/triage list` and `bin/issue show|repos` only read (`bin/pdo_issue.py`), with about one GraphQL point per
   repo. What GitHub doesn't tell completely is an error for that repo, never a shorter list. `starts` uses `exclusions()` of `bin/queue`, so the page and
   the queue can't disagree about what holds an issue. A blocker takes the level of the issues it directly holds up, not of the ones behind those. A label
-  that the engine doesn't know has the kind `unknown`, because it could lift a check. The commands that write aren't built yet.
+  that the engine doesn't know has the kind `unknown`, because it could lift a check.
+- **Changing issues from a dashboard (2026-12-26).** `bin/issue change|new` (`bin/pdo_issue_write.py`) are the human's: never inside an agent's session, never
+  from a remote device. Everything is checked before the first write: the revision, the visibility that the human saw, the text, and each warning. A
+  warning is a code with a whole checksum over the issue, its revision, and the change, so a yes counts for exactly that. The question "could a builder start
+  after this, and not before?" is asked of `exclusions()` in every world that fits what could be read; what ends by itself never counts as a hold. The
+  order is text, blockers, comment, labels that hold, labels that go, other labels, state. A record (checksums, no texts) in `issue-requests/` lets the same
+  request go on where it stopped; a comment and a new issue are found again by a mark. `issue wrote` tells whether the human wrote a comment through the
+  engine, by the record and never by the mark. `tests/issue-trial` sets up a made-up GitHub to try it all.
 - **Pause all and stop one (2026-12-25).** Repairs for a terminal, over SSH too. Neither takes text, and only the human and
   leads may use them, except that anyone may pause (`pdo_config.operator`). `bin/new-work` is a switch of its own rather than saved and restored
   limits: nothing is overwritten, so nothing can be restored wrongly. It acts in `mem-gate reserve`, which every spawn and

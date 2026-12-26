@@ -21,7 +21,7 @@ import pdo_issue  # noqa: E402
 
 
 def main():
-    ap = argparse.ArgumentParser(prog="pdo triage", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = pdo_issue.Parser(prog="pdo triage", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("what", choices=("list",))
     ap.add_argument("--project")
     ap.add_argument("--cached", action="store_true")

@@ -18,15 +18,15 @@ U = lambda l, k="User": l and {"login": l, "__typename": k}
 def issue(n, **k):
     d = {"number": n, "title": f"t{n}", "body": "b", "url": f"u{n}", "state": "OPEN", "stateReason": None, "createdAt": f"2026-12-0{n % 9 + 1}T00:00:00Z", "author": U("own"), "editor": None, "lastEditedAt": None,
          "issueType": None, "assignees": [], "labels": ["needs-triage"], "blockedBy": [], "blocking": [], "projectItems": [], "timelineItems": [], "comments": []}
-    d.update(k)
+    d["fullDatabaseId"] = str(n); d.update(k)
     d["labels"] = [{"name": l} for l in d["labels"]]
     for f in ("assignees", "labels", "blockedBy", "blocking", "projectItems", "timelineItems", "comments"): d[f] = {"totalCount": len(d[f]), "nodes": d[f]}
     return d
-def dep(ref, state="OPEN", labels=()): return {"number": int(ref.split("#")[1]), "state": state, "title": "x", "repository": {"nameWithOwner": ref.split("#")[0]}, "labels": {"nodes": [{"name": l} for l in labels]}}
+def dep(ref, state="OPEN", labels=()): return {"number": int(ref.split("#")[1]), "state": state, "title": "x", "repository": {"nameWithOwner": ref.split("#")[0]}, "labels": {"totalCount": len(labels), "nodes": [{"name": l} for l in labels]}, "fullDatabaseId": "9"}
 def status(name, num=7, org="acme"): return [{"project": {"number": num, "owner": {"login": org}}, "fieldValueByName": {"name": name}}]
 class GH:
     def __init__(self):
-        self.repos = {f"acme/{r}": {"gh_user": "own"} for r in ("widget", "lib", "notes", "plans")}; self.teams = [{"project": p} for p in CFG]; self.idx = {"errors": []}
+        self.repos = {f"acme/{r}": {"gh_user": "own"} for r in ("widget", "lib", "notes", "plans")}; self.teams = [{"project": p, "gh_user": "own"} for p in CFG]; self.idx = {"errors": []}
         self.issues = {"acme/widget": [], "acme/lib": [], "acme/notes": []}; self.vis, self.fail, self.perm, self.calls, self.labels = {}, set(), {"writer": "write", "reader": "read", "boss": "admin"}, [], ["bug", "needs-triage"] + BASE["p_labels"]
     def gh(self, repo, *a):
         self.calls.append((repo, a)); R = lambda c, o="", e="": subprocess.CompletedProcess(a, c, o if isinstance(o, str) else json.dumps(o), e)
@@ -73,6 +73,8 @@ new(*[issue(n, author=U("writer")) for n in range(1, 9)]); I.triage(); ok("each 
 E1 = dict(editor=U("stranger"), lastEditedAt="2026-12-02T00:00:00Z", timelineItems=[{"createdAt": "2026-12-03T00:00:00Z", "actor": U("own")}])
 x = one(issue(1, **E1)); ok("the last editor, and both editors", ("own", "stranger", False), (x["last_editor"]["login"], x["editors"]["body"]["login"], x["editors"]["body"]["trusted"])); ok("never edited", (None, {"body": None, "title": None}), (one(issue(1))["last_editor"], one(issue(1))["editors"]))
 ok("an edit by a deleted account isn't trusted", False, one(issue(1, lastEditedAt="2026-12-02T00:00:00Z"))["last_editor"]["trusted"])
+ok("shared: the account that agents write with, also a trusted one that isn't", [True, False, False], [one(issue(1, author=U(a)))["author"]["shared"] for a in ("Own", "writer", None)])
+x = issue(1, projectItems=status("Work This")); x["projectItems"]["totalCount"] = 60; new(x); ok("more boards than were read: an error", 1, len(I.triage()["errors"]))
 # would a builder start
 S = lambda **k: one(issue(1, **k))
 ok("P1 to P3 start, P4 waits for a flush", ("1110", ["P4 waits for a P4 flush"]), (will(S()), S()["starts"]["P4"]["held_by"]))
@@ -90,7 +92,7 @@ base = S()["revision"]; ok("the revision is a whole SHA-256", 64, len(base)); ok
 for n, k in (("title", dict(title="z")), ("body", dict(body="z")), ("label", dict(labels=["needs-triage", "bug"])), ("blocker", dict(blockedBy=[dep("acme/lib#4")])), ("a blocker's state", dict(blockedBy=[dep("acme/lib#4", "CLOSED")]))): ok(f"another {n}: another revision", True, S(**k)["revision"] != base)
 ok("the order of labels doesn't matter", S(labels=["a", "needs-triage"])["revision"], S(labels=["needs-triage", "a"])["revision"])
 # show
-C = lambda n, a="own": {"fullDatabaseId": str(5000000000 + n), "createdAt": "2026-12-09T00:00:00Z", "body": f"c{n}", "author": U(a)}
+C = lambda n, a="own": {"fullDatabaseId": str(5000000000 + n), "createdAt": "2026-12-09T00:00:00Z", "body": f"c{n}", "author": U(a), "editor": None, "lastEditedAt": None}
 new(issue(1, body="x" * 5000, comments=[C(n, "stranger" if n == 24 else "own") for n in range(25)])); d = I.show("acme/widget#1")
 ok("show: the whole body, the newest 20 comments, and how many there are", (5000, 20, 25, "c5", "c24"), (len(d["body"]), len(d["comments"]), d["comments_total"], d["comments"][0]["body"], d["comments"][-1]["body"]))
 ok("... trust per comment, and nothing is the human's without a record", ([True, False], False), ([c["trusted"] for c in (d["comments"][0]["author"], d["comments"][-1]["author"])], any(c["by_human"] for c in d["comments"]))); ok("... same revision as in the list", I.triage()["issues"][0]["revision"], d["revision"])
