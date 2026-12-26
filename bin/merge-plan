@@ -6,6 +6,8 @@ Usage: merge-plan [--project P]                  the plan as Markdown, with the 
        merge-plan set --by "<name>" [--file F] [--dry-run]   check and store a plan (JSON from F or stdin)
        merge-plan export                         the stored plan in the form `set` takes, to edit and set again
        merge-plan passed <group#> --by "<name>"  record that the combined check after this group passed
+       merge-plan ci [<repo> none|checks]         repos whose PRs have no CI: a PR there is ready only with a `tested` record
+                                                 for its latest commit. Only the CEO, the System Manager, and the human set it
        merge-plan check <repo> <n> <commit> <merge|squash|rebase>
                                                  the recheck the printed command runs just before each merge:
                                                  exit 0 merge it, 10 already merged, 3 stop (the reason is printed)
@@ -21,6 +23,8 @@ Nothing here merges. The human pastes the printed command, which runs `gh pr mer
    "review_where": null, "review_url": null,    where to review it: plain words, and an http(s) link
    "needs_label": {"label": "reviewed", "check": "gate"},   a check that fails by design until the human adds
                                         this label: shown as "it needs your label", not as a failure
+   "tested": null,                      for a repo without CI (`merge-plan ci`): the local test of exactly this commit,
+                                        {"commit": "<40 hex>", "what": "what ran, and its result", "by": "who tested", "reviewed_by": "who reviewed"}
    "waits_on": ["widget#99"],           PRs that must merge first
    "hold": null,                        the reason it must not merge now
    "needs_human": null}]}]}             what the human must do for it before anything else, for `pdo waits`:
@@ -178,7 +182,7 @@ def validate(cfg, raw):
                "after_previous": flag(g, "after_previous", gw), "prs": []}
         for p in g["prs"]:
             known(p, ("repo", "number", "summary", "reviewed_commit", "method", "target_branch", "review_first",
-                      "review_why", "review_where", "review_url", "needs_label", "waits_on", "hold", "needs_human"), f"{gw}: a PR")
+                      "review_why", "review_where", "review_url", "needs_label", "tested", "waits_on", "hold", "needs_human"), f"{gw}: a PR")
             repo, n = p.get("repo"), p.get("number")
             if repo not in repos:
                 raise PlanError(f"{gw}: {repo!r} isn't one of this project's repos ({', '.join(repos)})")
@@ -202,6 +206,13 @@ def validate(cfg, raw):
                 if not isinstance(nl, dict) or set(nl) != {"label", "check"}:
                     raise PlanError(f'{k}: needs_label must be {{"label": ..., "check": ...}}')
                 nl = {x: text_field(nl, x, f"{k} needs_label", 100, required=True) for x in ("label", "check")}
+            t = p.get("tested")
+            if t is not None:
+                known(t, ("commit", "what", "by", "reviewed_by"), f"{k} tested")
+                if not (isinstance(t.get("commit"), str) and SHA_RE.fullmatch(t["commit"])):
+                    raise PlanError(f"{k}: tested commit must be the full 40-character commit id")
+                t = {"commit": t["commit"], "what": text_field(t, "what", f"{k} tested", 200, True),
+                     "by": text_field(t, "by", f"{k} tested", 100, True), "reviewed_by": text_field(t, "reviewed_by", f"{k} tested", 100, True)}
             nh = p.get("needs_human")
             if nh is not None:
                 known(nh, ("what", "kind", "minutes", "steps", "due", "blocks", "part_of"), f"{k} needs_human")
@@ -234,7 +245,7 @@ def validate(cfg, raw):
             out["prs"].append({"repo": repo, "number": n, "summary": text_field(p, "summary", k, 400, True),
                                "reviewed_commit": sha, "method": method, "target_branch": base,
                                "review_first": flag(p, "review_first", k), "review_why": text_field(p, "review_why", k),
-                               "review_where": text_field(p, "review_where", k), "review_url": link, "needs_label": nl,
+                               "review_where": text_field(p, "review_where", k), "review_url": link, "needs_label": nl, "tested": t,
                                "waits_on": waits, "hold": text_field(p, "hold", k), "needs_human": nh})
         groups.append(out)
     order = [key(p["repo"], p["number"]) for g in groups for p in g["prs"]]
@@ -403,16 +414,37 @@ def review_done(cfg, p, f):
     return labeled or (p["reviewed_commit"] is not None and p["reviewed_commit"] in f["approved"])
 
 
-def check_reasons(f, needs=None):
-    """(reasons it waits, a note that doesn't block, whether time alone may fix it)."""
+def no_ci(cfg):
+    """{repo: {at, by}}: the repos whose PRs have no CI. A file that can't be read counts as none, so their PRs wait."""
+    try:
+        with open(path_of(cfg, "no-ci"), encoding="utf-8") as fh:
+            d = json.load(fh)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def local_test(p, f):
+    """(why the recorded local test doesn't count, or None; how to show it)."""
+    t = p.get("tested")
+    if not t:
+        return "this repo has no CI, and the plan has no local test for it yet", None
+    if t["commit"] != f["head"]:
+        return f"it has new commits since the local test ({t['commit'][:8]} tested, {f['head'][:8]} now)", None
+    return None, f"Tested locally, no CI: {t['what']} (tested by {t['by']}, reviewed by {t['reviewed_by']})"
+
+
+def check_reasons(f, needs=None, p=None):
+    """(reasons it waits, a note that doesn't block, whether time alone may fix it). p: the plan's PR, for a repo without CI,
+    where a local test takes the place of the missing checks, and any check that does exist counts."""
     if f["checks_commit"] != f["head"]:
         return ["GitHub hasn't listed the checks for its latest commit yet"], None, True
     if f["checks_cut"]:
         return ["it has more checks than this command reads, so look at them on GitHub"], None, False
     req = [c for c in f["checks"] if c["required"] or c["name"] in f["required"]]
     missing = sorted(set(f["required"]) - {c["name"] for c in req})
-    must = req if f["required"] or req else f["checks"]
-    kind = "required check" if f["required"] or req else "check"
+    must = req if (f["required"] or req) and not p else f["checks"]
+    kind = "required check" if (f["required"] or req) and not p else "check"
     fail = sorted({c["name"] for c in must if c["state"] == "fail"})
     pend = sorted({c["name"] for c in must if c["state"] == "pending"})
     why = []
@@ -426,6 +458,11 @@ def check_reasons(f, needs=None):
                    if len(missing) == 1 else f"required checks that haven't reported: {names(missing)}")
     if pend:
         why.append(f"still running: {names(pend)}")
+    if p:
+        untested, shown = local_test(p, f)
+        if untested:
+            why.append(untested)
+        return why, shown, bool(pend) and set(why) == {f"still running: {names(pend)}"}
     if not must and not missing:
         why.append("no checks have run on it")
     other = sorted({c["name"] for c in f["checks"] if c not in must and c["state"] == "fail"})
@@ -468,7 +505,7 @@ def judge(cfg, p, f, default, dep_facts, group_wait, batch=()):
     conflict = f["mergeable"] == "CONFLICTING" or f["merge_state"] == "DIRTY"
     if conflict:
         why.append(f"it conflicts with {f['base']}")
-    checks, note, pending = check_reasons(f, p.get("needs_label"))
+    checks, note, pending = check_reasons(f, p.get("needs_label"), p if p["repo"] in no_ci(cfg) else None)
     (slow if pending else why).extend(checks)
     if not conflict and unsettled(f):
         slow.append("GitHub is still working out whether it merges cleanly")
@@ -579,7 +616,8 @@ def view(cfg):
                           "method": p["method"], "reviewed_commit": p["reviewed_commit"],
                           "head_commit": None if err else (f or {}).get("head"),
                           "target_branch": p["target_branch"] or default,
-                          "current_target": None if err else (f or {}).get("base")})
+                          "current_target": None if err else (f or {}).get("base"),
+                          "local_test": local_test(p, f)[1] if f and not err and p["repo"] in no_ci(cfg) else None})
     batch = none_why = None
     first = next((gi for gi in sorted(ready) if ready[gi]), None)
     if err:
@@ -712,6 +750,27 @@ def cmd_passed(cfg, a):
     return 0
 
 
+def cmd_ci(cfg, a):
+    if not a.args:
+        for r, x in sorted(no_ci(cfg).items()):
+            print(f"{r}: no CI for pull requests, since {datetime.date.fromtimestamp(x['at'])}, set by {x['by']}")
+        return 0
+    if len(a.args) != 2 or a.args[0] not in repos_of(cfg) or a.args[1] not in ("none", "checks"):
+        raise PlanError(f"ci takes <repo> none|checks, for one of {', '.join(repos_of(cfg))}")
+    ok, who = pdo_config.operator({"CEO"})
+    if not ok:
+        raise PlanError(f"only the CEO, the System Manager, and the human set this, and this is {who}")
+    with locked(cfg, "no-ci"):
+        d = no_ci(cfg)
+        d.pop(a.args[0], None)
+        if a.args[1] == "none":
+            d[a.args[0]] = {"at": int(time.time()), "by": who}
+        write_json(path_of(cfg, "no-ci"), d)
+    pdo_config.log_repair(f"merge-plan ci {a.args[1]}", who, "done", f"{cfg['project']}/{a.args[0]}")
+    print(f"merge-plan: {cfg['project']}: {a.args[0]}: " + ("no CI: a PR is ready only with a local test of its latest commit" if a.args[1] == "none" else "its checks count again"))
+    return 0
+
+
 def cmd_check(cfg, a):
     """The recheck just before one merge: live, against the plan as it is now, with a limited wait for GitHub."""
     if len(a.args) != 4 or not a.args[1].isdigit() or not SHA_RE.fullmatch(a.args[2]) or a.args[3] not in METHODS:
@@ -762,7 +821,7 @@ def cmd_check(cfg, a):
 
 def main():
     ap = argparse.ArgumentParser(prog="merge-plan", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("action", nargs="?", default="show", choices=("show", "set", "export", "passed", "check"))
+    ap.add_argument("action", nargs="?", default="show", choices=("show", "set", "export", "passed", "ci", "check"))
     ap.add_argument("args", nargs="*")
     ap.add_argument("--project")
     ap.add_argument("--json", action="store_true")
@@ -771,7 +830,7 @@ def main():
     ap.add_argument("--file")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_intermixed_args()
-    if a.args and a.action not in ("passed", "check"):
+    if a.args and a.action not in ("passed", "ci", "check"):
         ap.error(f"unexpected argument: {a.args[0]}")
     if a.action == "show" and a.json and not a.project:
         out, bad = [], 0
@@ -799,6 +858,8 @@ def main():
             return cmd_export(cfg)
         if a.action == "passed":
             return cmd_passed(cfg, a)
+        if a.action == "ci":
+            return cmd_ci(cfg, a)
         if a.action == "check":
             return cmd_check(cfg, a)
         if a.refresh:

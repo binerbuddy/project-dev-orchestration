@@ -308,7 +308,7 @@ def parse(data):
             "title": (out[0]["title"] or first.lstrip("# "))[:200], "defects": out}
 
 
-def targets_of(box, rep):
+def sender_repos(box, rep):
     """The repos that the sender's tab name (or the project it ran for) stands for, from the configs only."""
     name = rep["from"].strip()
     low = name.lower()
@@ -326,6 +326,71 @@ def targets_of(box, rep):
         if t["project"].lower() in names or low in leads or (rep["project"] and rep["project"] == t["project"]):
             hits += [r for r in t["repos_full"] if r not in hits]
     return hits
+
+
+REPO_LINE = re.compile(r"[\s>*_-]*repo(?:sitory)?[\s*_]*:[\s*_`]*([\w.-]+(?:/[\w.-]+)?)", re.I)
+
+
+def named_repos(box, rep):
+    """What the report's own "Repo:" lines say, outside code: [{"text", "repo"}], repo None when no project config has it."""
+    out, fence = [], None
+    for line in "\n".join([rep["preamble"]] + [d["text"] for d in rep["defects"]]).splitlines():
+        f = re.match(r"\s{0,3}(`{3,}|~{3,})", line)
+        if f and (fence is None or f.group(1).startswith(fence)):
+            fence = f.group(1) if fence is None else None
+        m = REPO_LINE.match(line) if fence is None else None
+        if m:
+            said = m.group(1).rstrip(".")[:140]
+            hits = [r for r in box.repos if said.lower() in (r.lower(), r.split("/")[1].lower())]
+            x = {"text": said, "repo": hits[0] if len(hits) == 1 else None}
+            if x not in out:
+                out.append(x)
+    return out
+
+
+def aim(box, rep):
+    """(repos to show, what the report names, whether the human has to pick one). The report's own word comes first. Where it and
+    the sender's repo differ, both are shown and neither is taken for granted."""
+    sender, named = sender_repos(box, rep), named_repos(box, rep)
+    known = list(dict.fromkeys(x["repo"] for x in named if x["repo"]))
+    differ = any(not x["repo"] or (sender and x["repo"] not in sender) for x in named)
+    if not differ:
+        return known or sender, named, False
+    return known + [r for r in sender if r not in known], named, len({x["repo"] or x["text"].lower() for x in named}) == 1
+
+
+def targets_of(box, rep):
+    return aim(box, rep)[0]
+
+
+def pick_needed(box, rep, rec, state):
+    """Whether a decision has to name the repo: not when an earlier one about the same report did."""
+    if state == "question":
+        q, d = rec.get("question") or {}, rec.get("decision") or {}
+        return bool(q.get("pick")) or (aim(box, rep)[2] and not d.get("repo"))
+    return aim(box, rep)[2]
+
+
+def recheck(box):
+    """A decision made while the page showed only the sender's repo, for a report that names another: back to the human, with
+    their text and priority kept. Under box.lock()."""
+    for rid in report_ids(box):
+        rec = box.rec(rid)
+        d, data = rec.get("decision") or {}, box.bytes_of(rid)
+        if rec.get("state") != "decided" or rec.get("handed_at") or d.get("repo") or data is None or sha(data) != rec["revision"]:
+            continue
+        targets, named, _ = aim(box, parse(data))
+        missed = [x["repo"] for x in named if x["repo"] and x["repo"] not in d["shown"]]
+        if not missed:
+            continue
+        for r in targets:
+            box.look(r)
+        text = f"The report says that it is about {', '.join(missed)}, but you were shown only {', '.join(d['shown']) or 'no repo'}. Nothing was sent. " \
+               "Pick the repo; your instructions and the priority stay as they are unless you change them."
+        rec.update(state="question", changed_at=int(time.time()), decision=dict(d, valid={}, texts=[]),
+                   question={"id": str(uuid.uuid4()), "text": text, "targets": targets, "publish": None, "pick": True, "again": True})
+        box.save(rid, rec)
+        box.log("question", rid, question=rec["question"]["id"], why="the repo wasn't shown")
 
 
 def guess_of(box, text):
@@ -364,10 +429,14 @@ def row(box, rid, rec, data, seen):
         rep = parse(data)
         rev, defects = sha(data), len(rep["defects"])
         targets = targets_of(box, rep)
-        guess = None if targets else guess_of(box, data.decode("utf-8", "replace"))
+        named = named_repos(box, rep)
+        guess = None if named else guess_of(box, data.decode("utf-8", "replace"))
+        if guess and guess["repo"] in targets:
+            guess = None
+        pick = pick_needed(box, rep, rec, state_of(rec, rev))
         title, sender, submitted = rep["title"], rep["from"], rep["submitted"]
     else:
-        rev, defects, guess = rec.get("revision"), rec.get("defects"), None
+        rev, defects, guess, named, pick = rec.get("revision"), rec.get("defects"), None, [], False
         targets, title, sender, submitted = [], rec.get("title"), rec.get("from"), rec.get("submitted")
     for s in rec.get("settled") or []:
         if s.get("repo") and s["repo"] not in targets:
@@ -375,7 +444,7 @@ def row(box, rid, rec, data, seen):
     d = rec.get("decision")
     st = state_of(rec, rev)
     return {"id": rid, "title": title, "from": sender, "submitted": submitted, "revision": rev, "defects": defects,
-            "targets": [box.target(t, seen) for t in targets], "guess": guess, "state": st,
+            "targets": [box.target(t, seen) for t in targets], "guess": guess, "named": named, "pick_needed": pick, "state": st,
             "decision": {k: d.get(k) for k in ("request", "kind", "text", "shown", "repo", "priority", "at", "where", "device", "by")} if d and st != "undecided" else None,
             "outcome": outcome_of(box, rec, seen)}
 
@@ -490,12 +559,20 @@ def cmd_decide(box, a):
         if shown != now and not (pick and shown == {pick: now[pick]}):
             no("targets")
         prev = rec.get("decision") if state == "question" else None
-        d = {"request": a.request, "kind": a.kind, "text": text, "shown": shown, "repo": pick or (prev or {}).get("repo"),
+        need = pick_needed(box, rep, rec, state)
+        lost = need and not pick
+        if lost and not (a.kind == "instruct" and all(not x["repo"] for x in named_repos(box, rep))):
+            no("repo")
+        kind = a.kind
+        if prev and (q or {}).get("again") and kind == "file":  # only the repo was missing: what they said before still holds
+            kind, text = prev["kind"], prev["text"]
+        d = {"request": a.request, "kind": kind, "text": text, "shown": shown, "repo": pick or (prev or {}).get("repo"),
              "priority": a.priority or (prev or {}).get("priority"), "at": int(time.time()), "where": "desk", "device": None, "by": by,
-             "valid": dict((prev or {}).get("valid") or {}, **({pick: shown[pick]} if pick else shown)),
-             "texts": ((prev or {}).get("texts") or []) + ([text] if text else []), "answers": a.question}
+             "valid": dict((prev or {}).get("valid") or {}, **({pick: shown[pick]} if pick else {} if lost else shown)),
+             "texts": ((prev or {}).get("texts") or []) + ([text] if text else []), "answers": a.question,
+             "bound": need or bool((prev or {}).get("bound"))}  # the report and its sender disagree on the repo: no other one without their word
         # "File as drafted" on a question that showed a text allows exactly that text
-        allowed = [p["digest"] for p in (q or {}).get("publish") or []] if state == "question" and a.kind == "file" else []
+        allowed = [p["digest"] for p in (q or {}).get("publish") or []] if state == "question" and kind == "file" else []
         before = {k: rec.get(k) for k in ("state", "revision", "decision", "question", "error", "allowed")}
         rec.update({"title": rep["title"], "from": rep["from"], "submitted": rep["submitted"], "defects": len(rep["defects"]), "revision": a.if_revision,
                     "state": "decided", "decision": d, "question": None, "asked": q if state == "question" else None, "error": None, "pending": {},
@@ -504,7 +581,7 @@ def cmd_decide(box, a):
         box.save(a.id, rec)
         reqs[a.request] = {"id": a.id, "digest": digest}
         pdo_config.write_atomic(rpath, reqs)
-        box.log("decided", a.id, request=a.request, kind=a.kind, text=text, shown=shown, repo=pick, priority=a.priority, question=a.question, revision=a.if_revision, by=by)
+        box.log("decided", a.id, request=a.request, kind=kind, text=text, shown=shown, repo=pick, priority=a.priority, question=a.question, revision=a.if_revision, by=by)
         print(json.dumps({"result": "recorded", "report": row(box, a.id, rec, data, seen)}, ensure_ascii=False))
 
 
@@ -581,6 +658,8 @@ def cmd_pickup(box, a):
         for r in box.repos:
             if time.time() - (seen.get(r) or {}).get("checked_at", 0) > VIS_REFRESH:
                 box.look(r)
+        with box.lock():
+            recheck(box)
         p = read_json(path, {})
         ready, key = [], []
         for rid in report_ids(box):
@@ -652,6 +731,7 @@ def intake_only(box):
 
 def cmd_next(box, a):
     with box.lock():
+        recheck(box)
         todo = []
         for rid in report_ids(box):
             rec = box.rec(rid)
@@ -918,7 +998,7 @@ def repo_now(w, key, asked):
         w.ask(key, f"GitHub calls {repo} now {name}. Should this still go there?", [repo])
     shown = w.d["valid"].get(repo)
     if vis == "private":
-        ok = shown in ("private", "public") or bool(w.d["texts"])
+        ok = shown in ("private", "public") or (named_in(w.d["texts"], repo) if w.d.get("bound") else bool(w.d["texts"]))
     else:
         ok = shown == "public" or (shown is None and named_in(w.d["texts"], repo))
     if not ok:

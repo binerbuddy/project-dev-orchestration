@@ -438,7 +438,7 @@ def from_plans(errors):
                 out.append(item(name, need["what"], need["kind"], "merge-plan", [ref],
                                 link=i["review_url"] or i["url"], minutes=need["minutes"], steps=need["steps"], due=need["due"], blocks_text=need["blocks"], part_of=full_ref(need["part_of"], cfg)))
             elif i["state"] == "ready" and v["merged_by"] != "team":
-                out.append(item(name, i["summary"] or i["title"], "do", "merge-plan", [ref], link=i["url"], ready=True))
+                out.append(item(name, i["summary"] or i["title"], "do", "merge-plan", [ref], link=i["url"], ready=True, steps=i["local_test"]))
     return out, planned, by_team, later, blocks, opened
 
 

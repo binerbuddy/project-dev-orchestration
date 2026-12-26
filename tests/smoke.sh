@@ -2285,6 +2285,36 @@ fin p; new p "widget-1 x" <<<$'## One\nText.'; dc p file $W >/dev/null; ib next 
 eq "inbox file: only known harmless labels go on, the rest is left off and said; a status that starts work is refused; without a priority it waits for triage" "$(rc fl p 1 acme/widget One x --status "Claude Work This") $(fl p 1 acme/widget One x --label managed-by:x --label "Ready for Merge" --label "queue:work" --label approved --label deploy --label small-win --label route:small | jq -r .result) $(grep -c 'left off.*managed-by:x, Ready for Merge, queue:work, approved, deploy' "$IB/err") $(lastlog .labels)" '4 issue 1 ["small-win","route:small","needs-triage"]'
 fin p
 
+# the report's own "Repo:" line comes before the sender's tab
+echo '{"repos":{"acme/widget":"private","acme/site":"public","zeta/vault":"private"},"projects":{"acme":["acme/widget","acme/site"],"zeta":["zeta/vault"]},"allow_agents":true}' >"$IB/in/.decisions/trial.json"
+V=zeta/vault=private; now() { row "$1" '[[.targets[].repo],[.named[].repo],.pick_needed,.guess.repo]'; }
+new p "widget-1 x" <<<$'Repo: **acme/widget** (main abc).\n\n## One\nText.'
+eq "inbox list: a Repo line that agrees with the sender" "$(now p)" '[["acme/widget"],["acme/widget"],false,null]'
+new p "Repo Manager (acme)" <<<$'## One\n- Repo: site.\nText.'
+eq "inbox list: ... or that picks one of the sender's repos" "$(now p)" '[["acme/site"],["acme/site"],false,null]'
+new p stranger <<<$'## One\n```\nRepo: acme/site\n```\nRepo: `zeta/vault`'
+eq "inbox list: ... or that is all there is; a line in code doesn't count" "$(now p)" '[["zeta/vault"],["zeta/vault"],false,null]'
+new p "widget-1 x" <<<$'## One\nSeen in zeta/vault#3.'
+eq "inbox list: another repo in the text is a hint, next to the sender's" "$(now p)" '[["acme/widget"],[],false,"zeta/vault"]'
+new p "widget-1 x" <<<$'Repo: zeta/vault. Found by reading.\n\n## One\nText.'
+eq "inbox list: a Repo line that differs from the sender's repo shows both, and asks for a pick" "$(now p)" '[["zeta/vault","acme/widget"],["zeta/vault"],true,null]'
+eq "inbox decide: ... and nothing is recorded without one" "$(dc p file $V,$W | jq -r .reason) $(echo "P2, take it out" | dc p instruct $V,$W | jq -r .reason) $(row p .state)" 'repo repo "undecided"'
+dc p file $V,$W --repo zeta/vault >/dev/null; ib next >/dev/null
+eq "inbox file: ... and then it goes there, not to the sender's repo" "$(fl p 1 zeta/vault One x | jq -r .result)" issue
+fin p; new p "widget-1 x" <<<$'Repo: acme/unknown\n\n## One\nText.'
+eq "inbox: a Repo line that no project has: file needs a pick; instructions alone let it go nowhere" "$(row p '[.named[0].text,.named[0].repo,.pick_needed]') $(dc p file $W | jq -r .reason) $(echo "tell the owner" | dc p instruct $W | jq -r .result) $(ib next | jq -r .report.id) $(fl p 1 acme/widget One x | jq -r .result)" '["acme/unknown",null,true] repo recorded p question'
+# a decision from before, when only the sender's repo was shown
+fin p; new p "widget-1 x" <<<$'## One\nText.'; echo "P2, take it out" | dc p instruct $W --priority P2 >/dev/null
+rp p "widget-1 x" <<<$'Repo: zeta/vault\n\n## One\nText.'
+python3 - "$IB/in/.decisions/reports/p.json" "$(rv p)" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1])); d["revision"] = sys.argv[2]; json.dump(d, open(sys.argv[1], "w"))
+PY
+eq "inbox: a decision that was shown the wrong repo comes back, isn't handed out, and keeps its text and priority" "$(ib next | jq -c .report) $(row p '[.state,.pick_needed,[.outcome.question.targets[].repo],.decision.text,.decision.priority]')" 'null ["question",true,["zeta/vault","acme/widget"],"P2, take it out","P2"]'
+Q="$(row p .outcome.question.id | tr -d '"')"
+eq "inbox: ... an answer without a pick is refused; with one, the earlier words hold, for that repo only" "$(dc p file $V,$W --question "$Q" | jq -r .reason) $(dc p file $V,$W --repo zeta/vault --question "$Q" | jq -r .result) $(ib next | jq -c '[.decision.kind,.decision.text,.decision.repo,.decision.priority,.earlier_instructions]') $(fl p 1 acme/widget One x | jq -r .result) $(lastlog .id) $(fl p 1 zeta/vault One x | jq -r .result)" 'repo recorded ["instruct","P2, take it out","zeta/vault","P2",[]] question "p" issue'
+fin p; trial
+
 # security, keys, and public text
 sec() { new s "site-1 x" <<<"$1"; dc s file $S >/dev/null; ib next >/dev/null; }
 sec $'## Odd page [security]\nPlain.'
@@ -3721,6 +3751,18 @@ mpdb "add(pr(1)); add(pr(2)); extra['down'] = 1"; V="$(mj --refresh)"
 eq "merge-plan: a failed check gives unknown, no batch, and the error" "$(st "$V") $(jq -c '[.batch, .check_error]' <<<"$V")" "1=unknown,2=unknown [null,\"couldn't read widget from GitHub\"]"
 eq "merge-plan: ... and stays that way without --refresh" "$(mj | jq -c '[.batch, (.check_error != null)]')" "[null,true]"
 eq "merge-plan: the next good check clears it" "$(mj --refresh | jq -c '[(.batch.items|length), .check_error]')" "[2,null]"
+# a repo without CI: a local test of exactly this commit takes the place of the checks
+mpdb "add(pr(1, checks=[])); add(pr(2, checks=[])); add(pr(3, checks=[])); add(pr(4, checks=[chk('lint', 'FAILURE')])); add(pr(5, checks=[chk('lint', None)])); add(pr(6))"; rm -f "$MP/state/acme-merge-plan.json"
+TS="'what': '212 tests passed', 'by': 'widget-1 x', 'reviewed_by': 'the review team'"
+plan "G('A', P(1, tested={'commit': sha(1), $TS}), P(2), P(3, tested={'commit': sha(9), $TS}), P(4, tested={'commit': sha(4), $TS}), P(5, tested={'commit': sha(5), $TS}), P(6))" >/dev/null
+eq "merge-plan ci: off by default, so a PR without checks waits, tested or not" "$(st "$(mj --refresh)") $(why "$(mj)" 1)" "1=waiting,2=waiting,3=waiting,4=waiting,5=waiting,6=ready No checks have run on it"
+eq "merge-plan ci: only for a repo of the project, and not by a lead" "$(mp "$BIN/merge-plan" ci nope none --project acme >/dev/null 2>&1; echo $?) $(as_tab "Repo Manager (acme)" env PDO_STATE_DIR="$MP/state" "$BIN/merge-plan" ci widget none --project acme >/dev/null 2>&1; echo $?) $([[ -e "$MP/state/acme-merge-no-ci.json" ]] && echo set)" "1 1 "
+as_tab "CEO" env PDO_STATE_DIR="$MP/state" "$BIN/merge-plan" ci widget none --project acme >/dev/null
+V="$(mj --refresh)"; eq "merge-plan ci none: ready with a local test of the latest commit; a check that failed or still runs counts" "$(st "$V") $(jq -r '.items[0]|.note == .local_test and .note' <<<"$V") $(jq -r '.items[0].note' <<<"$V")" "1=ready,2=waiting,3=waiting,4=waiting,5=waiting,6=waiting true Tested locally, no CI: 212 tests passed (tested by widget-1 x, reviewed by the review team)"
+eq "merge-plan ci none: ... and says what is missing" "$(why "$V" 2) | $(why "$V" 3) | $(why "$V" 4) | $(why "$V" 5)" "This repo has no CI, and the plan has no local test for it yet | It has new commits since the local test (00000000 tested, 00000000 now) | Failing check: lint | Still running: lint"
+C="$(jq -r .batch.command <<<"$V")"; mp bash -c "$C" >/dev/null 2>&1; eq "merge-plan ci none: the printed command merges it" "$? $(jq -c '[.prs[]|select(.state=="MERGED").number]' "$MP/db.json")" "0 [1]"
+has "merge-plan set refuses: a local test without who reviewed it" "$(plan "G('x', P(1, tested={'commit': sha(1), 'what': 'x', 'by': 'y'}))")" "reviewed_by"
+as_tab "CEO" env PDO_STATE_DIR="$MP/state" "$BIN/merge-plan" ci widget checks --project acme >/dev/null; eq "merge-plan ci checks: back to the checks" "$(cat "$MP/state/acme-merge-no-ci.json")" "{}"
 echo '{' >"$MP/state/acme-merge-plan.json"; mp "$BIN/merge-plan" --json --project acme >/dev/null 2>&1; eq "merge-plan: a damaged plan is an error, not an empty one" "$?" 1
 check "merge-plan never merges: gh pr merge appears only in the text it prints" bash -c '[[ "$(grep -c "\"pr\", \"merge\"\|\[\"gh\", \"pr\"" "$0")" == 0 ]]' "$BIN/merge-plan"
 check "merge-plan: nothing ran from a title" test ! -e "$HOME/pwned"

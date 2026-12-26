@@ -348,6 +348,9 @@ watcher).
   its review label alone when the plan has it; the number is shown. Urgent is what blocks a team, is due within 48 hours, or is overdue. It exists because a hold in a merge plan is free text that no tool could tell from any other: a plan's PR now has
   `needs_human` (also with a due date, what it blocks, and `read` for something only to read), and `set` warns when a hold speaks of the human without it. A source that can't be read is named, so a short list never looks complete.
   `waits daily` (a user timer, from 8:00) sends the CEO one fixed line with a number, never an entry's text.
+- **A repo without CI (2026-12-25).** `merge-plan ci <repo> none` (off by default; the CEO, the System Manager, or the human) lets a PR be ready without
+  checks, but only with the plan's `tested` record for exactly its latest commit: what ran, who tested, and who reviewed. A check that does exist and
+  failed or still runs always counts. The list says "Tested locally, no CI".
 - **Merge plan (2026-12-23).** `bin/merge-plan` keeps one ordered plan per project (`$PDO_STATE_DIR/<project>-merge-plan.json`,
   written only by `set` and `passed`) and the last GitHub check beside it. A PR is `ready` only when GitHub was read and it is
   open, not a draft, at the reviewed commit, merging into the planned branch, free of conflicts, with its required checks
@@ -565,6 +568,9 @@ that were shown. `pickup` (a user timer, every 5 minutes) sends the idle intake 
 decided report. `file` and `comment` check again right before GitHub is changed: the report's text, the repo's visibility now, security, and,
 for a public repo, private names, addresses, and the human's own words. What doesn't fit becomes a question to the human (`finish`). Before
 each creation a record is written and its ID goes into the text as an HTML comment, so a run that stopped halfway finds what it had created.
+The repo comes from the report's own "Repo:" line, else from the sender's tab. When the two differ, both are shown, the human has to
+pick one (`pick_needed`), and the pick binds: no other repo without their word. A decision made before the right repo was shown comes back
+to them, with their text and priority kept.
 Records and the log are in `<inbox>/.decisions/`. `limit` holds back further reports until the last results are checked.
 
 **Spec-first repos (`SPEC_REPO`, 2026-10-30).** Some code repos implement a spec kept in another repo
