@@ -143,4 +143,33 @@ t.change("widget#11", more=("--remote", "phone"), title="x"); ok("a refused remo
 c, d = t.change("gadget#21", comment=key[:12] + "**" + key[12:] + "**"); ok("a key split by emphasis", (4, "key"), (c, d["reason"]))
 t = T(); q = str(uuid.uuid4()); crash(t, "POST issues", "gone"); t.new(req=q, title="A", body="b"); older(rec(t, q)); crash(t, "POST issues", "gone"); t.new(req=q, title="A", body="b"); c, d = t.new(req=q, title="A", body="b"); ok("after a second lost answer it waits again", (7, 2), (c, count(t, "POST issues")))
 ok("no text is left in a file", [], [f for f in os.listdir(t.d + "/fleet/issue-requests") if f.startswith("tmp")])
+# the second round
+def half(req=None, **s):
+    """A new issue that stops at the denied removal of needs-triage."""
+    t = T(); q = str(uuid.uuid4()); crash(t, "DELETE issues/23/labels", "denied"); c, d = t.new(req=q, **s)
+    if c == 6: s = {**s, "confirm": codes(d)}; c, d = t.new(req=q, **s)
+    ok("a new issue stops halfway", 7, c); older(rec(t, q)); return t, lambda **more: t.new(req=q, **{**s, **more})
+A = dict(title="A", body="b", priority="P2"); lab = lambda t, n="23": t.x("widget#" + n)["labels"]
+t, go = half(**A, blocked_by=["acme/widget#11"]); hub(t, "23", blocked_by=[]); c, d = go(); ok("... somebody took its blocker off: it stops, and names the issue", (6, "revision", "acme/widget#23", False), (c, d["reason"], d.get("ref"), "P2-high" in lab(t)))
+t, go = half(**A, labels=["on-hold"]); hub(t, "23", labels=["needs-triage"]); c, d = go(); ok("... somebody took on-hold off: it stops", (6, "revision", False), (c, d["reason"], "P2-high" in lab(t)))
+t, go = half(**A); hub(t, "23", comments=[{"id": 903, "author": "stranger", "body": "x"}]); c, d = go(); ok("... a stranger wrote in it: a yes is needed", (6, True, False), (c, "untrusted-author:comment:903" in kinds(d), "P2-high" in lab(t))); n = len(t.x_all()); c, d = go(confirm=codes(d)); ok("... and with it the same request goes on, with one issue", (0, True, n), (c, "P2-high" in lab(t), len(t.x_all())))
+t, go = half(**A, blocked_by=["acme/widget#11"]); hub(t, state="CLOSED", reason="COMPLETED"); c, d = go(); ok("... its blocker closed: the answer names the issue", (6, "acme/widget#23", True), (c, d.get("ref"), bool(d.get("steps")))); c, d = go(confirm=codes(d)); ok("... and the same request goes on with the code", 0, c)
+def halfway2(n="11", req=None, **s):
+    t = T(); hub(t, "12", author="stranger"); q, rev = str(uuid.uuid4()), t.show("widget#" + n)["revision"]; crash(t, f"POST issues/{n}/labels", "denied"); c, d = t.change("widget#" + n, rev, q, **s)
+    if c == 6: s["confirm"] = codes(d); c, d = t.change("widget#" + n, rev, q, **s)
+    ok("a change stops halfway", 7, c); older(rec(t, q)); return t, lambda **more: t.change("widget#" + n, rev, q, **{**s, **more})
+t, go = halfway2("11", comment="Once.", priority="P2"); t.edit(lambda h: h["repos"]["acme/widget"]["issues"]["11"]["comments"].append({"id": 904, "author": "stranger", "body": "x"})); c, d = go(); ok("... a stranger wrote: a yes is needed", 6, c); c, d = go(confirm=codes(d)); ok("... the same request goes on, and the comment is there once", (0, 1), (c, count(t, "POST issues/11/comments")))
+t, go = halfway2("12", title="New", priority="P2"); c, d = go(); ok("a stranger's issue, whose title the request itself changed: the old yes still counts", (0, "New"), (c, t.x("widget#12")["title"]))
+t, go = halfway2("11", title="New", add_labels=["bug"]); t.edit(lambda h: h["repos"]["acme/widget"]["labels"].remove("bug")); c, d = go(); ok("the label is gone from the repo halfway: the steps are named", (2, True, False), (c, bool(d.get("steps")), "nothing was written" in d["error"]))
+t = T(); t.edit(lambda h: h["repos"]["acme/widget"]["labels"].append("reset-password")); c, d = t.change("widget#11", add_labels=["reset-password"]); al = codes(d); c2, d = t.change("widget#11", add_labels=["reset-password"], confirm=al); ok("a label that looks like a password can be set with its code", ([], 0) if c == 0 else (True, 0), (al, c) if c == 0 else (bool(al), c2))
+ok("a code of an unknown form", 2, t.change("widget#11", title="x", confirm=["starts-work:abc"])[0])
+# only what changes something asks
+def chain(**k): t = T(); hub(t, "11", labels=["P4-low"]); hub(t, "13", **{"labels": ["P1-urgent"], "blocked_by": ["acme/widget#11"], "board": "Backlog", **k}); return t
+t = chain(); ok("lifted already: a plain label, and a lower priority, ask nothing", [0, 0], [t.change("widget#13", add_labels=["bug"])[0], t.change("widget#13", priority="P3")[0]])
+t = chain(labels=["P3-medium"]); ok("... from P3 to P1 lifts nothing that didn't start before", 0, t.change("widget#13", priority="P1")[0]); t = chain(labels=["P1-urgent", "on-hold"]); c, d = t.change("widget#13", remove_labels=["on-hold"]); ok("a hold that comes off passes the priority on: it asks", (6, True), (c, "acme/widget#11" in json.dumps(d["needs"])))
+t = chain(labels=["P1-urgent"], blocked_by=["acme/widget#17"]); hub(t, "17", labels=["P4-low", "on-hold"], blocked_by=["acme/widget#11"]); ok("an issue on hold in between passes nothing on", 0, t.change("widget#13", priority="P2")[0])
+t = chain(labels=["P1-urgent"], blocked_by=[]); c, d = t.change("widget#13", blocked_by=["acme/widget#11"], ); ok("a new blocker gets lifted: it asks", (6, True), (c, "acme/widget#11" in json.dumps(d.get("needs"))))
+t = chain(); t.edit(lambda h: h["repos"]["acme/widget"]["issues"].update({str(k): {"title": "x", "body": "", "labels": ["on-hold"], "board": "Backlog"} for k in range(100, 131)})); hub(t, "13", blocked_by=[f"acme/widget#{k}" for k in range(100, 131)]); ok("31 blockers on hold: a plain label asks nothing", 0, t.change("widget#13", add_labels=["bug"])[0])
+t = T(); os.mkdir(t.d + "/fleet/issue-log.jsonl"); c, d = t.change("widget#11", comment="Hi."); ok("the log can't be written: done, with a note", (0, "done", True), (c, d["result"], "log" in d.get("note", "")))
+t, go = halfway2("11", title="New", add_labels=["bug"]); q = os.listdir(t.d + "/fleet/issue-requests"); edit = json.load(open(t.d + "/fleet/issue-requests/" + next(f for f in q if f.endswith(".json")))); ok("the record has no text", False, "New" in json.dumps(edit))
 sys.exit(bad)
