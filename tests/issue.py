@@ -12,7 +12,7 @@ def ok(n, w, g):
 BASE = {"org": "acme", "state_dir": T + "/state", "p_labels": ["P1-urgent", "P2-high", "P3-medium", "P4-low"], "cwt_status": "Work This", "claim_label": "managed-by:lead-w", "label_qc_ready": "ready for QC",
         "label_needs_ux": "needs UX review", "label_merge_ready": "Ready for Merge", "queue_label": "queue:work"}
 CFG = {"widget": dict(BASE, project="widget", repo_root={"widget": "/x", "lib": "/x"}, self_managed_repos=["lib"], project_number="7"),
-       "lib": dict(BASE, project="lib", repo_root={"lib": "/x"}, project_number=None), "team": dict(BASE, project="team", repo_root={"notes": "/x"}, team_kind="special"),
+       "lib": dict(BASE, project="lib", repo_root={"lib": "/x"}, project_number=None), "team": dict(BASE, project="team", repo_root={"notes": "/x"}, team_kind="special", label_needs_human="needs-boss"),
        "epic": dict(BASE, project="epic", repo_root={"plans": "/x"}, team_kind="epic")}
 U = lambda l, k="User": l and {"login": l, "__typename": k}
 def issue(n, **k):
@@ -102,8 +102,11 @@ for n, r, c in (("a pull request or an unknown number", "acme/widget#5", 2), ("a
 g = new(issue(1)); g.fail = {"acme/widget"}; ok("a repo that can't be read", 1, stop(lambda: I.show("acme/widget#1")))
 # labels
 K = lambda n: I.kind_of(CFG["widget"], n)[0]
-ok("the kinds of labels", ["plain", "plain", "plain", "starts-work", "starts-work", "starts-work", "starts-work", "starts-work", "proof-of-a-step", "proof-of-a-step", "lifts-a-check", "lifts-a-check", "claim", "gate", "unknown", "unknown", "unknown"],
-   [K(n) for n in ("bug", "area:map", "needs-design", "needs-triage", "On-Hold", "P1-urgent", "queue:work", "route:small", "ready for QC", "Ready for Merge", "needs UX review", "Security", "managed-by:x", "awaiting-decision", "skip changeset", "", "type:security")])
+ok("the kinds of labels", ["plain", "plain", "starts-work", "starts-work", "starts-work", "starts-work", "starts-work", "proof-of-a-step", "proof-of-a-step", "lifts-a-check", "lifts-a-check", "claim", "gate", "unknown", "unknown", "unknown"],
+   [K(n) for n in ("bug", "area:map", "needs-triage", "On-Hold", "P1-urgent", "queue:work", "route:small", "ready for QC", "Ready for Merge", "needs UX review", "Security", "managed-by:x", "awaiting-decision", "skip changeset", "", "type:security")])
+ok("needs-design: without it, a builder starts building at once", "starts-work", K("needs-design"))
+ok("the label for the human, by its usual name and by the name in any project's settings", ["lifts-a-check"] * 3, [K("needs-human"), K("Needs-Boss"), I.kind_of(CFG["team"], "needs-boss")[0]])
+ok("any other needs- label is unknown", ["unknown", "unknown"], [K("needs-info"), K("needs-")])
 ok("only a plain label has nothing to warn about", True, all((I.kind_of(CFG["widget"], n)[1] is None) == (K(n) == "plain") for n in ("bug", "on-hold", "Security", "zzz", "ready for QC", "awaiting-decision", "managed-by:x", "base:x")))
 # repos, and errors as JSON
 g = new(); g.fail = {"acme/lib"}; d = I.repos(); ok("repos: one that can't be read stays, without a visibility", ([("acme/lib", None), ("acme/notes", "private"), ("acme/widget", "private")], 1), ([(r["repo"], r["visibility"]) for r in d["repos"]], len(d["errors"]))); ok("... only types in use", ["Bug"], d["repos"][1]["types"])

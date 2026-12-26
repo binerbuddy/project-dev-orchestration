@@ -103,6 +103,11 @@ HOLDS = {TRIAGE: "without it, a builder may start on the issue", "on-hold": "wit
          "epic-phase": "without it, a builder may start on this phase by itself", "orchestrator-system": "without it, a builder may start on the issue"}
 
 
+def needs_human():
+    """What the projects call the label for "the human has to act", in any of them: a repo may have another team's name for it."""
+    return {str((pdo_config.cached_load(t["project"]) or {}).get("label_needs_human") or "").lower() for t in box().teams} - {""}
+
+
 def kind_of(cfg, name):
     """(kind, what it lets through or None). The one list of what a label does; a name that isn't in it is "unknown", because it could lift a check."""
     low = name.lower()
@@ -115,6 +120,10 @@ def kind_of(cfg, name):
         return "claim", "it says which manager works on the issue"
     if low in HOLDS:
         return "starts-work", HOLDS[low]
+    if low == "needs-design":
+        return "starts-work", "without it, a builder starts building without a design"
+    if low == "needs-human" or low in needs_human():
+        return "lifts-a-check", "without it, the issue leaves the human's waiting list"
     if low in {p.lower() for p in cfg.get("p_labels") or []}:
         return "starts-work", "a priority can start a builder; it is set as the priority, not as a label"
     if named("queue_label"):
@@ -137,7 +146,7 @@ def kind_of(cfg, name):
         return "lifts-a-check", "without it, QC goes on although it failed before"
     if low == "security":
         return "lifts-a-check", "without it, the rules for security issues don't apply"
-    if low in PLAIN or low.startswith(("area:", "needs-", "type:")) and "security" not in low:
+    if low in PLAIN or low.startswith(("area:", "type:")) and "security" not in low:
         return "plain", None
     return "unknown", "the engine doesn't know this label: it could lift a check"
 
