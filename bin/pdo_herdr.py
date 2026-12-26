@@ -178,6 +178,12 @@ def _default_label(tab):
     return label == "" or label == str(tab.get("number"))
 
 
+def _folder_label(tab, agents):
+    """herdr's own label for a tab that nobody named: the name of its folder. (A person can choose the same word, and then it means the same.)"""
+    label = tab.get("label") or ""
+    return bool(label) and any(label == os.path.basename((a.get("cwd") or "").rstrip("/")) for a in agents)
+
+
 def slots(workspaces=None, tabs=None, agents=None):
     """Every agent place, both layouts. Pass the three lists to reuse a snapshot."""
     if workspaces is None:
@@ -219,6 +225,9 @@ def slots(workspaces=None, tabs=None, agents=None):
             name, layout = w.get("label") or "", "workspace"
         else:
             name, layout = t.get("label"), "tab"
+            # a workspace's only tab, with nothing but its folder's name on it, goes by the workspace's label (the CEO, intake)
+            if w.get("label") and w.get("tab_count", 1) == 1 and first.get(t.get("workspace_id")) is t and _folder_label(t, by_tab.get(t.get("tab_id"), [])):
+                name = w["label"]
         a = pick(by_tab.get(t.get("tab_id"), []))
         out.append({"name": name, "workspace_id": t.get("workspace_id"), "workspace": w.get("label") or "",
                     "tab_id": t.get("tab_id"), "pane_id": a.get("pane_id"), "agent": a,

@@ -842,6 +842,16 @@ out="$("$BIN/qc-fixture-push" 6 "$T/sample.acme" --repo docs 2>&1)"; has "per-re
 out="$(PDO_STATE_DIR="$T/ctx-state" python3 -B "$BIN/../tests/context.py" "$BIN/.." "$T" 2>&1)"
 eq "context: every case" "$(grep -c '^ok' <<<"$out") $(grep -v '^ok' <<<"$out")" "17 "
 
+# --- a tab that nobody named has its folder's name: it goes by its workspace, but only when it is the only tab there ---
+eq "slots: herdr's folder label isn't a name" "$(python3 -B - "$BIN" <<'EOF'
+import sys; sys.path.insert(0, sys.argv[1]); import pdo_herdr as h
+ws = [{"workspace_id": "a", "label": "CEO", "tab_count": 1}, {"workspace_id": "b", "label": "Lab", "tab_count": 2}, {"workspace_id": "c", "label": "Home", "tab_count": 1}]
+tabs = [{"tab_id": "a1", "workspace_id": "a", "number": 1, "label": "work"}, {"tab_id": "b1", "workspace_id": "b", "number": 1, "label": "work"}, {"tab_id": "b2", "workspace_id": "b", "number": 2, "label": "work"}, {"tab_id": "c1", "workspace_id": "c", "number": 1, "label": "Lead (x)"}]
+ag = [{"tab_id": t["tab_id"], "workspace_id": t["workspace_id"], "pane_id": t["tab_id"], "agent": "claude", "cwd": "/srv/work/"} for t in tabs]
+s = h.slots(ws, tabs, ag); print([x["name"] for x in s], h.find("CEO", s)["tab_id"], h.find("Lab", s))
+EOF
+)" "['CEO', 'work', 'work', 'Lead (x)'] a1 None"
+
 # --- handoff files, and what a session still has open ---
 out="$(python3 -B "$BIN/../tests/handoff.py" "$BIN/.." "$T" 2>&1)"
 eq "handoff: every case" "$(grep -c '^ok' <<<"$out") $(grep -v '^ok' <<<"$out")" "33 "
