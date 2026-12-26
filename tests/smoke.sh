@@ -2693,7 +2693,7 @@ m.pdo_herdr.question_pending = lambda s: asks
 m.pdo_herdr.call = lambda *a: send.append(a[-1]) or {}
 m.shutil.which = lambda x: x
 real = m.subprocess.run
-m.subprocess.run = lambda c, **k: send.append(" ".join(c[:3])) or real(["true"])
+m.subprocess.run = lambda c, **k: (send.append(" ".join(c[:3])) if c[0] == "notify-send" else None) or real(["true"], capture_output=True, text=True)
 m.cmd_daily(argparse.Namespace()); print("|".join(send))
 EOF
 dy() { PDO_FLEET_DIR="$WD/d" python3 "$WD/noread" "$BIN" "$@" | tail -1; }; mkdir -p "$WD/d"
@@ -2716,7 +2716,7 @@ rm -f "$WD/d/waits-daily.json"; eq "waits daily: ... and alone when nothing else
 echo "no table" >"$PH/bad.md"; touch -d '30 hours ago' "$PH/acme-lead.md"
 eq "promises: a file with a mistake and an old one are named" "$(pr --json | jq -c '[.files[] | [.lead, (.why | .[0:22])]]')" '[["acme-lead","last written 30 hours "],["bad","there must be exactly "]]'
 rm -f "$PH/acme-lead.md" "$WD/d/waits-daily.json"; eq "waits daily: a file that can't be read is said, too" "$(dy 8 idle no 0)" 'From the engine: 0 promises are due today or overdue (some handoff files couldn'"'"'t be read). Run `pdo promises`.'
-echo "my notes" >"$PH/widget-92.md"; eq "promises: a builder's notes aren't a lead's file" "$(pr --json | jq -c .files)" "[]"; rm "$PH/widget-92.md"
+echo "my notes" >"$PH/widget-92.md"; eq "promises: a builder's notes aren't a lead's file" "$(pr --json | jq -c '[.files[].lead]')" '["bad"]'; rm "$PH/widget-92.md"
 rm -rf "$PH" "$WD/d/waits-daily.json"; eq "waits daily: no promises, no line" "$(dy 8 idle no 0)" ""
 
 cp "$T/rem-tabs.json" "$T/rem-tabs.keep"; cp "$T/rem-agents.json" "$T/rem-agents.keep"
