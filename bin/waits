@@ -586,7 +586,7 @@ def build(a, raw=False):
                     "blocks_nothing": x["blocks_nothing"],
                     "minutes": x["minutes"], "steps": x["steps"], "due": x["due"], "since": x["since"], "since_kind": x["since_kind"],
                     "opened": x["opened"], "over_a_day": over, "due_soon": soon, "urgent": not x.get("covered_by") and (group == 1 or soon), "covered_by": x.get("covered_by"), "card": x.get("card"), "covering": x.get("covering") or [], "agent_asks": x.get("agent_asks"), "pinned": pinned, "waits_for": x["waits_for"] and shown(x["waits_for"]),
-                    "sources": sorted(x["sources"]), "by": x["by"], "can_finish": bool(x["entry"]), "answer_card": field, "review": (card or {}).get("review"), "revision": revision(x["entry"]) if x["entry"] else None})
+                    "sources": sorted(x["sources"]), "by": x["by"], "can_finish": bool(x["entry"]), "answer_card": field, "questions": card["questions"] if card and card["kind"] not in ("review", "entry") else None, "review": (card or {}).get("review"), "revision": revision(x["entry"]) if x["entry"] else None})
     if a.project:
         out = [x for x in out if x["project"] == a.project]
         later, team_has = ({k: v for k, v in d.items() if k == a.project} for d in (later, team_has))

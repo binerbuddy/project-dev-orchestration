@@ -2953,6 +2953,7 @@ def trial(**kw): store("fleet/answers/trial.json", {**load("fleet/answers/trial.
 def recs(): return {f[:12]: load(f"fleet/answers/{f}") for f in os.listdir(A) if len(f) == 17}
 c = cards()
 print("cards", sorted((k, v["answer_card"]["here"]) for k, v in c.items()))
+print("waits", [q["question"] for q in c["widget#2"]["questions"]], c["widget#8"]["questions"], c["ab12cd34ef"]["questions"])
 print("filler", [q["question"] for q in c["widget#1"]["questions"]], len(c["widget#1"]["answer_card"]["revision"]))
 # a request that isn't the human's
 trial(allow_agents=False)
@@ -3014,6 +3015,7 @@ print("entry", say("ab12cd34ef", {"answers": [], "text": "Dallas", "post": False
 print("log has no text", "Dallas" in open(os.path.join(A, "log.jsonl")).read())
 PY
 )" "cards [('ab12cd34ef', True), ('gadget#4', True), ('gadget#5', True), ('widget#1', True), ('widget#2', True), ('widget#3', False), ('widget#6', False), ('widget#8', True)]
+waits ['Which export format?'] None None
 filler ['Which storage layout?', 'What should the index be called?'] 64
 agent 3 0
 remote 3 0
