@@ -53,7 +53,7 @@ if (( STAND_ALIVE )); then
   exit 0
 fi
 LOOP="/loop $DESIGN_LEAD_SKILL project=$PROJECT"
-set +e; launch_agent "$STAND_PANE" "$WORKTREE" "$NAME" "$MODEL" "$LOOP"; rc=$?; set -e
+set +e; PDO_STANDING=1 launch_agent "$STAND_PANE" "$WORKTREE" "$NAME" "$MODEL" "$LOOP"; rc=$?; set -e
 [[ $rc -eq 0 ]] || die "$NAME did not start cleanly (rc=$rc); see $STAND_WHERE"
 pdo_name_agent "$STAND_PANE" "$AGENT"
 echo "$NAME running in $STAND_WHERE ($WORKTREE, $MODEL)"

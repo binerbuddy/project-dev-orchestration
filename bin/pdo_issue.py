@@ -554,7 +554,7 @@ def run(name, do):
     try:
         out, code = do(), 0
     except Stop as e:
-        out, code = {"result": {USAGE: "usage", FAILED: "failed", 3: "not-allowed", 4: "refused", 6: "changed", 7: "unsure"}[e.code], "error": e.why, **{k: v for k, v in e.out.items() if k != "recorded"}}, e.code
+        out, code = {"result": {USAGE: "usage", FAILED: "failed", 3: "not-allowed", 4: "refused", 5: "busy", 6: "changed", 7: "unsure"}[e.code], "error": e.why, **{k: v for k, v in e.out.items() if k != "recorded"}}, e.code
     except Exception as e:  # noqa: BLE001 - never a traceback in place of the JSON, and never GitHub's text
         out, code = {"result": "failed", "error": f"{type(e).__name__}"}, FAILED
     safe_output()

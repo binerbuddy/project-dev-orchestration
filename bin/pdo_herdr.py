@@ -547,7 +547,8 @@ def exit_agent(pane, wait=30):
     call("agent", "prompt", pane, "/exit")
     for _ in range(wait):
         time.sleep(1)
-        if not any(a.get("pane_id") == pane for a in (call("agent", "list") or {}).get("agents", [])):
+        got = (call("agent", "list") or {}).get("agents")
+        if got is not None and not any(a.get("pane_id") == pane for a in got):  # no answer isn't "gone"
             return True
         if exit_dialog(pane):  # a /loop wakeup is pending; it can take a while to draw, so look each pass
             call("pane", "send-keys", pane, "enter")

@@ -373,6 +373,15 @@ h = pdo_config.new_work_paused(); print("held:" + h["by"] if h else "free")' "$P
   printf '%s\n' "${by#held:}"
 }
 
+# pdo_start_held <project>: succeeds and prints why no agent may start for this project now: `pdo new-work pause`, or its team is shut down
+# (`pdo team down`). What can't be read holds too.
+pdo_start_held() {
+  local by why
+  if by="$(pdo_new_work_held)"; then echo "all new work is paused (by $by; \`pdo new-work restore\` ends it)"; return 0; fi
+  if why="$(python3 -B "$PDO_HOME/bin/pdo_team.py" held "$1" 2>/dev/null)"; then return 1; fi
+  echo "${why:-it cannot be read whether its team is shut down}"
+}
+
 # pdo_place <home> <name> <cwd>: open a herdr place for agent <name> (a tab in <home>, or its own
 # workspace under AGENT_LAYOUT=workspaces); sets PLACE_WS, PLACE_TAB and PLACE_PANE. A missing home
 # is only ever created by its manager (tab 1): anyone else is refused (exit 3) until it runs.
@@ -543,7 +552,7 @@ pdo_config_json() {
     --arg org "${ORG:-}" --arg num "${PROJECT_NUMBER:-}" --argjson roots "$roots" --argjson wt_parents "$wt_parents" --argjson routes "$routes" \
     --argjson managed "$managed" --arg model "$DEFAULT_MODEL" --arg brief "$BRIEF_TEMPLATE" \
     --arg gh_user "$GH_USER" --arg primary "$PRIMARY_REPO" --arg identity "${IDENTITY_HOOK:-}" \
-    --arg team_up "${TEAM_UP_HOOK:-}" --arg sysreport "${SYSREPORT_HOOK:-}" --arg qc "${QC_HOOK:-}" --arg watch_hook "${WATCH_EVENT_HOOK:-}" --arg watch_hook_timeout "${WATCH_EVENT_HOOK_TIMEOUT:-120}" --arg notify "${NOTIFY_CMD:-}" --arg conflict "${CONFLICT_RESOLUTION:-rebase}" \
+    --arg team_up "${TEAM_UP_HOOK:-}" --arg team_keep_up "${TEAM_KEEP_UP:-}" --arg team_paused "${TEAM_PAUSED:-}" --arg sysreport "${SYSREPORT_HOOK:-}" --arg qc "${QC_HOOK:-}" --arg watch_hook "${WATCH_EVENT_HOOK:-}" --arg watch_hook_timeout "${WATCH_EVENT_HOOK_TIMEOUT:-120}" --arg notify "${NOTIFY_CMD:-}" --arg conflict "${CONFLICT_RESOLUTION:-rebase}" \
     --arg fixture_ext "$FIXTURE_EXT" --argjson fx_by_repo "$fx_by_repo" --arg fixture_branch "$FIXTURE_BRANCH" --arg agent_cli "$AGENT_CLI" \
     --arg qc_worktree "$QC_WORKTREE" --arg branch_prefix "$BRANCH_PREFIX" --arg qc_repo "$QC_REPO" --arg qc_ports "$QC_PORTS" --arg qc_ports_shared "$QC_PORTS_SHARED" \
     --arg sm "$SYSTEM_MANAGER_WORKSPACE" --arg control "$CONTROL_DIR" \
@@ -573,7 +582,7 @@ pdo_config_json() {
     '{project: $project, env_file: $env_file, env_dir: $env_dir, engine_home: $home, state_dir: $state,
       inbox: $inbox, org: $org, project_number: $num, repo_root: $roots, worktree_parent: $wt_parents, route_skill: $routes,
       self_managed_repos: $managed, default_model: $model, brief_template: $brief, gh_user: $gh_user,
-      primary_repo: $primary, identity_hook: $identity, team_up_hook: $team_up, sysreport_hook: $sysreport,
+      primary_repo: $primary, identity_hook: $identity, team_up_hook: $team_up, team_keep_up: ($team_keep_up == "1"), team_paused: $team_paused, sysreport_hook: $sysreport,
       qc_hook: $qc, fixture_ext: $fixture_ext, fixture_ext_by_repo: $fx_by_repo, fixture_branch: $fixture_branch, agent_cli: $agent_cli,
       qc_worktree: $qc_worktree, qc_repo: $qc_repo,
       branch_prefix: ($branch_prefix | split(" ") | map(select(test("=")) | split("=") | {key: (.[0] | ascii_downcase), value: (.[1:] | join("="))}) | from_entries),
@@ -663,12 +672,17 @@ launch_agent() {
     *) echo "launch_agent: AGENT_CLI '${AGENT_CLI}' is not supported yet (only claude)" >&2; return 1 ;;
   esac
   cmd="$(agent_command "$dir" "$name" "$model" "$prompt" "$@")"
+  local since; since="$(date +%s)"
   herdr pane run "$pane" "$cmd" >/dev/null
+  # a standing tab of the team: the engine's own record of what it started, for `pdo team down`; right away too, because a start may be slow
+  [[ -z "${PDO_STANDING:-}" ]] || python3 -B "$PDO_HOME/bin/pdo_team.py" launched "$name" "$pane" "$since" open || true
   for _ in $(seq 1 60); do
     sleep 1
     status="$(herdr agent list | jq -r --arg p "$pane" '.result.agents[] | select(.pane_id == $p) | .agent_status' | head -1)"
     case "$status" in
-      working|idle|done) return 0 ;;
+      working|idle|done)
+        [[ -z "${PDO_STANDING:-}" ]] || python3 -B "$PDO_HOME/bin/pdo_team.py" launched "$name" "$pane" "$since" || true
+        return 0 ;;
       blocked)
         screen="$(herdr pane read "$pane")"
         if [[ $trusted -eq 0 ]] && grep -q "one you trust" <<<"$screen" && grep -qF "$dir" <<<"$screen"; then

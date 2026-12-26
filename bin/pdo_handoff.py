@@ -202,7 +202,7 @@ def cleared_from(slot, sid):
 
 
 def process(slot):
-    """Claude Code's own file about the session's process: {"status", "startedAt"}, or None. Only these two are taken from it."""
+    """Claude Code's own file about the session's process: {"status", "startedAt"}, and the process's number, or None. Nothing else is taken from it."""
     sid = ((slot.get("agent") or {}).get("agent_session") or {}).get("value")
     root = os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"), "sessions")
     for name in os.listdir(root) if sid and os.path.isdir(root) else []:
@@ -212,7 +212,7 @@ def process(slot):
             with open(os.path.join(root, name), encoding="utf-8") as f:
                 d = json.load(f)
             if d.get("sessionId") == sid:
-                return {"status": d.get("status"), "startedAt": d["startedAt"] / 1000}
+                return {"pid": int(name[:-5]), "status": d.get("status"), "startedAt": d["startedAt"] / 1000}
         except (OSError, ValueError, KeyError, TypeError):
             continue
     return None

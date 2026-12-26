@@ -351,6 +351,15 @@ watcher).
   per project, over the mode, the floor, and the lists that the human saw; `normal` is the brake and takes none. A mode that can't be read is normal.
   The watcher writes down which P4 issues wait only for the mode, so `p4 status` costs no GitHub calls. What a stranger wrote or changed, or commented on, never starts
   because of the flush. `bin/spawn` reads the mode and the authors again, and the mode once more right before it opens the tab.
+- **A team up and down (2026-12-26).** `bin/team status|up|down|keep`, the human's, from the dashboard; `team-up` and `shutdown` stay as they are for a terminal.
+  A shutdown first sets a hold for the team (`<fleet>/team/<project>.hold.json`), then reads the plan again and compares its revision, so no builder can start
+  in between. `bin/spawn` and `bin/resume-agent` pass the hold in `pdo_team.begin()` and look again right before the tab and the agent; one that can't be
+  read holds, and only `up` and `keep` lift it. A process of its own then stops the parts one by one and looks at each tab again right before it does. A tab
+  counts as the engine's by its record only (a builder's in `agents/`, a standing tab's in `team/tabs/`, written by `launch_agent`), never by its name.
+  A turn has ended when herdr, the screen, the session's own file, its helpers, and the programs in its worktree all say so, twice in a row; what can't be
+  read counts as working. `keep` is the brake: a mark that is read before every step, so no lock holds it up; a hold that is gone counts the same. The process
+  holds `<project>.run` locked while it lives, which is how anybody else knows. If it dies, the hold stays and `status`
+  says `stalled`. `tests/team-trial` sets up made-up teams with a stand-in for herdr.
 - **Pause all and stop one (2026-12-25).** Repairs for a terminal, over SSH too. Neither takes text, and only the human and
   leads may use them, except that anyone may pause (`pdo_config.operator`). `bin/new-work` is a switch of its own rather than saved and restored
   limits: nothing is overwritten, so nothing can be restored wrongly. It acts in `mem-gate reserve`, which every spawn and
@@ -685,6 +694,8 @@ token itself isn't stopped. `/project-pr-review` falls back to a PR comment when
 | `PRIMARY_REPO` | (none) | bare `#n` means this repo; default `--repo` for qc, shots, pr-agent, fixtures |
 | `GH_USER` | (none) | pin gh and git to this login: launched agents (`with-gh-user`) and every engine script (`pdo_finalize`, `pdo_config.load`), unless `GH_TOKEN`/`GITHUB_TOKEN` is already set; unset = no pin |
 | `IDENTITY_HOOK` | (none) | `hook <dir>` prints extra wrapper words for an agent in that checkout |
+| `TEAM_KEEP_UP` | `0` | `1`: `pdo team` leaves this team out |
+| `TEAM_PAUSED` | (none) | why the team is paused on purpose: `pdo team --everyone` leaves it out |
 | `TEAM_UP_HOOK` | (none) | extra `team-up` steps; gets team-up's unknown options |
 | `SYSREPORT_HOOK` | (none) | extra `sysreport` lines |
 | `QC_HOOK` | (none) | the QC servers (contract below) |

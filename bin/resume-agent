@@ -95,6 +95,8 @@ if BY="$(pdo_new_work_held)"; then die "all new work is paused (by $BY; \`pdo ne
 set +e; GATE="$("$HERE/bin/mem-gate" reserve --project "$PDO_PROJECT" --repo "$REPO" --agent "$REPO-$NUM" 2>&1 >/dev/null)"; rc=$?; set -e
 [[ $rc -ne 4 ]] || die "$GATE" 4
 [[ $rc -eq 0 ]] || echo "resume-agent: warning: the memory gate failed ($GATE); starting anyway" >&2
+# past the hold of `pdo team down`, and seen by a shutdown from here on. Whatever goes wrong here, nothing starts
+WHY="$(python3 -B "$HERE/bin/pdo_team.py" begin "$PDO_PROJECT" "$REPO-$NUM" $$ 2>&1)" || die "$WHY" 4
 ROOT="${REPO_ROOT[$REPO]}"
 CWD="$(m cwd)"; CWD="${CWD:-$(m worktree)}"
 BRANCH="$(m branch)"
@@ -116,8 +118,10 @@ pdo_deps_link_bg "$REPO" "$CWD" "$REPO-$NUM"
 
 # reopen it as a tab in its manager's home (an old-layout agent moves into the home here)
 HOME_WS="$(pdo_home_of "$REPO")"
+if WHY="$(pdo_start_held "$PDO_PROJECT")"; then die "$WHY" 4; fi
 pdo_place "$HOME_WS" "$NAME" "$CWD" || die "could not open a herdr tab for $NAME in \"$HOME_WS\""
 WS_ID="$PLACE_WS" TAB_ID="$PLACE_TAB" PANE_ID="$PLACE_PANE"
+if WHY="$(pdo_start_held "$PDO_PROJECT")"; then herdr tab close "$TAB_ID" >/dev/null 2>&1 || true; die "$WHY" 4; fi
 SESSION="$(m session_id)"
 (( ! FRESH_START )) || SESSION=""
 ACTION=resumed

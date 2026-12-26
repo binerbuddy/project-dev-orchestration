@@ -101,5 +101,7 @@ if [[ $RUN_HOOK -eq 1 && -n "${TEAM_UP_HOOK:-}" ]]; then
   fi
 fi
 
+if WHY="$(python3 -B "$HERE/bin/pdo_team.py" held "$PROJECT" 2>&1)"; then :; else step "builders"; echo "none can start: $WHY"; fi
+
 echo
 "$HERE/bin/sysreport" --project "$PROJECT"

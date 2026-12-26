@@ -2266,12 +2266,16 @@ eq "new-work restore: a lead ends it; every limit is as it was; a second restore
 # the pause holds by itself, also when the memory gate fails (its failure alone lets a start go on)
 XB="$T/badgate"; mkdir -p "$XB"; cp -r "$BIN/.." "$XB/engine"; printf '#!/bin/sh\necho broken gate >&2; exit 1\n' >"$XB/engine/bin/mem-gate"
 jq -n --arg w "$T" '{repo: "widget", number: 97, name: "widget-97 held", session_id: null, cwd: $w, worktree: $w, branch: "feat/97", hibernated_at: 1}' >"$T/state/agents/widget-97.json"
-held() { : >"$SMOKE_LOG"; "$XB/engine/bin/$1" widget "$2" --project acme "${@:3}" 2>&1 >/dev/null | grep -c 'all new work is paused'; "$XB/engine/bin/$1" widget "$2" --project acme "${@:3}" >/dev/null 2>&1; echo "$? $(grep -c 'tab create' "$SMOKE_LOG")"; }
+held() { : >"$SMOKE_LOG"; "$XB/engine/bin/$1" widget "$2" --project acme "${@:3}" 2>&1 >/dev/null | grep -c "${WORDS:-all new work is paused}"; "$XB/engine/bin/$1" widget "$2" --project acme "${@:3}" >/dev/null 2>&1; echo "$? $(grep -c 'tab create' "$SMOKE_LOG")"; }
 nw CEO pause >/dev/null
 eq "new-work: holds spawn and resume-agent when the memory gate fails (exit 4, no tab)" "$(held spawn 12 | xargs) / $(held resume-agent 97 --prompt "Go on." --fresh | xargs)" "1 4 0 / 1 4 0"
 echo broken >"$NWK"
 eq "new-work: ... and when the pause can't be read" "$(held spawn 12 | xargs) / $(held resume-agent 97 --prompt "Go on." --fresh | xargs)" "1 4 0 / 1 4 0"
-rm -f "$T/state/agents/widget-97.json"
+rm -f "$NWK"; mkdir -p "$PDO_FLEET_DIR/team"; HOLD="$PDO_FLEET_DIR/team/acme.hold.json"; jq -n '{by: "the human", at: 1, request: "r"}' >"$HOLD"
+eq "team down: its hold stops spawn and resume-agent, with no tab" "$(WORDS='is shut down' held spawn 12 | xargs) / $(WORDS='is shut down' held resume-agent 97 --prompt "Go on." --fresh | xargs)" "1 4 0 / 1 4 0"
+echo broken >"$HOLD"
+eq "team down: ... and when the hold can't be read" "$(WORDS='is shut down' held spawn 12 | xargs) / $(WORDS='is shut down' held resume-agent 97 --prompt "Go on." --fresh | xargs)" "1 4 0 / 1 4 0"
+rm -f "$HOLD" "$T/state/agents/widget-97.json"
 echo broken >"$NWK"
 eq "new-work: a file that can't be read counts as paused, and restore clears it" "$("$BIN/new-work" status --json | jq .paused) $(PDO_GATE_DIR="$T/gate-nw" "$BIN/mem-gate" reserve --project acme --agent a >/dev/null 2>&1; echo $?) $(nw CEO restore --json | jq .paused)" "true 4 false"
 outside() { rm -f "$T/astab/out2"; setsid -f bash -c 'sleep 0.3; "$@" >"$0.tmp" 2>&1; mv "$0.tmp" "$0"' "$T/astab/out2" "$@" </dev/null >/dev/null 2>&1
@@ -3656,6 +3660,8 @@ out="$(python3 -B "$BIN/../tests/issuequeue.py" "$BIN/.." "$T" 600 2>&1)"
 eq "issue change: every start that a change brings is named, measured by the queue" "$(grep -c '^ok' <<<"$out") $(grep -v '^ok' <<<"$out")" "2 "
 out="$(python3 -B "$BIN/../tests/p4.py" "$BIN/.." "$T" 2>/dev/null)"
 eq "p4: every case with a made-up GitHub" "$(grep -c '^ok' <<<"$out") $(grep -v '^ok' <<<"$out")" "80 "
+out="$(python3 -B "$BIN/../tests/team.py" "$BIN/.." "$T" 2>/dev/null)"
+eq "team: every case with made-up teams and a stand-in for herdr" "$(grep -c '^ok' <<<"$out") $(grep -v '^ok' <<<"$out")" "117 "
 eq "triage, issue: a wrong call, exit 2" "$("$BIN/issue" show nonsense --json 2>/dev/null | jq -r .result) $("$BIN/issue" show nonsense --json >/dev/null 2>&1; echo $?) $("$BIN/triage" list --project none-such --json >/dev/null 2>&1; echo $?)" "usage 2 2"
 out="$(python3 -B "$BIN/../tests/teamrefresh.py" "$BIN/.." "$T" 2>&1)"
 eq "team-refresh: every case with a made-up lead" "$(grep -c '^ok' <<<"$out") $(grep -v '^ok' <<<"$out")" "32 "

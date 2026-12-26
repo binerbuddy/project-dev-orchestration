@@ -57,7 +57,7 @@ if (( STAND_ALIVE )); then
 fi
 if [[ "$TEAM_KIND" == special || "$TEAM_KIND" == epic ]] && [[ -z "$REPO" ]]; then PROMPT="$SPECIAL_TEAM_SKILL project=$PROJECT"
 else PROMPT="$REPO_MANAGER_SKILL project=$PROJECT${REPO:+ repo=$REPO}"; fi
-set +e; launch_agent "$STAND_PANE" "$CWD" "$NAME" "$MODEL" "$PROMPT"; rc=$?; set -e
+set +e; PDO_STANDING=1 launch_agent "$STAND_PANE" "$CWD" "$NAME" "$MODEL" "$PROMPT"; rc=$?; set -e
 [[ $rc -eq 0 ]] || die "$NAME did not start cleanly (rc=$rc); see $STAND_WHERE"
 pdo_name_agent "$STAND_PANE" "$AGENT"
 echo "$NAME running in $STAND_WHERE"

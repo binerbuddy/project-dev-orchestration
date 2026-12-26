@@ -49,7 +49,7 @@ if (( STAND_ALIVE )); then
 fi
 PANE_ID="$STAND_PANE"
 # no remote control: nobody interacts with or monitors the QC Agent (owner decision 2026-10-25)
-set +e; PDO_REMOTE_CONTROL=0 launch_agent "$PANE_ID" "$CONTROL_DIR" "$NAME" "$MODEL" "$LOOP"; rc=$?; set -e
+set +e; PDO_STANDING=1 PDO_REMOTE_CONTROL=0 launch_agent "$PANE_ID" "$CONTROL_DIR" "$NAME" "$MODEL" "$LOOP"; rc=$?; set -e
 [[ $rc -eq 0 ]] || die "QC Agent did not start cleanly (rc=$rc); see $STAND_WHERE"
 pdo_name_agent "$PANE_ID" "$AGENT"
 echo "QC Agent running in $STAND_WHERE"

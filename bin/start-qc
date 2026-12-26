@@ -37,7 +37,7 @@ if (( STAND_ALIVE )); then
   echo "human review already running in $STAND_WHERE${PR:+; asked it to serve PR #$PR}"
   exit 0
 fi
-set +e; launch_agent "$PANE_ID" "$CONTROL_DIR" "$NAME" "$MODEL" "$QC_SKILL $PR"; rc=$?; set -e
+set +e; PDO_STANDING=1 launch_agent "$PANE_ID" "$CONTROL_DIR" "$NAME" "$MODEL" "$QC_SKILL $PR"; rc=$?; set -e
 [[ $rc -eq 0 ]] || die "human review did not start cleanly (rc=$rc); see $STAND_WHERE"
 pdo_name_agent "$PANE_ID" "review-$PROJECT"
 echo "human review running in $STAND_WHERE"

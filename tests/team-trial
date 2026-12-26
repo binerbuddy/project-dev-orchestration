@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""team-trial — made-up teams to try `pdo team` with: a stand-in for herdr, no GitHub, and none of the real records.
+
+Usage: tests/team-trial <new or empty folder>     prints the variables to set, as shell lines: eval "$(tests/team-trial /tmp/teams)"
+
+It is tests/card-trial's world with three teams. acme runs: a Repo Manager, a Design Lead, an orchestrator, a QC Agent, Human Review, and the builders widget-11 (idle, one uncommitted
+file) and widget-12 (works), plus a tab widget-13 that only looks like a builder's. bolt is down. cask is paused on purpose. Then run this checkout's bin/team.
+The tabs are in <folder>/herdr.json: change "status" (idle, working, blocked), "screen", or "shell" (true: a background command) of one, and see what a shutdown does. A closed
+tab goes into "closed". A trial's shutdown looks every second.
+"""
+import json
+import os
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+HERDR = r'''#!/usr/bin/env python3
+"""A stand-in for herdr: the tabs are in herdr.json next to this folder. Each session gets the number of a kernel thread, which lives as long as the machine runs."""
+import fcntl, json, os, sys, time
+D = os.path.dirname(os.path.dirname(os.path.realpath(__file__))); a = sys.argv[1:]; what = " ".join(a[:2])
+lock = open(D + "/herdr.lock", "a"); fcntl.flock(lock, fcntl.LOCK_EX); w = json.load(open(D + "/herdr.json"))
+def opt(k): return a[a.index(k) + 1] if k in a else None
+def out(**r): print(json.dumps({"result": r})); save()
+def save():
+    try:
+        with open(D + "/herdr.json.n", "w") as f: json.dump(w, f, indent=1)
+    except OSError: return  # a test with a full disk: everything stays as it was
+    os.replace(D + "/herdr.json.n", D + "/herdr.json")
+    os.makedirs(D + "/claude/sessions", exist_ok=True); os.makedirs(D + "/claude/projects/x", exist_ok=True)
+    for f in os.listdir(D + "/claude/sessions"): os.unlink(D + "/claude/sessions/" + f)
+    free = iter(w["pids"])
+    for t in w["tabs"]:
+        if t.get("session") and not t.get("hide"):  # hide: its session file can't be found
+            json.dump({"sessionId": t["session"], "status": "busy" if t["status"] == "working" else "shell" if t.get("shell") else "idle", "startedAt": t["started"] * 1000}, open(f"{D}/claude/sessions/{next(free)}.json", "w"))
+            open(f"{D}/claude/projects/x/{t['session']}.jsonl", "a").close()
+def tab(k, v): return next((t for t in w["tabs"] if t[k] == v), None)
+def new(ws, label):
+    w["n"] += 1; t = {"tab_id": f"{ws}:t{w['n']}", "pane_id": f"{ws}:p{w['n']}", "workspace_id": ws, "label": label, "status": "unknown", "session": None, "screen": None}; w["tabs"].append(t); return t
+if w.get("down"): sys.exit(1)
+if w.get("fail") == what: w.pop("fail"); save(); sys.exit(1)  # this call fails once
+w["calls"] = (w.get("calls") or [])[-300:] + ([a] if a[1:2] not in (["list"], ["read"]) else [])
+if what == "workspace list": out(workspaces=w["workspaces"])
+elif what == "tab list": out(tabs=[{"tab_id": t["tab_id"], "workspace_id": t["workspace_id"], "label": t["label"], "number": i, "agent_status": t["status"]} for i, t in enumerate(w["tabs"], 1)])
+elif what == "agent list": out(agents=[{"agent": "claude", "agent_status": t["status"], "pane_id": t["pane_id"], "tab_id": t["tab_id"], "workspace_id": t["workspace_id"], "agent_session": {"value": t["session"]}} for t in w["tabs"] if t.get("session")])
+elif what == "pane list": out(panes=[{"pane_id": t["pane_id"], "tab_id": t["tab_id"]} for t in w["tabs"] if t["workspace_id"] == opt("--workspace")])
+elif what == "pane read": print((tab("pane_id", a[2]) or {}).get("screen") or "● Done.\n" + "─" * 40 + "\n❯ \n" + "─" * 40)
+elif what == "tab create": t = new(opt("--workspace"), opt("--label")); out(tab=t, root_pane=t)
+elif what == "workspace create": w["n"] += 1; ws = {"workspace_id": f"w{w['n']}", "label": opt("--label")}; w["workspaces"].append(ws); t = new(ws["workspace_id"], opt("--label")); out(workspace=ws, tab=t, root_pane=t)
+elif what == "tab rename": tab("tab_id", a[2])["label"] = a[3]; out()
+elif what == "tab close":
+    t = tab("tab_id", a[2])
+    if not t or t.get("stuck"): sys.exit(1)
+    w["tabs"].remove(t); w.setdefault("closed", []).append({k: t[k] for k in ("label", "status")})
+    if t.get("lost"): save(); sys.exit(1)  # it closes the tab, but its answer gets lost
+    out()
+elif what == "pane run": t = tab("pane_id", a[2]); w["n"] += 1; t.update(session=f"00000000-0000-0000-0000-{w['n']:012}", status=w.get("starts", "idle"), started=time.time()); out()
+elif what == "agent prompt":
+    t = tab("pane_id", a[2])
+    if a[3] == "/exit" and t.get("deaf"): t.update(status="working"); w["fail"] = "agent list"  # it goes on working, and herdr fails once
+    elif a[3] == "/exit": t.update(session=None, status="unknown")
+    else: t.setdefault("got", []).append(a[3])
+    out()
+else: out()
+'''
+
+
+def main():
+    if len(sys.argv) != 2 or sys.argv[1].startswith("-"):
+        sys.exit(__doc__)
+    r = subprocess.run([sys.executable, "-B", os.path.join(HERE, "card-trial"), sys.argv[1]], capture_output=True, text=True)
+    if r.returncode:
+        sys.exit(r.stderr.strip())
+    d, now = os.path.abspath(sys.argv[1]), time.time()
+    for f in os.listdir(f"{d}/state/agents"):
+        os.unlink(f"{d}/state/agents/{f}")
+    git = lambda *a: subprocess.run(["git", "-c", "user.name=a", "-c", "user.email=a@example.com", "-c", "init.defaultBranch=main", *a], check=True, capture_output=True)  # noqa: E731
+    with open(f"{d}/cfg/projects/acme.env", "a", encoding="utf-8") as f:
+        f.write(f'DESIGN_LEAD=1\nAGENT_QC_PORTS="65101"\ndeclare -A WORKTREE_PARENT=([widget]={d}/trees)\nMAX_ACTIVE=3\n')
+    for p, more in (("bolt", 'TEAM_UP_HOOK=/bin/false\n'), ("cask", 'TEAM_PAUSED="until the new year"\n')):
+        os.makedirs(f"{d}/repos/{p}")
+        with open(f"{d}/cfg/projects/{p}.env", "w", encoding="utf-8") as f:
+            f.write(f'ORG=acme\nPRIMARY_REPO={p}\nMANAGER="Repo Manager ({p})"\ndeclare -A REPO_ROOT=([{p}]={d}/repos/{p})\n{more}')
+    os.makedirs(f"{d}/trees/design-lead")
+    os.makedirs(f"{d}/gate")
+    pids = []
+    for p in sorted((int(p) for p in os.listdir("/proc") if p.isdigit()))[:300]:
+        try:
+            with open(f"/proc/{p}/stat", encoding="utf-8", errors="replace") as f:
+                pids += [p] if f.read().rsplit(")", 1)[1].split()[1] == "2" else []
+        except OSError:
+            continue
+    pids = pids[:40]
+    w = {"n": 100, "pids": pids, "workspaces": [{"workspace_id": "w1", "label": "acme"}, {"workspace_id": "w2", "label": "bolt"}], "tabs": [], "closed": [], "calls": []}
+    lead = "Design Lead (acme)"
+    os.makedirs(f"{d}/fleet/team/tabs")
+    for i, (name, status) in enumerate((("Repo Manager (acme)", "idle"), (lead, "idle"), ("Orchestrator (acme)", "idle"), ("QC Agent (acme)", "idle"), ("Human Review (acme)", "idle"),
+                                        ("widget-11 sort by name", "idle"), ("widget-12 export", "working"), ("widget-13 my own notes", "idle")), 1):
+        sid = f"00000000-0000-0000-0000-{i:012}"
+        w["tabs"].append({"tab_id": f"w1:t{i}", "pane_id": f"w1:p{i}", "workspace_id": "w1", "label": name, "status": status, "session": sid, "screen": None, "started": now - 900})
+        if i < 6:
+            with open(f"{d}/fleet/team/tabs/{name}.json", "w", encoding="utf-8") as f:
+                json.dump({"name": name, "tab_id": f"w1:t{i}", "from": now - 902, "to": now - 890}, f)
+        elif i < 8:
+            n, tree = i + 5, f"{d}/trees/{i + 5}"
+            git("init", "-q", tree)
+            git("-C", tree, "commit", "-q", "--allow-empty", "-m", "x")
+            if n == 11:
+                with open(f"{tree}/draft.txt", "w", encoding="utf-8") as f:
+                    f.write("not committed\n")
+            with open(f"{d}/state/agents/widget-{n}.json", "w", encoding="utf-8") as f:
+                json.dump({"repo": "widget", "number": n, "name": name, "session_id": sid, "tab_id": f"w1:t{i}", "pane_id": f"w1:p{i}", "workspace_id": "w1", "worktree": tree, "spawned_at": int(now - 900)}, f)
+    with open(f"{d}/herdr.json", "w", encoding="utf-8") as f:
+        json.dump(w, f, indent=1)
+    with open(f"{d}/stub/herdr", "w", encoding="utf-8") as f:
+        f.write(HERDR)
+    subprocess.run([f"{d}/stub/herdr", "workspace", "list"], check=True, capture_output=True)  # writes the session files
+    with open(f"{d}/fleet/answers/trial.json", encoding="utf-8") as f:
+        t = json.load(f)
+    with open(f"{d}/fleet/answers/trial.json", "w", encoding="utf-8") as f:
+        json.dump({**t, "team_pass": 1}, f, indent=1)
+    print(r.stdout.strip())
+    print(f"export PDO_GATE_DIR='{d}/gate'")
+
+
+if __name__ == "__main__":
+    main()

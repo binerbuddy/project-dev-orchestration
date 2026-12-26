@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+"""team — start and shut down a project's team, for the human, from the dashboard. A shutdown waits for every turn to end, and never loses uncommitted work.
+
+Usage: team status [--team <team>] [--plan] --json
+       team up   --team <team>=<revision> [--team ...] [--everyone] --request <uuid> --json      all or nothing
+       team down --team <team>=<revision> [--team ...] [--everyone] --request <uuid> --json      all or nothing
+       team keep --team <team> [--team ...] --request <uuid> --json      the brake: ends a shutdown that goes on. What is stopped already stays stopped
+       team confirm --team <team> [--team ...] --json      in a terminal: the standing tabs that run now under this team's names are the engine's
+
+A team is a project's Repo Manager, Design Lead, orchestrator, QC Agent, and Human Review; a shutdown takes its builders too. Special teams, epic and category
+leads, and the CEO, the System Manager, and intake are never part of it. TEAM_KEEP_UP=1 in a project's env leaves its team out; TEAM_PAUSED="<why>" keeps it
+out of --everyone, which means every other team whose plan has "can": true at that moment.
+
+`status --plan` adds what `up` and `down` would do now, with the revision that they take; it looks into worktrees and sessions, so ask for it only when needed.
+`up` and `down` check the plans again, hand each team to a process of its own, and answer at once: {"result": "started" | "already" | "partial", "teams": [rows]}.
+`keep` answers "done" or "already". Follow the rest with `status`.
+
+From `down` on, no builder of the team starts or resumes, until `up` or `keep`. The order: orchestrator and watcher, builders, QC servers, QC Agent, Human Review,
+Design Lead, and the Repo Manager last. A tab is closed only when the engine's own record says that it started it, its turn has ended, nothing runs in the
+background except a builder's own tools and dev servers that the engine knows (not one that runs as a background command of its session), no question is open, and no unsent text stands in it; else it waits, or stays, and the row says
+why. A tab from before the engine kept this record stays until `confirm`, or until the engine starts it again. Nothing is committed, stashed, or deleted.
+
+`keep` also lifts a hold that a call left behind when it was killed. If the disk is full, taking the hold away is enough to stop a shutdown.
+
+Exit: 0; 1 failed; 2 usage; 3 not allowed (an agent's session, --remote); 4 refused; 5 a start or shutdown goes on already; 6 changed since it was shown, with
+the new rows. Each use and each step is a line in team/log.jsonl in the fleet folder.
+"""
+import argparse
+import os
+import signal
+import sys
+
+sys.dont_write_bytecode = True  # keep the engine checkout free of __pycache__
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import pdo_issue  # noqa: E402
+import pdo_team  # noqa: E402
+
+
+def main():
+    ap = pdo_issue.Parser(prog="pdo team", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="what", required=True)
+    for what in ("status", "up", "down", "keep", "confirm"):
+        p = sub.add_parser(what)
+        p.add_argument("--team", action="append", required=what != "status")
+        p.add_argument("--json", action="store_true", required=True)
+        if what == "status":
+            p.add_argument("--plan", action="store_true")
+            continue
+        p.add_argument("--remote", metavar="DEVICE", help="always refused")
+        if what == "confirm":
+            continue
+        p.add_argument("--request", required=True)
+        if what != "keep":
+            p.add_argument("--everyone", action="store_true", help="refused unless these are exactly the teams that aren't paused and whose plan has can: true")
+    a = ap.parse_args()
+    for s in (signal.SIGTERM, signal.SIGHUP):  # a caller that gives up: the call puts everything back that it had begun
+        signal.signal(s, lambda *_: sys.exit(1))
+    if a.what == "status":
+        return pdo_issue.run("team", lambda: pdo_team.status(a.team, a.plan))
+    if a.what == "confirm":
+        return pdo_issue.run("team", lambda: pdo_team.confirm(a.team, a.remote))
+    if a.what == "keep":
+        return pdo_issue.run("team", lambda: pdo_team.keep(a.team, a.request, a.remote))
+    return pdo_issue.run("team", lambda: pdo_team.change(a.what, a.team, a.request, a.everyone, a.remote))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
