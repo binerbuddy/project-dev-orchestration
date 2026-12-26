@@ -34,6 +34,7 @@ import argparse
 import contextlib
 import fcntl
 import hashlib
+import html
 import importlib.machinery
 import importlib.util
 import json
@@ -44,6 +45,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 import uuid
 
 sys.dont_write_bytecode = True  # keep the engine checkout free of __pycache__
@@ -76,8 +78,9 @@ KEYS = [("a GitHub token", r"gh[pousr]_[A-Za-z0-9]{16,}|github_pat_\w{16,}"), ("
 PRIVATE_IP = re.compile(r"(?<![\d.])(?:10(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}|"
                         r"100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])(?:\.\d{1,3}){2}|169\.254(?:\.\d{1,3}){2})(?![\d.])")
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}")
+INVISIBLE = "\u034f\u115f\u1160\u17b4\u17b5\u180b\u180c\u180d\u180e\u2800\u3164\uffa0"
 HOME = re.compile(r"/(?:home|Users)/[^\s/<>]+")
-STARTS_WORK = re.compile(r"managed.?by|claim|ready|approv|queue|merge|\bqc\b|claude|lgtm|progress|answered|skip|assigned|start|go.?ahead|awaiting|triage", re.I)
+FINE_LABEL = re.compile(r"needs[ -].+|route:.+|area:.+|security|small-win|client-requested|on-hold", re.I)  # every other label is left off
 
 
 class Stop(Exception):
@@ -351,6 +354,7 @@ def outcome_of(box, rec, seen):
     return {"at": rec.get("finished_at") or rec.get("changed_at"),
             "issues": [{"url": s["url"], "title": s["title"], "kind": s["kind"], "defect": s["defect"]} for s in st if s.get("url")],
             "dismissed": [{"defect": s["defect"], "title": s["title"], "reason": s["reason"]} for s in st if s["kind"] == "dismiss"] or None,
+            "left_out": [{"defect": s["defect"], "title": s["title"]} for s in st if s["kind"] == "not-a-defect"] or None,
             "question": dict(q, targets=[box.target(t, seen) for t in q["targets"]]) if q else None,
             "error": rec.get("error"), "settled": len(st)}
 
@@ -444,6 +448,9 @@ def cmd_decide(box, a):
         text = sys.stdin.buffer.read(MAX_TEXT * 4 + 1).decode("utf-8", "replace").replace("\r\n", "\n").strip()
         if not 1 <= len(text) <= MAX_TEXT or re.search(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", text):
             raise Stop(2, f"instructions are 1 to {MAX_TEXT} characters, without control characters")
+        hit = key_in(text)
+        if hit:  # before anything is written: the text would stay in the record and the log
+            raise Stop(REFUSED, f"line {hit[1]} looks like {hit[0]}: say where it is kept, never the value. Nothing was recorded", result="refused", reason="key", kind=hit[0], line=hit[1])
     shown = get_shown(box, a.shown)
     pick = None
     if a.repo:
@@ -579,7 +586,7 @@ def cmd_pickup(box, a):
         for rid in report_ids(box):
             rec = box.rec(rid)
             if rec.get("state") in ("decided", "working") and state_of(rec, sha(box.bytes_of(rid) or b"")) == rec["state"]:
-                ready.append(rec["state"])
+                ready.append("again" if rec.get("handed_at") else "new")
                 key.append([rid, rec.get("changed_at")])
         if p.get("key") != key:
             p.update(key=key, tries=0, told=False)
@@ -589,7 +596,7 @@ def cmd_pickup(box, a):
             pdo_config.write_atomic(path, p)
             return
         slot = intake_slot()
-        if held(box) and "working" not in ready:
+        if held(box) and "again" not in ready:
             why = held(box)
         elif pdo_config.new_work_paused():
             why = "all new work is paused"
@@ -650,17 +657,20 @@ def cmd_next(box, a):
             rec = box.rec(rid)
             if rec.get("state") in ("decided", "working"):
                 todo.append((rec["state"] != "working", rec["decision"]["at"], rid, rec))
+        later = None
         for fresh, _, rid, rec in sorted(todo, key=lambda x: x[:3]):
             data = box.bytes_of(rid)
             if data is None or sha(data) != rec["revision"]:
                 continue  # it shows as changed, and is the human's again
             if fresh:
-                why = held(box) or ("all new work is paused" if pdo_config.new_work_paused() else None)
+                # one that was handed out before (an answer, or a new decision) isn't a further report
+                why = "all new work is paused" if pdo_config.new_work_paused() else None if rec.get("handed_at") else held(box)
                 if why:
-                    print(json.dumps({"report": None, "why": why}))
-                    return
+                    later = later or why
+                    continue
             rep = parse(data)
             now = {d["sha"] for d in rep["defects"]}
+            reopen(rec, now)
             gone = [s for s in rec["settled"] if s.get("url") and s["sha"] not in now and not s.get("checked")]
             if gone and rec["decision"].get("answers"):
                 asked = (rec.get("asked") or {}).get("gone") or []
@@ -677,7 +687,7 @@ def cmd_next(box, a):
                 continue
             if fresh:
                 n = left(box)
-                if n is not None:
+                if n is not None and not rec.get("handed_at"):
                     pdo_config.write_atomic(os.path.join(box.dir, "limit.json"), {"left": n - 1, "by": "handed out", "at": int(time.time())})
                 rec.update(state="working", handed_at=int(time.time()), changed_at=int(time.time()), pending={})
                 box.save(rid, rec)
@@ -690,7 +700,12 @@ def cmd_next(box, a):
                 "report": {"id": rid, "untrusted": True, "from": rep["from"], "submitted": rep["submitted"], "preamble": rep["preamble"],
                            "targets": targets_of(box, rep), "defects": [{k: x[k] for k in ("n", "title", "text")} for x in rep["defects"]]}}, ensure_ascii=False, indent=1))
             return
-        print(json.dumps({"report": None, "why": "nothing decided is waiting"}))
+        print(json.dumps({"report": None, "why": later or "nothing decided is waiting"}))
+
+
+def reopen(rec, now):
+    """A defect merged into one whose text is gone is open again."""
+    rec["settled"] = [s for s in rec.get("settled") or [] if s["kind"] != "cover" or s.get("into") in now]
 
 
 class Work:
@@ -705,6 +720,7 @@ class Work:
             box.log("changed while it was worked", rid)
             raise Stop(CHANGED, "the report changed since it was decided: leave it, it is the human's again")
         self.rep, self.d = parse(self.data), self.rec["decision"]
+        reopen(self.rec, {d["sha"] for d in self.rep["defects"]})
 
     def defect(self, text):
         m = re.fullmatch(r"(\d{1,3})(?:\.(\d{1,2}))?", text or "")
@@ -734,10 +750,25 @@ class Work:
         self.box.log("held for the human", self.id, defect=key, why=text.splitlines()[0][:200])
         raise Stop(code, "this becomes a question to the human when you finish the report; go on with the next defect", result="question", question=text)
 
+    def merged(self, x):
+        """The merges that end in defect x, also through others."""
+        texts, out = {x["sha"]}, []
+        while True:
+            more = [s for s in self.rec["settled"] if s["kind"] == "cover" and s["into"] in texts and s not in out]
+            if not more:
+                return out
+            out += more
+            texts |= {s["sha"] for s in more}
+
     def originals(self, x):
-        """The texts that go into an issue for defect x: its own, and those it covers."""
-        nums = {x["n"]} | {s["defect"] for s in self.rec["settled"] if s["kind"] == "cover" and s.get("by") == x["n"]}
-        return [d for d in self.rep["defects"] if d["n"] in nums]
+        """The texts that go into an issue for defect x: its own, and those merged into it."""
+        texts = {x["sha"]} | {s["sha"] for s in self.merged(x)}
+        return [d for d in self.rep["defects"] if d["sha"] in texts]
+
+    def risky(self, x):
+        """Tagged, a security word, or an answer other than no at a merge: of x or anything merged into it."""
+        texts = self.originals(x)
+        return tagged(texts) or any(SECURITY_WORDS.search(d["text"]) for d in texts) or any(s.get("security") != "no" for s in self.merged(x))
 
 
 def tagged(box_defects, preamble=""):
@@ -771,18 +802,41 @@ def no_keys(w, text, what):
         raise Stop(REFUSED, f"{what} has what looks like {hit[0]} in line {hit[1]}: take it out, or ask the human without repeating it")
 
 
+MENTION = re.compile(r"(?<![\w/@`])@([A-Za-z0-9][\w/-]*)")
+
+
 def quote_mentions(text):
-    """Put @names in backticks, so that nobody is notified; code stays as it is."""
-    out, fence = [], None
+    """(the text with @names in backticks, so that nobody is notified; whether it is certain what is code and what isn't)."""
+    out, fence, sure = [], None, True
     for line in text.split("\n"):
-        f = re.match(r"\s{0,3}(`{3,}|~{3,})", line)
-        if f and (fence is None or f.group(1).startswith(fence)):
-            fence = f.group(1) if fence is None else None
-        elif fence is None:
-            bits = re.split(r"(`+[^`]*`+)", line)
-            line = "".join(b if i % 2 else re.sub(r"(?<![\w/@.`])@([A-Za-z0-9][\w/-]*)", r"`@\1`", b) for i, b in enumerate(bits))
-        out.append(line)
-    return "\n".join(out)
+        f = re.match(r"( {0,3})(`{3,}|~{3,})(.*)$", line)
+        if fence:
+            if f and f.group(2).startswith(fence) and not f.group(3).strip():
+                fence = None
+            out.append(line)
+            continue
+        if f and not (f.group(2)[0] == "`" and "`" in f.group(3)):
+            fence = f.group(2)
+            out.append(line)
+            continue
+        if re.search(r"`{3,}|~{3,}|\\`", line):  # a fence in a list or a quote, or one that GitHub doesn't take for one
+            sure = False
+        bits, at = [], 0
+        for m in re.finditer(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)", line):
+            bits += [line[at:m.start()], m.group(0)]
+            at = m.end()
+        bits.append(line[at:])
+        if any("`" in b for b in bits[::2]):
+            sure = False
+        out.append("".join(b if i % 2 else MENTION.sub(r"`@\1`", b) for i, b in enumerate(bits)))
+    return "\n".join(out), sure and not fence
+
+
+def safe_mentions(repo, vis, text):
+    done, sure = quote_mentions(text)
+    if vis == "public" and not sure and re.search(r"(?<![\w/])@[A-Za-z0-9]", text):
+        raise Stop(REFUSED, f"{repo} is public, and it isn't certain which @names are in code: write them without the @, or make the backticks plain")
+    return done
 
 
 def private_name_in(box, text, repo):
@@ -809,12 +863,40 @@ def private_name_in(box, text, repo):
     return None
 
 
+def hidden_in(text):
+    """The first character that nobody sees or that turns the text around, as (code, line); joiners inside an emoji are fine."""
+    def picture(c):
+        return unicodedata.category(c) in ("So", "Sk") or "\U0001F000" <= c <= "\U0001FAFF"
+    for i, c in enumerate(text):
+        if c in "\n\t" or not (unicodedata.category(c) in ("Cc", "Cf", "Co", "Cn", "Zl", "Zp") or c in INVISIBLE or "\ufe00" <= c <= "\ufe0f" or "\U000E0100" <= c <= "\U000E01EF"):
+            continue
+        before = text[:i].rstrip("\ufe0f")[-1:]
+        if c == "\ufe0f" and before and (picture(before) or before in "#*0123456789" or unicodedata.category(before) in ("Sm", "Po", "So")) \
+                or c == "\u200d" and before and picture(before) and picture(text[i + 1:i + 2] or " "):
+            continue
+        return f"U+{ord(c):04X}", text.count("\n", 0, i) + 1
+    return None
+
+
+def readings(text):
+    """The text as written, and as a page shows it: entities resolved, comments and emphasis gone, lookalike forms made plain."""
+    shown = html.unescape(re.sub(r"<!--.*?-->|</?[A-Za-z][^>]*>", "", text, flags=re.S))
+    plain = unicodedata.normalize("NFKC", shown)
+    return [text, shown, plain, re.sub(r"[*_`\\]", "", plain)]
+
+
 def check_public(w, repo, text):
-    for pat, what in ((HOME, "a home folder path"), (PRIVATE_IP, "a private network address"), (EMAIL, "an email address")):
-        if pat.search(text):
-            raise Stop(REFUSED, f"{repo} is public, and the text has {what}: take it out")
-    if private_name_in(w.box, text, repo):
-        raise Stop(REFUSED, f"{repo} is public, and the text names a private repo, organization, or project (\"{private_name_in(w.box, text, repo)}\"): take it out")
+    for t in readings(text)[:2]:
+        hit = hidden_in(t)
+        if hit:
+            raise Stop(REFUSED, f"{repo} is public, and the text has a hidden character ({hit[0]}) in line {hit[1]}: take it out")
+    for t in readings(text):
+        for pat, what in ((HOME, "a home folder path"), (PRIVATE_IP, "a private network address"), (EMAIL, "an email address")):
+            if pat.search(t):
+                raise Stop(REFUSED, f"{repo} is public, and the text has {what}: take it out")
+        name = private_name_in(w.box, t, repo)
+        if name:
+            raise Stop(REFUSED, f"{repo} is public, and the text names a private repo, organization, or project (\"{name}\"): take it out")
     flat = re.sub(r"\s+", " ", text).lower()
     for t in w.d["texts"]:
         t = re.sub(r"\s+", " ", t).lower()
@@ -850,7 +932,7 @@ def check_security(w, key, x, repo, vis, answer, labels, title, body, draft):
     if vis != "public":
         return
     texts = w.originals(x)
-    if answer != "no" or any(l.lower() == "security" for l in labels) or tagged(texts, w.rep["preamble"]):
+    if answer != "no" or any(s.get("security") != "no" for s in w.merged(x)) or any(l.lower() == "security" for l in labels) or tagged(texts, w.rep["preamble"]):
         w.ask(key, f"This is, or may be, about security, and {repo} is public. It can't be filed there. Say which private repo it goes to, or dismiss it.", [repo])
     m = SECURITY_WORDS.search("\n".join([title, body, w.rep["preamble"]] + [d["text"] for d in texts]))
     if m and draft["digest"] not in (w.rec.get("allowed") or []):
@@ -935,6 +1017,8 @@ def cmd_file(box, a):
             if not x:
                 raise Stop(CHANGED, "that defect's text changed since")
             part, title, body = f["part"], f["title"], f["body"]
+            if f.get("issue"):
+                return comment(box, w, x, part, f["repo"], f["issue"], body, "no", True)
             a.repo, a.type, a.label, a.priority, a.parent, a.status, a.security = f["repo"], f["type"], f["labels"], f["priority"], f["parent"], f["status"], "no"
         else:
             if not (a.repo and a.title and a.body_file and a.type and a.security and a.defect):
@@ -955,13 +1039,13 @@ def cmd_file(box, a):
         if a.priority and a.priority != w.d["priority"] and (w.d["priority"] or a.priority not in said):
             raise Stop(REFUSED, f"the human didn't set {a.priority}")
         own = {str(v).lower() for v in [team.get("queue_label"), team.get("cwt_status"), team.get("claim_label"), *(team.get("own_labels") or [])] if v}
+        given = labels
         for l in labels:
-            if l.lower() == "needs-triage":
-                continue
             if l in plabels or re.fullmatch(r"(?i)p[0-9]\b.*", l):
                 raise Stop(REFUSED, f"\"{l}\": use --priority, and only for a priority that the human set")
-            if l.lower() in own or (STARTS_WORK.search(l) and not re.match(r"(?i)needs[ -]|route:|area:", l)):
-                raise Stop(REFUSED, f"\"{l}\" claims, starts, or approves work: leave it out")
+        labels = [l for l in labels if FINE_LABEL.fullmatch(l) and l.lower() not in own]
+        if len(labels) < len(given):
+            print("left off, because only needs-, route:, area:, and a few plain labels go on here: " + ", ".join(l for l in given if l not in labels), file=sys.stderr)
         labels = [l for l in labels if l.lower() != "needs-triage"] + [plabels[int(prio[1]) - 1] if prio else "needs-triage"]
         status = a.status or "Backlog"
         if status != "Backlog" and (status != team.get("cwt_status") or not any(status.lower() in t.lower() for t in w.d["texts"])):
@@ -974,13 +1058,13 @@ def cmd_file(box, a):
         if not a.draft:
             if vis == "public":
                 check_public(w, repo, title + "\n" + body)
-            body = quote_mentions(body) + footer(w, vis, repo)
+            body = safe_mentions(repo, vis, body) + footer(w, vis, repo)
         elif vis == "public":
             check_public(w, repo, title + "\n" + body)
         draft = {"repo": repo, "title": title, "body": body, "sha": x["sha"], "part": part, "type": a.type, "labels": [l for l in labels if l != "needs-triage" and l not in plabels],
                  "priority": a.priority, "parent": a.parent, "status": a.status}
         draft["digest"] = sha(json.dumps([repo, title, body]))
-        check_security(w, key, x, repo, vis, a.security, labels, title, body, draft)
+        check_security(w, key, x, repo, vis, a.security, given, title, body, draft)
 
         def create(text):
             if box.trial is not None:
@@ -1008,31 +1092,36 @@ def cmd_comment(box, a):
     with box.lock():
         w = Work(box, a.id)
         x, part = w.defect(a.defect)
-        key = w.key(x, part)
         m = re.fullmatch(r"([^#\s]+)#(\d+)", a.issue)
         if not m:
             raise Stop(2, "--issue takes <org>/<name>#<n>")
-        done = w.settled(x, part)
-        if done:
-            print(json.dumps({"result": done["kind"], "url": done.get("url"), "again": True}))
-            return
-        repo, vis = repo_now(w, key, m.group(1))
-        body = read_text(a.body_file, "--body-file")
-        no_keys(w, body, "the text")
-        if vis == "public":
-            check_public(w, repo, body)
-        body = quote_mentions(body) + footer(w, vis, repo)
-        title = f"Comment on {repo}#{m.group(2)}"
-        draft = {"repo": repo, "title": title, "body": body, "digest": sha(json.dumps([repo, title, body]))}
-        check_security(w, key, x, repo, vis, a.security, [], "", body, draft)
+        comment(box, w, x, part, m.group(1), int(m.group(2)), read_text(a.body_file, "--body-file"), a.security, False)
 
-        def create(text):
-            if box.trial is not None:
-                return trial_url(box, repo, f"issues/{m.group(2)}#comment"), ""
-            r = box.gh(repo, "api", f"repos/{repo}/issues/{m.group(2)}/comments", "-f", f"body={text}", "--jq", ".html_url")
-            u = re.search(r"https://\S+", r.stdout) if r.returncode == 0 else None
-            return (u.group(0) if u else None), r.stderr or r.stdout
-        send(w, x, part, repo, "comment", None, body, create, issue=int(m.group(2)))
+
+def comment(box, w, x, part, repo, issue, body, security, allowed):
+    """allowed: the text is a draft that the human allowed, and goes out as it was shown."""
+    key = w.key(x, part)
+    done = w.settled(x, part)
+    if done:
+        print(json.dumps({"result": done["kind"], "url": done.get("url"), "again": True}))
+        return
+    repo, vis = repo_now(w, key, repo)
+    no_keys(w, body, "the text")
+    if vis == "public":
+        check_public(w, repo, body)
+    if not allowed:
+        body = safe_mentions(repo, vis, body) + footer(w, vis, repo)
+    title = f"Comment on {repo}#{issue}"
+    draft = {"repo": repo, "title": title, "body": body, "sha": x["sha"], "part": part, "issue": issue, "digest": sha(json.dumps([repo, title, body]))}
+    check_security(w, key, x, repo, vis, security, [], "", body, draft)
+
+    def create(text):
+        if box.trial is not None:
+            return trial_url(box, repo, f"issues/{issue}#comment"), ""
+        r = box.gh(repo, "api", f"repos/{repo}/issues/{issue}/comments", "-f", f"body={text}", "--jq", ".html_url")
+        u = re.search(r"https://\S+", r.stdout) if r.returncode == 0 else None
+        return (u.group(0) if u else None), r.stderr or r.stdout
+    send(w, x, part, repo, "comment", None, body, create, issue=issue)
 
 
 def cmd_cover(box, a):
@@ -1045,19 +1134,21 @@ def cmd_cover(box, a):
         if part or bool(a.by) == a.not_a_defect:
             raise Stop(2, "cover takes a whole defect, and --by <another defect> or --not-a-defect")
         if a.not_a_defect:
+            if w.risky(x) or a.security in ("yes", "unsure"):
+                w.ask(w.key(x), "The intake agent takes this heading for no defect of its own, but it may be about security. Say where it goes, or that it can be dismissed.")
             w.settle(x, 0, kind="not-a-defect")
         else:
             y, _ = w.defect(a.by)
             main = [s for s in w.rec["settled"] if s["sha"] == y["sha"]]
             if y["n"] == x["n"] or any(s["kind"] in ("cover", "not-a-defect") for s in main):
                 raise Stop(2, "--by names another defect that gets its own issue, comment, or dismissal")
-            risky = tagged([x]) or SECURITY_WORDS.search(x["text"]) or a.security in ("yes", "unsure")
+            risky = w.risky(x) or a.security in ("yes", "unsure")
             for s in main:
                 if s.get("repo") and risky and box.look(s["repo"])[0] == "public":
                     w.ask(w.key(x), f"This may be about security, and the issue it would be merged into is in {s['repo']}, which is public. Where should it go?", [s["repo"]])
             if not a.security:
                 raise Stop(2, "cover --by needs --security yes|no|unsure")
-            w.settle(x, 0, kind="cover", by=y["n"])
+            w.settle(x, 0, kind="cover", by=y["n"], into=y["sha"], security=a.security)
         box.log("covered", a.id, defect=x["n"], by=a.by)
         print(json.dumps({"result": "covered"}))
 
@@ -1155,9 +1246,15 @@ def cmd_finish(box, a):
             if open_:
                 raise Stop(REFUSED, "not settled yet: defect " + ", ".join(map(str, open_)))
             for s in rec["settled"]:
-                if s["kind"] == "cover" and not any(o["defect"] == s["by"] and o["kind"] not in ("cover", "not-a-defect") for o in rec["settled"]) \
-                        and str(s["by"]) not in pend and "all" not in pend:
-                    raise Stop(REFUSED, f"defect {s['defect']} is covered by {s['by']}, which isn't settled")
+                if s["kind"] != "cover" or "all" in pend:
+                    continue
+                end, steps = s, 0
+                while end and end["kind"] == "cover" and steps < 1000:  # to the defect that the merges end in
+                    text, steps = end["into"], steps + 1
+                    end = next((o for o in rec["settled"] if o["sha"] == text), None)
+                n = next(d["n"] for d in w.rep["defects"] if d["sha"] == text)
+                if (not end or end["kind"] in ("cover", "not-a-defect")) and not any(k.split(".")[0] == str(n) for k in pend):
+                    raise Stop(REFUSED, f"defect {s['title']!r} is merged into defect {n}, which isn't settled")
             audit(box, rec)
             ours = {k: p for k, p in pend.items() if not p.get("sender")}
             if ours:

@@ -496,7 +496,9 @@ def hibernated_agents(org, repos, seen, prev=None):
         issue = issue_facts(org, repo, num)
         issue_ok = bool(issue.get("state"))  # the lookup failed: no labels known, so none "removed"
         ilabels = {l.lower() for l in issue.get("labels", [])}
-        if (pr and pr["state"] in ("MERGED", "CLOSED")) or (issue.get("state") == "closed" and not (pr and pr["state"] == "OPEN")):
+        # an agent that asks again after its PR merged has work left: its gate keeps it while the issue is open
+        asks = pdo_config.gate_open(meta) and issue.get("state") != "closed"
+        if not asks and ((pr and pr["state"] in ("MERGED", "CLOSED")) or (issue.get("state") == "closed" and not (pr and pr["state"] == "OPEN"))):
             # reported once more (so pr_merged can fire), then dropped from tracking for good
             meta = update_meta(os.path.join(STATE_DIR, "agents", f), lambda m: m.update(done_tracking=True) if m.get("hibernated_at") else False)
             if not meta.get("hibernated_at"):

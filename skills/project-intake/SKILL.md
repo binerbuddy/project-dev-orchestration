@@ -84,9 +84,9 @@ files, and don't ask in the tab: nobody is there.
 3. Settle every defect that isn't in `settled`:
    - `pdo inbox file <id> --defect <k> --repo <org/name> --title … --body-file … --type … --security yes|no|unsure [--label …]`; `<k>.1`, `<k>.2` when
      one defect becomes several issues. Say `unsure` when you are. Give `--priority` only when the human's text sets one. The engine adds
-     the priority or `needs-triage`, and the footer. A text in `allowed_drafts` goes out with `pdo inbox file <id> --draft <digest>`.
+     the priority or `needs-triage`, and the footer. Only needs-…, `route:…`, `area:…`, `Security`, `small-win`, `client-requested`, and `on-hold` labels go on; others are left off. A text in `allowed_drafts`, also a comment, goes out with `pdo inbox file <id> --draft <digest>`.
    - A duplicate: `pdo inbox comment <id> --defect <k> --issue <org/name#n> --body-file … --security …`.
-   - Merged into another defect: `cover <id> --defect <k> --by <j> --security …`, before you file defect `j`. A heading that isn't a defect: `cover <id> --defect <k> --not-a-defect`.
+   - Merged into another defect: `cover <id> --defect <k> --by <j> --security …`, before you file defect `j`. A heading that isn't a defect: `cover <id> --defect <k> --not-a-defect`; the human sees which ones you left out.
    - `dismiss <id> --defect <k> --reason-file …`, only when the human's text asks for it.
    - Not clear: `ask <id> --defect <k> --text-file … [--target <org/name>]`. One plain question, with what each answer leads to.
    - The sender must say more, and the human asked for that: prompt the sender as in section 6, then `ask-sender <id> --defect <k> --text-file …`.

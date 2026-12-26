@@ -24,7 +24,8 @@ Nothing here merges. The human pastes the printed command, which runs `gh pr mer
    "waits_on": ["widget#99"],           PRs that must merge first
    "hold": null,                        the reason it must not merge now
    "needs_human": null}]}]}             what the human must do for it before anything else, for `pdo waits`:
-                                        {"what": "one line", "kind": "do|decide|review|read", "minutes": 10, "steps": "one line"}
+                                        {"what": "one line", "kind": "do|decide|review|read", "minutes": 10, "steps": "one line",
+                                         "due": "2026-01-31", "blocks": "one line: what can't go on"}
 A top-level "merged_by": "team" says that this team merges its own PRs (default "human"); its groups may be [].
 Groups and PRs are in merge order. A batch passes over waiting and held PRs, so put any real ordering in
 waits_on. after_previous: the group waits until the one before it is merged (held PRs aside) and `passed`.
@@ -35,6 +36,7 @@ Files: $PDO_STATE_DIR/<project>-merge-plan.json (the plan) and <project>-merge-c
 import argparse
 import concurrent.futures
 import contextlib
+import datetime
 import fcntl
 import json
 import os
@@ -56,6 +58,9 @@ BRANCH_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._/#+@-]*")
 REUSE_SEC = 60           # --refresh reuses a good check this young
 CHUNK = 20               # PRs per GraphQL query
 ALREADY_MERGED, REFUSED = 10, 3
+# a hold in these words does: "waits for your answer", "before you have approved it", "approve it on GitHub"
+ASKS_RE = re.compile(r"\bwait(?:s|ing)?(?: only)? for (?:your|the human's|[A-Z][a-z]+'s) (?:short |own )?(?:answer|yes|look|approval|review|decision|go)\b|"
+                     r"\b(?:before|until) (?:you (?:have |had )?|the human (?:has )?|[A-Z][a-z]+ has )(?:answer|approve|decide|confirm|say|said)|\bapprove it on github\b", re.I)
 HUMAN_RE = re.compile(r"\b(you|your|the human)\b", re.I)  # a hold in these words probably waits on the human
 
 
@@ -198,14 +203,21 @@ def validate(cfg, raw):
                 nl = {x: text_field(nl, x, f"{k} needs_label", 100, required=True) for x in ("label", "check")}
             nh = p.get("needs_human")
             if nh is not None:
-                known(nh, ("what", "kind", "minutes", "steps"), f"{k} needs_human")
+                known(nh, ("what", "kind", "minutes", "steps", "due", "blocks"), f"{k} needs_human")
                 kind, minutes = nh.get("kind") or "do", nh.get("minutes")
                 if kind not in ("do", "decide", "review", "read"):
                     raise PlanError(f"{k}: needs_human kind must be do, decide, review, or read")
                 if minutes is not None and (type(minutes) is not int or not 0 < minutes <= 600):
                     raise PlanError(f"{k}: needs_human minutes must be a whole number from 1 to 600")
+                due = nh.get("due")
+                if due is not None:
+                    try:
+                        due = datetime.date.fromisoformat(due).isoformat()
+                    except (TypeError, ValueError):
+                        raise PlanError(f"{k}: needs_human due must be a date such as 2026-01-31")
                 nh = {"what": text_field(nh, "what", f"{k} needs_human", 200, True), "kind": kind, "minutes": minutes,
-                      "steps": text_field(nh, "steps", f"{k} needs_human", 1000)}
+                      "steps": text_field(nh, "steps", f"{k} needs_human", 1000), "due": due,
+                      "blocks": text_field(nh, "blocks", f"{k} needs_human", 200)}
             waits = p.get("waits_on") or []
             if not isinstance(waits, list):
                 raise PlanError(f'{k}: waits_on must be a list such as ["{repo}#12"]')
@@ -472,22 +484,25 @@ def judge(cfg, p, f, default, dep_facts, group_wait, batch=()):
 
 
 def for_human(cfg, p, f, prs, group_wait):
-    """What this PR needs from the human now: {what, kind, minutes, steps}, "later" when something else comes first, or None."""
+    """What this PR needs from the human now: {what, kind, minutes, steps, due, blocks}, "later" when something else comes first, or None."""
     if not f or f["state"] != "OPEN":
         return None
     review = p["review_first"] and not review_done(cfg, p, f)
     nh = p.get("needs_human")
     label = p.get("needs_label")
     if nh:
-        return dict(nh)
+        return dict({"due": None, "blocks": None}, **nh)  # a plan stored by an older version has neither
+    none = {"minutes": None, "due": None, "blocks": None}
+    if p["hold"] and ASKS_RE.search(p["hold"]):
+        return dict(none, what=p["summary"], kind="review" if review else "decide", steps=p["hold"])
     if review:
         waits = group_wait or any((prs.get(w) or {}).get("state") != "MERGED" for w in p["waits_on"])
         said = p["hold"] and HUMAN_RE.search(p["hold"])  # the plan itself says that it waits on the human, draft or not
         if not said and (waits or f["draft"] or p["hold"]):
             return "later"
-        return {"what": p["review_why"] or p["summary"], "kind": "review", "minutes": None, "steps": p["review_where"]}
+        return dict(none, what=p["summary"], kind="review", steps="\n".join(x for x in (p["review_why"], p["review_where"]) if x) or None)
     if label and label["label"] not in f["labels"] and not p["hold"]:
-        return {"what": f"Decide on the label {label['label']}: {p['summary']}", "kind": "decide", "minutes": None, "steps": None}
+        return dict(none, what=f"Decide on the label {label['label']}: {p['summary']}", kind="decide", steps=None)
     return None
 
 

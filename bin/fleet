@@ -369,7 +369,7 @@ def special_facts(cfg, env):
             if not epic.get("label") or env is None:
                 break
             raw = run(["gh", "search", "issues", "--repo", full, "--label", epic["label"], "--label", label, "--state", "open",
-                       "--include-prs", "--limit", "100", "--json", "number,title,url"], timeout=30, env=env)
+                       "--include-prs", "--limit", "100", "--json", "number,title,url,createdAt"], timeout=30, env=env)
             try:
                 issues += [dict(x, repo=full) for x in json.loads(raw)]
             except (TypeError, ValueError):
@@ -382,7 +382,7 @@ def special_facts(cfg, env):
         needs = {"label": label, "count": None, "issues": [], "note": "no origin: work items live in the status file"}
     else:
         raw = run(["gh", "issue", "list", "-R", f"{cfg['org']}/{repo}", "--label", label, "--state", "open",
-                   "--limit", "100", "--json", "number,title,url"], timeout=30, env=env) if env is not None else None
+                   "--limit", "100", "--json", "number,title,url,createdAt"], timeout=30, env=env) if env is not None else None
         try:
             issues = json.loads(raw)
             needs = {"label": label, "count": len(issues), "issues": issues}
@@ -515,14 +515,15 @@ def project_view(cfg, workspaces, agents_by_ws, herdr_ok, gh_facts, run_queue, s
                 m = read_json(os.path.join(state, "agents", name), {}) if name.endswith(".json") else {}
                 if isinstance(m, dict) and m.get("repo") == repo and m.get("branch"):
                     built.add(m["branch"])
-            gated = [{"number": x["number"], "title": x["title"], "url": x["url"], "kind": k} for x, k in gated if x["branch"] not in built]
+            gated = [{"number": x["number"], "title": x["title"], "url": x["url"], "kind": k, "pr": x["number"]} for x, k in gated if x["branch"] not in built]
         for g in f["gates"] + gated:  # the agent's `pdo gate enter` record names the gate and what to look at
             gm = (read_json(os.path.join(state, "agents", f"{repo}-{g['number']}.json"), {}) or {})
             # its decision brief: the `gate enter` record's, else one `gate brief` attached to a label-only gate
             label_only = pdo_config.label_gate(state, repo, g["number"])
             rec = pdo_config.gate_open(gm) or label_only  # a cleared gate's record says nothing about a label put back
             brief = rec.get("brief") or label_only.get("brief")
-            gates.append(dict(g, repo=repo, name=rec.get("name") or g["title"], questions=rec.get("questions") or [],
+            gates.append(dict(g, repo=repo, pr=g.get("pr") or (pr_by_branch.get((repo, gm.get("branch"))) or {}).get("number"),
+                              since=rec.get("since") or (gm.get("paused") or {}).get("since") or rec.get("at"), name=rec.get("name") or g["title"], questions=rec.get("questions") or [],
                               link=rec.get("link") or (brief or {}).get("link"),
                               paused=bool(gm.get("paused") and gm.get("hibernated_at")), brief=brief or None,
                               **pdo_config.remote_state(cfg, gm), transcript_missing=pdo_config.transcript_missing(gm), accepts_note=pdo_config.accepts_note(gm),
@@ -601,7 +602,7 @@ def project_view(cfg, workspaces, agents_by_ws, herdr_ok, gh_facts, run_queue, s
             pz = meta["paused"]
             paused.append({"agent": key, "workspace": meta.get("name"), "reason": pz.get("reason"),
                            "detail": pz.get("detail"), "link": pz.get("link"), "blockers": pz.get("blockers"),
-                           "replied": bool(pz.get("reply") or pz.get("answer")),
+                           "replied": bool(pz.get("reply") or pz.get("answer")), "since": pz.get("since") or meta["hibernated_at"],
                            "hours": round((time.time() - (pz.get("since") or meta["hibernated_at"])) / 3600, 1)})
         (owned_hibernated if repo in self_managed else hibernated).append(
             {"agent": key, "workspace": meta.get("name"), "pr": pr["number"] if pr else None, "open_pr": bool(pr),
@@ -1102,7 +1103,8 @@ def waiting_list(views, inboxes, loops=()):
         for x in v["ux_gates"]:
             out.append({"rank": 1, "why": ("UX gate" if x.get("kind", "ux") == "ux" else "decision gate")
                         + (" (paused)" if x.get("paused") else ""), "project": p, "item": f"{x['repo']}#{x['number']}",
-                        "title": (f"{x['name']}: " if x.get("name") and x["name"] != x["title"] else "") + x["title"], "url": x.get("link") or x["url"]})
+                        "title": (f"{x['name']}: " if x.get("name") and x["name"] != x["title"] else "") + x["title"], "url": x.get("link") or x["url"],
+                        "since": x.get("since"), "pr": f"{x['repo']}#{x['pr']}" if x.get("pr") else None})
         for x in v["agents"].get("paused", []):
             if x["reason"] in ("ux-gate", "decision") or x["replied"]:
                 continue  # gates are listed above; a replied agent is the orchestrator's to resume
@@ -1110,7 +1112,7 @@ def waiting_list(views, inboxes, loops=()):
             out.append({"rank": 1 if x["reason"] == "question" else 5,
                         "why": "paused: " + (f"blocked by {', '.join(x['blockers'] or [])}" if x["reason"] == "blocked" else x["reason"])
                         + f" {x['hours']:g}h", "project": p, "item": x["workspace"] or x["agent"],
-                        "title": last[0][:120] if x["reason"] == "question" else "", "url": x.get("link")})
+                        "title": last[0][:120] if x["reason"] == "question" else "", "url": x.get("link"), "since": x.get("since")})
         for x in v["agents"].get("stalled_long", []):
             out.append({"rank": 1, "why": f"stalled {x['hours']:g}h ({x['why']})", "project": p, "item": x["workspace"],
                         "title": (x.get("detail") or "") + (f" owner: {x['owner']}" if x.get("owner") else ""), "url": None})
@@ -1120,7 +1122,7 @@ def waiting_list(views, inboxes, loops=()):
                             "title": f"owner: {x['owner']}" if x.get("owner") else "", "url": None})
         for x in ((v.get("special") or {}).get("needs_human") or {}).get("issues") or []:
             out.append({"rank": 1, "why": f"needs you ({v['special']['needs_human']['label']})", "project": p,
-                        "item": f"{x.get('repo') or v['special']['repo']}#{x['number']}", "title": x["title"], "url": x["url"]})
+                        "item": f"{x.get('repo') or v['special']['repo']}#{x['number']}", "title": x["title"], "url": x["url"], "opened": x.get("createdAt")})
         for x in v["qc_ready"]:
             if x.get("agent_qc"):
                 continue

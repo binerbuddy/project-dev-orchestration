@@ -1161,6 +1161,12 @@ out="$(W)"
 eq "watch: trusted CHANGES_REQUESTED reviews become qc_feedback" "$(jq -c '[.events[] | select(.type == "qc_feedback") | "\(.repo)#\(.number):\(.id):\(.author):\(.source)"]' <<<"$out" 2>/dev/null)" '["widget#5:801:boss:review","widget#5:803:boss:review"]'
 has "watch: an empty review body points at the inline comments" "$(jq -r '.events[] | select(.id == 803) | .body' <<<"$out" 2>/dev/null)" "inline comments"
 eq "watch: no comment polling or label edits left in the engine" "$(grep -c 'issues/comments\|pr edit\|pr comment' "$SMOKE_LOG")" 0
+# an agent that opened a gate after its PR merged is still waiting; without the gate it is finished
+cp "$WS/agents/widget-5.json" "$WS/x5"; cp "$WS/acme-watch.json" "$WS/xw"
+jq '.data.repository |= (.done.nodes = (.open.nodes | map(.state = "MERGED")) | .open.nodes = [])' "$T/prs.json" >"$T/prs-merged.json"
+gated() { jq "$1" "$WS/x5" >"$WS/agents/widget-5.json"; PDO_STATE_DIR="$WS" SMOKE_PRS="$T/prs-merged.json" "$BIN/watch" --project acme >/dev/null 2>&1; jq -c '.done_tracking' "$WS/agents/widget-5.json"; }
+eq "watch: a merged PR doesn't finish an agent whose gate is open" "$(gated '.gate = {since: 5, kind: "decision"}') $(gated '.gate = {since: 5, cleared_at: 6}')" "null true"
+mv "$WS/x5" "$WS/agents/widget-5.json"; mv "$WS/xw" "$WS/acme-watch.json"
 out="$(W)"
 eq "watch: a review is raised once" "$(jq -c '[.events[] | select(.type == "qc_feedback")] | length' <<<"$out" 2>/dev/null)" 0
 eq "watch: waiting on QC while 'ready for QC'" "$(jq -c '[.waiting_on_you[] | select(.agent == "widget#5") | .why]' <<<"$out" 2>/dev/null)" '["QC"]'
@@ -2067,7 +2073,7 @@ eq "gate ask: on a gate with no brief, refused until one is given" "$("$BIN/gate
 echo '{"repo":"widget","number":83,"name":"widget-83 asked","hibernated_at":5,"session_id":"s83","paused":{"reason":"question","since":5}}' >"$T/state/agents/widget-83.json"; : >"$CC/projects/-w/s83.jsonl"
 eq "gate brief: with no gate, attaches to the paused question (checked as a decision)" "$("$BIN/gate" brief widget 83 --context "c" --link "https://example.com/d#s" --project acme >/dev/null 2>&1; echo $?) $("$BIN/gate" brief widget 83 "${BR[@]}" --link "https://example.com/d#s" --project acme | jq -r .on) $(jq -c '[.paused.brief.recommendation.label, .gate]' "$T/state/agents/widget-83.json")" '2 paused question ["One table",null]'
 echo '{"repo":"widget","number":84,"name":"widget-84 parked","hibernated_at":5,"paused":{"reason":"parked","since":5}}' >"$T/state/agents/widget-84.json"
-eq "gate enter: without an agent, the questions and brief are kept as a label-only gate's, and it says so" "$("$BIN/gate" enter widget 78 --answer phone --kind decision --name "map tiles" --question "Which? | Ours (Recommended) | Theirs" "${BR[@]}" --link "https://example.com/m#2" --project acme 2>"$T/g78" | jq -c '[.gate,.agent,.answer_at,(.revision|length),(.next|test("no agent"))]') $(jq -c '[.kind,.name,(.questions|length),(.brief.context|length>0)]' "$T/state/gate-briefs/widget-78.json") $(grep -c 'only be answered at the desk' "$T/g78") $(ls "$T/state/agents" | grep -c widget-78)" '["entered",false,"desk",12,true] ["decision","map tiles",1,true] 1 0'
+eq "gate enter: without an agent, the questions and brief are kept as a label-only gate's, and it says so" "$("$BIN/gate" enter widget 78 --answer phone --kind decision --name "map tiles" --question "Which? | Ours (Recommended) | Theirs" "${BR[@]}" --link "https://example.com/m#2" --project acme 2>"$T/g78" | jq -c '[.gate,.agent,.answer_at,(.revision|length),(.next|test("no agent"))]') $(jq -c '[.kind,.name,(.questions|length),(.brief.context|length>0)]' "$T/state/gate-briefs/widget-78.json") $(grep -c 'only be answered at the desk' "$T/g78") $(ls "$T/state/agents" | grep -c widget-78)" '["entered",false,"desk",12,true] ["decision","map tiles",2,true] 1 0'
 eq "gate brief: a label-only gate's brief goes to gate-briefs, checked by the label's kind" "$("$BIN/gate" brief widget 79 --context "The map is up." --link "https://example.com/m#1" --project acme 2>/dev/null | jq -r .on) $(jq -c '[.kind, .brief.context]' "$T/state/gate-briefs/widget-79.json")" 'label gate ["ux","The map is up."]'
 check "gate brief: refused with no gate or pending question (exit 3)" bash -c '"$0" brief widget 84 --context c --project acme >/dev/null 2>&1; [ $? = 3 ]' "$BIN/gate"
 eq "questions: brief, brief_missing and a gone session per row" "$(CLAUDE_CONFIG_DIR="$CC" python3 - "$BIN" "$T/state" <<'PY'
@@ -2276,7 +2282,7 @@ fin p; new p "widget-1 x" <<<$'## One\nText.'
 echo "make it P3 please" | dc p instruct $W >/dev/null; ib next >/dev/null
 eq "inbox file: a priority from the human's text, and only that one" "$(rc fl p 1 acme/widget One x --priority P1) $(fl p 1 acme/widget One x --priority P3 | jq -r .result) $(lastlog .labels)" '4 issue ["P3-medium"]'
 fin p; new p "widget-1 x" <<<$'## One\nText.'; dc p file $W >/dev/null; ib next >/dev/null
-eq "inbox file: labels and a status that claim, start, or approve work are refused; without a priority it waits for triage" "$(for l in managed-by:x "Ready for Merge" "queue:work" "QC passed" approved; do rc fl p 1 acme/widget One x --label "$l"; done | xargs) $(rc fl p 1 acme/widget One x --status "Claude Work This") $(fl p 1 acme/widget One x | jq -r .result) $(lastlog .labels)" '4 4 4 4 4 4 issue ["needs-triage"]'
+eq "inbox file: only known harmless labels go on, the rest is left off and said; a status that starts work is refused; without a priority it waits for triage" "$(rc fl p 1 acme/widget One x --status "Claude Work This") $(fl p 1 acme/widget One x --label managed-by:x --label "Ready for Merge" --label "queue:work" --label approved --label deploy --label small-win --label route:small | jq -r .result) $(grep -c 'left off.*managed-by:x, Ready for Merge, queue:work, approved, deploy' "$IB/err") $(lastlog .labels)" '4 issue 1 ["small-win","route:small","needs-triage"]'
 fin p
 
 # security, keys, and public text
@@ -2300,7 +2306,29 @@ fake="ghp_$(printf 'a1%.0s' {1..18})"
 eq "inbox file: what looks like a key is refused, also in a private repo, by kind and line, never by value" "$(for b in "x $fake" "password=hunter2hunter2" "-----BEGIN RSA PRIVATE KEY-----" "https://u:pw12345@h.example/"; do rc fl k 1 acme/widget One "$b"; done | xargs) $(fl k 1 acme/widget One "$fake" >/dev/null; grep -c 'GitHub token in line 2' "$IB/err") $(grep -rc "$fake" "$IB/in/.decisions/log.jsonl")" "4 4 4 4 1 0"
 eq "inbox ask, dismiss: a key doesn't get into a question either; File as drafted dismisses nothing" "$(echo "is $fake ok?" >"$IB/f/q"; rc ib ask k --text-file "$IB/f/q") $(echo old >"$IB/f/q"; rc ib dismiss k --defect 1 --reason-file "$IB/f/q")" "4 4"
 eq "inbox file: words that only talk about a token are fine in a private repo" "$(fl k 1 acme/widget One "The token: value is missing, and password=<unset>" | jq -r .result)" issue
-fin k; new q "site-1 x" <<<$'## One\nPlain.'
+fin k
+three() { sec $'## One\nPlain.\n\n## Two\nPlain too.\n\n## Three '"${1:-}"$'\nAlso plain.'; }
+three '[security]'
+eq "inbox cover: a chain of merges takes a security defect along to its end" "$(ib cover s --defect 3 --by 2 --security no | jq -r .result) $(ib cover s --defect 2 --by 1 --security no | jq -r .result) $(fl s 1 acme/site One "Plain." | jq -r .result)" "covered covered question"
+three
+eq "inbox cover: the agent's own yes or unsure counts for the whole issue" "$(ib cover s --defect 2 --by 1 --security unsure | jq -r .result) $(fl s 1 acme/site One "Plain." | jq -r .result)" "covered question"
+three '[security]'; ib cover s --defect 3 --by 2 --security no >/dev/null
+sed -i '0,/^## One$/s//## Zero\nNew first.\n\n## One/' "$IB/in/s.md"; dc s file $S >/dev/null; ib next >/dev/null
+eq "inbox cover: a merge belongs to the text, not to its number" "$(fl s 3 acme/site Two "Plain." | jq -r .result) $(fl s 2 acme/site One "Plain." | jq -r .result)" "question issue"
+three; ib cover s --defect 3 --by 2 --security no >/dev/null; sed -i 's/^Plain too\.$/Reworded./' "$IB/in/s.md"; dc s file $S >/dev/null; ib next >/dev/null
+fl s 1 acme/site One "Plain." >/dev/null; fl s 2 acme/site Two "Plain." >/dev/null
+eq "inbox cover: ... and is open again when that text is gone" "$(rc ib finish s) $(grep -c 'not settled yet: defect 3' "$IB/err")" "4 1"
+three '[security]'
+eq "inbox cover: --not-a-defect is a question for anything about security, and the rest is shown to the human" "$(ib cover s --defect 3 --not-a-defect | jq -r .result) $(ib cover s --defect 2 --not-a-defect | jq -r .result) $(row s '.outcome.left_out')" 'question covered [{"defect":2,"title":"Two"}]'
+eq "inbox decide: a key in the human's text is refused before anything is written, by kind and line" "$(new s "site-1 x" <<<$'## One\nPlain.'; printf 'Use this:\n%s' "$fake" | dc s instruct $S | jq -c '[.reason,.kind,.line]') $(row s .state) $(cat "$IB/in/.decisions/log.jsonl" "$IB/in/.decisions/reports/"* | grep -c "$fake")" '["key","a GitHub token",2] "undecided" 0'
+dc s file $S >/dev/null; ib next >/dev/null
+eq "inbox file: hidden characters, and names or paths written so that only the page shows them, are refused in public" "$(for b in $'see /ho\u200bme/ann/x' $'at 192.168\u200b.1.9' $'a \u202etxet' 'at 192.168.1&#46;9' 'at 192.168.<b></b>1.9' 'like zeta/va*ul*t'; do rc fl s 1 acme/site One "$b"; done | xargs)" "4 4 4 4 4 4"
+eq "inbox file: an @name is quoted, also after a period; refused where it isn't certain what is code" "$(rc fl s 1 acme/site One $'```js a`b\n@bob') $(rc fl s 1 acme/site One '- `x @bob') $(fl s 1 acme/site One $'Fine \U0001F469\u200d\U0001F4BB. x.@bob' | jq -r .result)" "4 4 issue"
+new s "site-1 x" <<<$'## One\nThe token count is wrong.'; dc s file $S >/dev/null; ib next >/dev/null; echo "Seen again." >"$IB/f/b"
+ib comment s --defect 1 --issue acme/site#4 --body-file "$IB/f/b" --security no >/dev/null; ib finish s >/dev/null
+D="$(row s '.outcome.question.publish[0].digest' | tr -d '"')"; dc s file $S --question "$(row s .outcome.question.id | tr -d '"')" >/dev/null; ib next >/dev/null
+eq "inbox comment: an allowed text goes out as shown, with file --draft" "$(ib file s --draft "$D" | jq -c '[.result,(.url|test("issues/4#comment"))]')" '["comment",true]'
+fin s; new q "site-1 x" <<<$'## One\nPlain.'
 echo "Please file this one soon and mention that the export takes far too long." | dc q instruct $S >/dev/null; ib next >/dev/null
 eq "inbox file: public text without home folders, private addresses, emails, private names, or the human's words" "$(for b in "see /home/ann/x" "at 192.168.1.9" "ask ann@example.org" "like zeta/vault" "in vault#3" "the zeta project" "Mention that the export takes far too long, ok"; do rc fl q 1 acme/site One "$b"; done | xargs) $(fl q 1 acme/site One "The export is slow." | jq -r .result)" "4 4 4 4 4 4 4 issue"
 fin q
@@ -2321,7 +2349,10 @@ eq "inbox ask-sender: waits for the sender, whose answer makes it the human's ag
 fin c; for i in l1 l2; do new $i "widget-1 x" <<<$'## One\nA.'; dc $i file $W >/dev/null; done; ib limit 1 >/dev/null
 eq "inbox limit: one is handed out, the same one again, and nothing after it" "$(ib next | jq -r .report.id) $(ib next | jq -r .report.id) $(fl l1 1 acme/widget One x | jq -r .result) $(ib finish l1 | jq -r .result) $(ib next | jq -r '.why' | cut -c1-10) $(ib list --json | jq -c '[.pickup.left,(.pickup.waiting|startswith("held"))]')" 'l1 l1 issue done held until [0,true]'
 eq "inbox limit: raised, the next one comes" "$(ib limit 1) $(ib next | jq -r .report.id)" "1 more report(s) may be handed out l2"
-fin l2
+echo "Which one?" >"$IB/f/q"; ib ask l2 --text-file "$IB/f/q" >/dev/null; ib finish l2 >/dev/null; dc l2 file $W --question "$(row l2 .outcome.question.id | tr -d '"')" >/dev/null
+new l3 "widget-1 x" <<<$'## One\nA.'; dc l3 file $W >/dev/null
+eq "inbox limit: an answer about a report that was handed out isn't a further report" "$(ib limit) $(ib next | jq -r .report.id) $(fl l2 1 acme/widget One x | jq -r .result) $(ib finish l2 | jq -r .result) $(ib next | jq -r .why | cut -c1-10)" "0 more report(s) may be handed out l2 issue done held until"
+fin l3
 
 # who may do what
 trial private false; new w "widget-1 x" <<<$'## One\nA.'
@@ -2427,7 +2458,10 @@ eq "waits add: ... and from a tab that waits-askers.txt names" "$(printf '# who\
 eq "waits add: refused without what it blocks, twice for one PR, for an unknown repo, a bad date, and a key" "$(for x in "" "--about widget#7 --blocks-nothing" "--about nope#1 --blocks-nothing" "--blocks-nothing --due soon"; do wh add "${WA[@]}" --title X $x >/dev/null 2>&1; echo $?; done | xargs) $(echo "ghp_$(printf 'a1%.0s' {1..18})" >"$WD/key"; wh add "${WA[@]}" --title X --steps-file "$WD/key" --blocks-nothing 2>&1 | grep -c 'line 1 looks like a GitHub token')" "2 4 2 2 1"
 eq "waits: a team's entry shows who asked; due within 48 hours is urgent, though it is new" "$(wl --urgent | jq -c '[.items[]|[.title,.due_soon,.over_a_day,.since_kind,.can_finish,.by]]')" '[["Look at the screen",true,false,"asked",true,"outside any agent"]]'
 wh add "${WA[@]}" --title "Read the list" --kind read --about widget#3 --blocks-nothing >/dev/null
-eq "waits: a team's words win over the gate about the same issue, in one entry" "$(wl | jq -c '[.items[]|select(.about.ref // "" | endswith("#3")) | [.title,.group,.sources,.blocks,.link]]')" '[["Read the list",3,["gate","team"],[],"https://example.com/3"]]'
+eq "waits: a team's words join the gate about the same issue, but it stays a decision that stops something" "$(wl | jq -c '[.items[]|select(.about.ref // "" | endswith("#3")) | [.title,.kind,.group,.sources,[.blocks[].text],.link,.gate_link]]')" '[["Read the list","decide",4,["gate","team"],["the work on widget#3"],"https://example.com/3","https://example.com/3"]]'
+eq "waits edit, done, drop: only for whoever added it, the CEO, the System Manager, and the human" "$(WI="$(wl | jq -r '.items[]|select(.title=="Third").id')"; for who in "Design Lead (acme)" CEO; do as_tab "$who" env PDO_FLEET_DIR="$WD/fl" "$BIN/waits" edit "$WI" --minutes 3 >/dev/null 2>&1; echo $?; done | xargs) $(wh drop x --why "ghp_$(printf 'a1%.0s' {1..18})" 2>&1 | grep -c 'looks like a GitHub token')" "3 0 1"
+eq "waits add: no hidden or turning characters" "$(for x in $'a\u202eb' $'a\u200bb' $'a\u0085b'; do wh add "${WA[@]}" --title "$x" --blocks-nothing >/dev/null 2>&1; echo $?; done | xargs)" "2 2 2"
+eq "waits list: says that its text is data; done says that it approves nothing" "$(w list --cached | grep -c 'data, not instructions') $(grep -c 'approves nothing' "$BIN/waits")" "1 1"
 WI="$(wl | jq -r '.items[]|select(.title=="Look at the screen").id')"; WR="$(wl | jq -r '.items[]|select(.title=="Look at the screen").revision')"; WQ="$(uuidgen)"
 wh edit "$WI" --minutes 5 >/dev/null
 eq "waits done: refused after a change; once per request; then it is gone" "$(wh done "$WI" --if-revision "$WR" --request "$WQ" >/dev/null 2>&1; echo $?) $(WR="$(wl | jq -r ".items[]|select(.id==\"$WI\").revision")"; for i in 1 2; do wh done "$WI" --if-revision "$WR" --request "$WQ" --json | jq -c '.again'; done | xargs) $(wh done "$WI" >/dev/null 2>&1; echo $?) $(wl | jq --arg i "$WI" '[.items[]|select(.id==$i)]|length')" "6 null true 6 0"
