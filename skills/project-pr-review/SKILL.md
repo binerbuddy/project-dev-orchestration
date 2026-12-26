@@ -60,7 +60,8 @@ set, export, snapshot, or archive the PR adds, such as a demo project, is a find
 profile's `## Review roles`, add one more reviewer: another vendor's model, run read-only with
 `pdo ext-review codex --worktree <review worktree> --diff <saved diff> --prompt-file <file> --out
 <scratchpad>/codex-round-1.md`, in parallel with the sub-agents. Its prompt file holds the four core
-role prompts together, verbatim. The wrapper keeps it read-only: no writes, no network for its
+role prompts together, verbatim. It exits 3 when `ext-workers.allow` doesn't allow codex for this repo: then
+go on without it, and say so. The wrapper keeps it read-only: no writes, no network for its
 commands, no GitHub credentials. It never posts, comments or merges. Never add an outside reviewer
 unasked. The diff goes to that vendor, so skip it, and say so, when the diff touches fixtures, seed
 data or anything the profile's §Do not or §QC data marks as real or sensitive data. Tag each of its

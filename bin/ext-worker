@@ -4,6 +4,7 @@
 Usage: ext-worker launch <codex|agy> --repo <path> --brief <file> --name <name> [--role build|review|research]
                          [--ref <ref>] [--home <workspace>] [--dry-run]
        ext-worker pick --role <role> [--repo <path>]   the tool to use now, from usage-limits --json
+       ext-worker check <codex|agy> --repo <path>      may this tool work on this repo? Exit 0 yes, 3 no (ext-review asks it)
        ext-worker list                                 workers this engine started (JSON lines)
 
 Off by default: nothing launches without an allowlist. `ext-workers.allow` in any config dir
@@ -437,6 +438,19 @@ def cmd_launch(a):
                 run("git", "-C", common, "branch", "-D", branch)
 
 
+def cmd_check(a):
+    allow, deny, _roles = load_rules()
+    if not allow:
+        refuse("no ext-workers.allow with any allow line: external workers are off")
+    root, common, _bare = repo_root(a.repo)
+    rc, url, _ = run("git", "-C", common, "remote", "get-url", "origin")
+    if rc != 0 or not url.strip():
+        refuse(f"{root}: its origin can't be read, so nothing shows whose code it is")
+    check_allowed(a.tool, root, common, allow, deny)
+    print(f"{a.tool} may work on {root}")
+    return 0
+
+
 def main(argv):
     ap = argparse.ArgumentParser(prog="ext-worker", add_help=False)
     ap.add_argument("-h", "--help", action="store_true")
@@ -453,12 +467,15 @@ def main(argv):
     pk = sub.add_parser("pick")
     pk.add_argument("--role", required=True)
     pk.add_argument("--repo")
+    ck = sub.add_parser("check")
+    ck.add_argument("tool", choices=sorted(TOOLS))
+    ck.add_argument("--repo", required=True)
     sub.add_parser("list")
     a = ap.parse_args(argv)
     if a.help or not a.cmd:
         print(__doc__.strip())
         return 0
-    return {"launch": cmd_launch, "pick": cmd_pick, "list": cmd_list}[a.cmd](a)
+    return {"launch": cmd_launch, "pick": cmd_pick, "check": cmd_check, "list": cmd_list}[a.cmd](a)
 
 
 if __name__ == "__main__":

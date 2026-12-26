@@ -3,6 +3,8 @@
 #
 # Usage: ext-review codex --worktree <dir> --diff <file> --prompt-file <file> --out <file> [--timeout <s>]
 #
+# Refused (exit 3) unless ext-workers.allow allows codex for the worktree's repo and no deny-origin line
+# matches it: the same rules as pdo ext-worker, so without an allow line it is off.
 # The reviewer reads the diff and the worktree and writes its findings to --out; nothing else. It runs
 # with `codex exec --sandbox read-only` (no writes, no network for its commands), ephemeral (no session
 # kept), and with no GitHub credentials in its environment (GH_TOKEN/GITHUB_TOKEN unset, an empty gh
@@ -20,12 +22,13 @@ while [[ $# -gt 0 ]]; do
     --prompt-file) PROMPT="$2"; shift 2 ;;
     --out) OUT="$2"; shift 2 ;;
     --timeout) TIMEOUT="$2"; shift 2 ;;
-    -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
     *) die "unknown option: $1" ;;
   esac
 done
 [[ "$WHO" == codex ]] || die "unknown reviewer '$WHO' (supported: codex)"
 [[ -d "$WT" && -f "$DIFF" && -f "$PROMPT" && -n "$OUT" ]] || die "usage: ext-review codex --worktree <dir> --diff <file> --prompt-file <file> --out <file>"
+"$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/ext-worker" check codex --repo "$WT" >/dev/null || exit 3
 command -v codex >/dev/null || die "codex isn't installed"
 EMPTY_GH="$(mktemp -d)"; trap 'rm -rf "$EMPTY_GH"' EXIT
 TASK="$(cat "$PROMPT")

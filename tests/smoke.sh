@@ -3208,7 +3208,15 @@ has "ext-worker: ... and says why" "$out" "outside its workspace"
 sed -i "s#^allow $X/good codex,agy#allow $X/good agy#" "$T/cfg-a/ext-workers.allow"
 out="$("${XW[@]}" "$BIN/ext-worker" launch codex --repo "$X/good" --brief "$X/brief.md" --name "notallowed" 2>&1)"; rc=$?
 eq "ext-worker: a tool not allowed for that repo is refused" "$rc" 3
+er() { rm -f "$X/ran"; "${XW[@]}" PATH="$X/revbin:$PATH" "$BIN/ext-review" codex --worktree "$1" --diff "$X/brief.md" --prompt-file "$X/brief.md" --out "$X/review.md" >"$X/er.out" 2>&1; echo "$? $(test -e "$X/ran" && echo ran || echo "not run")"; }
+mkdir -p "$X/revbin" "$X/plain"; printf '#!/bin/sh\ntouch %s\necho "{}"\n' "$X/ran" >"$X/revbin/codex"; chmod +x "$X/revbin/codex"
+eq "ext-review: a repo that isn't allowed for codex is refused, and codex never starts" "$(er "$X/good")" "3 not run"
 sed -i "s#^allow $X/good agy#allow $X/good codex,agy#" "$T/cfg-a/ext-workers.allow"
+git -C "$X/good" worktree add -q --detach "$X/good-review" HEAD
+eq "ext-review: an allowed repo's review worktree runs; a denied origin, a parent folder, and a folder outside git don't" "$(er "$X/good-review"); $(er "$X/corp"); $(er "$X"); $(er "$X/plain")" "0 ran; 3 not run; 3 not run; 3 not run"
+git -C "$X/good" remote rename origin away; eq "ext-review: a repo whose origin can't be read is refused" "$(er "$X/good-review")" "3 not run"; git -C "$X/good" remote rename away origin
+mv "$T/cfg-a/ext-workers.allow" "$T/cfg-a/xw.keep"; eq "ext-review: without a list it is off" "$(er "$X/good")" "3 not run"; mv "$T/cfg-a/xw.keep" "$T/cfg-a/ext-workers.allow"
+git -C "$X/good" worktree remove --force "$X/good-review"
 : >"$SMOKE_LOG"; out="$("${XW[@]}" "$BIN/ext-worker" launch codex --repo "$X/leaky" --brief "$X/brief.md" --name "leaky" 2>&1)"; rc=$?
 eq "ext-worker: a secret-looking file in the worktree -> refused" "$rc" 3
 has "ext-worker: ... named, never its contents" "$out" "prod.env"
