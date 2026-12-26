@@ -97,8 +97,8 @@ def changing(what, by):
 
 
 def revision(p):
-    return hashlib.sha1(json.dumps([p["outcome"], p["teams"], p["owner"], p["plan"], p["state"], p["correction"] and p["correction"]["text"], p["report"]],
-                                   sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:12]
+    return hashlib.sha256(json.dumps([p["outcome"], p["teams"], p["owner"], p["plan"], p["state"], p["correction"] and p["correction"]["text"], p["report"]],
+                                     sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
 def shown(p):

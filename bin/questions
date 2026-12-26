@@ -34,7 +34,7 @@ command (the raw command); brief (the decision brief, {context, options [{label,
 fields it still lacks: context, options, recommendation and link for a decision or a plain question,
 context and link for a UX gate; [] when complete); transcript_missing (true when a paused agent's saved
 Claude Code session is gone, so clearing or answering can't resume it: restart the work instead); revision
-(12 hex characters that change whenever the gate's or question's text, options, brief or link change; pass it back
+(64 hex characters that change whenever the gate's or question's text, options, brief or link change; pass it back
 as `gate clear --if-revision` or `answer --if-revision`; null when there is nothing to guard); maybe_stale (true when
 a manager or lead commented on an open gate after its questions or brief last changed), with maybe_stale_url (that
 comment) and maybe_stale_at (epoch seconds), null otherwise; accepts_note (gates only, else null: true when

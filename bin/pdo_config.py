@@ -619,8 +619,9 @@ def gate_open(meta):
 
 
 def _revision(*parts):
+    """The whole SHA-256: a yes depends on it, and a shortened one could be met on purpose with a second text."""
     import hashlib
-    return hashlib.sha1(json.dumps(parts, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:12]
+    return hashlib.sha256(json.dumps(parts, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
 def label_gate(state_dir, repo, number):
@@ -640,7 +641,7 @@ def label_gate_revision(rec):
 
 
 def question_revision(meta, pending=None):
-    """What the human is being asked right now, as 12 hex characters that change when the questions, the brief
+    """What the human is being asked right now, as 64 hex characters that change when the questions, the brief
     or the link change (and when a new gate or question replaces it). The open gate's, else the paused or live
     question's; None when nothing is asked. pending: pending_question()'s result, when already read."""
     meta = meta or {}

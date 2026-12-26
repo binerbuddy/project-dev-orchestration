@@ -933,7 +933,7 @@ eq "fleet: PRs vs cap" "$(jq -c '.projects[0].prs | [.open, .awaiting_human, .ca
 eq "fleet: a label-only gate carries its brief and what it lacks" "$(jq -c '.projects[0].ux_gates[] | select(.number == 6) | [.brief.context, .brief_missing, .transcript_missing]' <<<"$out" 2>/dev/null)" '["The prototype is up.",[],false]'
 eq "fleet: a PR gated by itself is listed; a builder's PR with its issue's label isn't" "$(jq -c '[.projects[0].ux_gates[] | [.number, .kind]]' <<<"$out" 2>/dev/null)" '[[6,"ux"],[12,"decision"]]'
 eq "fleet: a label-only gate with no name goes by the issue's title" "$(jq -c '.projects[0].ux_gates[] | select(.number == 6) | [.name, .questions, .link, .accepts_note]' <<<"$out" 2>/dev/null)" '["a prototype",[],"https://example.com/p#c",false]'
-eq "fleet: ux_gates carry a revision and the stale mark" "$(jq -c '.projects[0].ux_gates[] | select(.number == 6) | [(.revision | test("^[0-9a-f]{12}$")), .maybe_stale, .maybe_stale_url]' <<<"$out" 2>/dev/null)" '[true,false,null]'
+eq "fleet: ux_gates carry a revision and the stale mark" "$(jq -c '.projects[0].ux_gates[] | select(.number == 6) | [(.revision | test("^[0-9a-f]{64}$")), .maybe_stale, .maybe_stale_url]' <<<"$out" 2>/dev/null)" '[true,false,null]'
 eq "fleet: waiting on you ranked by impact" "$(jq -c '[.waiting_on_you[].why]' <<<"$out" 2>/dev/null)" '["merge (QC passed)","decision gate","UX gate","question","QC","intake inbox"]'
 eq "fleet: rate limits per GH_USER identity" "$(jq -c '[.system.gh[] | "\(.user)=\(.graphql.remaining)"]' <<<"$out" 2>/dev/null)" '["(active gh account)=4000","gbot=4000"]'
 eq "fleet: agent count" "$(jq -c '.system.agents | [.herdr_total, .claude, .project_active, .self_managed_active]' <<<"$out" 2>/dev/null)" '[3,3,1,1]'
@@ -1724,7 +1724,7 @@ print(x["outcome"], x["state"], x["owner"], x["set_by"], [t["project"] for t in 
 print(do("set", text="z", team=["lab"]), "|", do("set", text="z", team=["shed"]), "|", do("set", text="z", team=["nope"]), "|", do("set", text=" ", team=["lab"]), "|", do("set", text="y" * 2001, team=["lab"]))
 print(do("confirm", i), "|", do("plan", i, P, by=L), "|", do("plan", i, {"done_when": ""}, by=W), "|", do("plan", i, dict(P, extra=1), by=W))
 y = do("plan", i, P, by=W)
-print(y["state"], y["revision"] != x["revision"], [r["filed"] for r in y["plan"]["missing"]], do("edit", i, "New", x["revision"], team=["widget"]), c.priority_issues())
+print(y["state"], y["revision"] != x["revision"] and len(y["revision"]) == 64 and do("confirm", i, rev=y["revision"][:12]) == "changed", [r["filed"] for r in y["plan"]["missing"]], do("edit", i, "New", x["revision"], team=["widget"]), c.priority_issues())
 z = do("confirm", i, rev=y["revision"])
 print(z["state"], c.priority_issues())
 print(do("plan", i, dict(P, exists=[{"text": "d"}]), by=W)["state"], do("plan", i, dict(P, done_when="Other."), by=W)["state"], do("report", i, "ok", by=W))
@@ -2127,7 +2127,7 @@ export CLAUDE_CONFIG_DIR="$CC"
 r1="$("$BIN/gate" brief widget 85 "${BR[@]}" "${GP[@]}" 2>/dev/null | jq -r .revision)"
 r2="$("$BIN/gate" ask widget 85 --replace --question "New? | A | B" "${GP[@]}" | jq -r .revision)"
 r3="$("$BIN/gate" brief widget 85 --context "Other words." "${GP[@]}" | jq -r .revision)"
-eq "gate revision: 12 hex characters, new for each change to the questions or brief" "$(printf '%s\n' "$r1" "$r2" "$r3" | grep -cE '^[0-9a-f]{12}$') $(printf '%s\n' "$r1" "$r2" "$r3" | sort -u | wc -l)" "3 3"
+eq "gate revision: 64 hex characters, new for each change to the questions or brief" "$(printf '%s\n' "$r1" "$r2" "$r3" | grep -cE '^[0-9a-f]{64}$') $(printf '%s\n' "$r1" "$r2" "$r3" | sort -u | wc -l)" "3 3"
 "$BIN/gate" desk widget 85 "${GP[@]}" >/dev/null
 eq "gate revision: marking the desk doesn't change it" "$(qrev 85)" "$r3"
 before="$(cat "$GQ/widget-85.json")"; : >"$SMOKE_LOG"
@@ -2204,6 +2204,10 @@ eq "remote: ... a desk gate never" "$(rst 90)" "phone False it needs the human a
 gate90; as_tab "$ME" "$BIN/gate" where widget 90 --answer phone "${GP[@]}" >/dev/null
 jq -c '.hibernated_at = null | .paused = null' "$GQ/widget-90.json" >"$T/m90" && cp "$T/m90" "$GQ/widget-90.json"
 eq "remote: ... nor while its agent is live" "$(rst 90)" "phone False its agent isn't paused on it, so it is answered in its tab"
+gate90; as_tab "$ME" "$BIN/gate" where widget 90 --answer phone "${GP[@]}" >/dev/null
+jq -c '.answer_at.revision |= .[0:12]' "$GQ/widget-90.json" >"$T/m90" && cp "$T/m90" "$GQ/widget-90.json"
+eq "remote: a mark with a shortened revision, as before 0.58.1, counts as the desk" "$(rst 90 | cut -d' ' -f1,2)" "None False"
+eq "remote: a shortened revision is refused (exit 6)" "$(as_tab "$ME" "$BIN/gate" where widget 90 --answer phone "${GP[@]}" >/dev/null; "$BIN/gate" "${A90[@]}" --if-revision "$(qrev 90 | cut -c1-12)" >/dev/null 2>&1; echo $?) $(gmeta 90 .answered)" "6 null"
 jq -c '.answer_at = "phone"' "$GQ/widget-90.json" >"$T/m90" && cp "$T/m90" "$GQ/widget-90.json"
 eq "remote: a mark that can't be read counts as the desk" "$(rst 90 | cut -d' ' -f1,2)" "None False"
 check "gate enter: refused until it says where it may be answered" bash -c '"$0" enter widget 90 --kind decision --name "storage layout" --question "a? | x | y" "$@" --project acme 2>&1 | grep -q -- "--answer desk"' "$BIN/gate" "${BR[@]}"
