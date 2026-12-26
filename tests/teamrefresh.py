@@ -73,4 +73,17 @@ def blind(me, x):
     good(me, x)
     if x == "/clear": me.screen = ""
 x = Lead(blind).run(); ok("a screen that can't be read before the reload: the CEO hears it, with the command", (1, ["ask", "clear"], True), (x.rc, x.kinds(), "/lead project=zeta refreshed" in x.told[0]))
+# the timer rests after a stopped run
+F = T + "/state/zeta-team-refresh-stopped.json"; silent = lambda me, x: None
+def rest(hours):
+    d = json.load(open(F)); d["at"] = int(time.time() - hours * 3600); json.dump(d, open(F, "w"))
+def fresh():
+    for f in (F, T + "/state/zeta-team-refresh.json"):
+        if os.path.exists(f): os.remove(f)
+fresh(); x = Lead(silent).run(0.003, min_hours=20); y = Lead(good).run(min_hours=20); ok("after a stopped run the timer doesn't ask again", (1, 0, [], True), (x.rc, y.rc, y.heard, "the last run stopped" in y.out)); ok("... and the CEO hears nothing yet", [], x.told + y.told)
+rest(3.9); ok("... not after 3.9 hours", [], Lead(good).run(min_hours=20).heard); rest(4.1); x = Lead(silent).run(0.003, min_hours=20); ok("... after 4.1 hours it asks; the second stop in a row goes to the CEO", (1, ["ask"], 1), (x.rc, x.kinds(), len(x.told)))
+rest(4.1); x = Lead(silent).run(0.003, min_hours=20); ok("... the third one doesn't", (1, 0), (x.rc, len(x.told))); x = Lead(good).run(); ok("by hand it goes on at once, and a good run ends the count", (0, ALL, False), (x.rc, x.kinds(), os.path.exists(F)))
+fresh(); Lead(silent).run(0.003, min_hours=20); rest(5); x = Lead(good); x.status = None; x.run(min_hours=20); ok("a lead that isn't running doesn't end the count", (0, 1), (x.rc, json.load(open(F))["count"]))
+open(F, "w").write("{"); ok("a record that can't be read counts as stopped when it was written", [], Lead(good).run(min_hours=20).heard); os.utime(F, (1, 1)); ok("... an old one doesn't hold anything up", ALL, Lead(good).run(min_hours=20).kinds())
+fresh(); json.dump({"at": time.time() + 9e5, "count": 1}, open(F, "w")); ok("a time in the future doesn't stop it forever", ALL, Lead(good).run(min_hours=20).kinds())
 sys.exit(bad)

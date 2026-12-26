@@ -3631,7 +3631,7 @@ out="$(python3 -B "$BIN/../tests/issue.py" "$BIN/.." "$T" 2>&1)"
 eq "triage and issue: every case with a made-up GitHub" "$(grep -c '^ok' <<<"$out") $(grep -v '^ok' <<<"$out")" "83 "
 eq "triage, issue: a wrong call, exit 2" "$("$BIN/issue" show nonsense --json 2>/dev/null | jq -r .result) $("$BIN/issue" show nonsense --json >/dev/null 2>&1; echo $?) $("$BIN/triage" list --project none-such --json >/dev/null 2>&1; echo $?)" "usage 2 2"
 out="$(python3 -B "$BIN/../tests/teamrefresh.py" "$BIN/.." "$T" 2>&1)"
-eq "team-refresh: every case with a made-up lead" "$(grep -c '^ok' <<<"$out") $(grep -v '^ok' <<<"$out")" "22 "
+eq "team-refresh: every case with a made-up lead" "$(grep -c '^ok' <<<"$out") $(grep -v '^ok' <<<"$out")" "32 "
 jq -n '{at: (now | floor), token: "ab12cd", lead: "Zeta Lead"}' >"$SS/zeta-team-refresh.json"
 out="$("${ZR[@]}" SMOKE_HERDR_SCREEN="$T/z-ready.txt" "$BIN/team-refresh" --all --if-idle --min-hours 20 2>&1)"; rc=$?
 has "team-refresh --all --min-hours: refreshed just now -> skipped" "$rc $out" "0 "

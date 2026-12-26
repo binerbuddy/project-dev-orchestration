@@ -900,8 +900,9 @@ its memory:
   decision.
 - **Refresh.** `pdo team-refresh <team> [--if-idle] [--min-hours H]` prompts the lead for its handoff
   (update, commit and push `STATUS_FILE`, reply `HANDOFF-READY <token>`), waits for that reply in its
-  transcript or on screen (`TEAM_REFRESH_WAIT_MIN`; `TEAM_REFRESH=0` keeps the timer away from a team), sends `/clear`, and reloads it with the skill. No reply,
-  a question on screen, or a person's unsent draft: no `/clear`, nothing lost. `--install-timer` adds a
+  transcript (`TEAM_REFRESH_WAIT_MIN`; `TEAM_REFRESH=0` keeps the timer away from a team), sends `/clear`, and reloads it with the skill. No reply,
+  a question on screen, or a person's unsent draft: no `/clear`, nothing lost. After a run that stopped, the timer waits
+  four hours, and the CEO hears of the second one in a row. `--install-timer` adds a
   systemd user timer that runs `--all --if-idle --min-hours 20` hourly, so each lead is refreshed about once
   a day at its first idle moment; `--remove-timer` takes it out.
 - **The CEO and the Repo Managers** get the same with `--leads`, once `--on NAME` has named them: at 70 percent of the size at which the session is summarized, or

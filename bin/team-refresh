@@ -22,6 +22,7 @@ helper agent, a background command, or a session job due within 30 minutes, nor 
 by hand is refused, and one with --if-idle skips the lead; --min-hours skips a team refreshed less than
 H hours ago. A lead that isn't running is skipped. --all runs every special team, one after another,
 except one with TEAM_REFRESH=0 (a lead without a handoff file, whose session must not be cleared by a timer).
+After a run that stopped, the timer leaves that lead alone for four hours; when two in a row stopped, the CEO is told once.
 
 --install-timer installs a systemd user timer (pdo-team-refresh.timer) that runs
 `team-refresh --all --if-idle --min-hours 20` every hour: each lead is refreshed about once a day, at
@@ -36,7 +37,7 @@ CEO is told. --off also stops a run of the timer that hasn't sent /clear yet; `q
 
 Exit: 0 refreshed or skipped, 2 usage or not a special team, 3 another refresh of the team is running,
 4 refused (the lead can't be touched now), 1 failed (no handoff in time, or herdr refused the prompt).
-State: $PDO_STATE_DIR/<team>-team-refresh.json (the last refresh), $PDO_STATE_DIR/team-refresh.log.
+State: $PDO_STATE_DIR/<team>-team-refresh.json (the last refresh), <team>-team-refresh-stopped.json (the runs that stopped since), $PDO_STATE_DIR/team-refresh.log.
 """
 import argparse
 import fcntl
@@ -57,6 +58,7 @@ import pdo_refresh  # noqa: E402
 
 UNIT = "pdo-team-refresh"
 LEADS_UNIT = "pdo-lead-refresh"
+REST_SEC = 4 * 3600  # after a run that stopped, the timer leaves the lead alone for this long
 POLL_SEC = float(os.environ.get("TEAM_REFRESH_POLL_SEC", "5"))
 CLEAR_SETTLE_SEC = float(os.environ.get("TEAM_REFRESH_SETTLE_SEC", "3"))
 
@@ -82,6 +84,41 @@ def last_refresh(cfg):
         return None
 
 
+def stopped_path(cfg):
+    return os.path.join(cfg["state_dir"], f"{cfg['project']}-team-refresh-stopped.json")
+
+
+def stopped(cfg):
+    """(when the last run stopped, how many stopped in a row)."""
+    try:
+        with open(stopped_path(cfg), encoding="utf-8") as f:
+            d = json.load(f)
+        return float(d["at"]), int(d["count"])
+    except FileNotFoundError:
+        return 0, 0
+    except (OSError, ValueError, KeyError, TypeError):  # it was there, so a run did stop
+        try:
+            return os.path.getmtime(stopped_path(cfg)), 1
+        except OSError:
+            return 0, 0
+
+
+def refresh(cfg, a):
+    """One run. After a stopped one the timer leaves the lead alone for a while, and the CEO hears of the second in a row. By hand it always goes on."""
+    at, count = stopped(cfg)
+    if a.min_hours is not None and 0 <= time.time() - at < REST_SEC:
+        log(cfg, f"skip: the last run stopped {(time.time() - at) / 3600:.1f}h ago; the next one is {REST_SEC // 3600} hours after it")
+        return 0
+    rc = run_once(cfg, a)
+    if rc == 1:
+        pdo_config.write_atomic(stopped_path(cfg), {"at": int(time.time()), "count": count + 1})
+        if count + 1 == 2:
+            pdo_refresh.tell_ceo(cfg["manager"], f"the daily refresh of {cfg['manager']} stopped twice in a row. Why: {cfg['state_dir']}/team-refresh.log")
+    elif rc == 0 and count and (last_refresh(cfg) or 0) >= at:
+        os.remove(stopped_path(cfg))
+    return rc
+
+
 def not_committed(cfg, since):
     """What is wrong with the lead's status file, or None: it must be committed after <since>, with nothing left over. Outside git there is nothing to check."""
     roots = cfg.get("repo_root") or {}
@@ -101,7 +138,7 @@ def not_committed(cfg, since):
     return None if at and int(at) >= int(since) else f"{name} wasn't committed after the request"
 
 
-def refresh(cfg, a):
+def run_once(cfg, a):
     name = cfg.get("manager") or ""
     if not name:
         log(cfg, "skip: no MANAGER (the lead's name) in the project env")
