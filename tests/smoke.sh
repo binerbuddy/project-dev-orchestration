@@ -2450,14 +2450,14 @@ wf '{waiting: [
  {why:"stalled 4h (x)",project:"acme",item:"widget-6 y",title:"",url:null},{why:"intake inbox",project:"acme",item:"3 report(s)",title:"",url:null}],
  edges: [[($o+"/widget#2"),($o+"/widget#9")]], opened: {($o+"/widget#1"):"2026-01-02T00:00:00Z"}}'
 eq "waits: gates, questions, reviews, labels, and ready PRs, in order; stalled agents and the inbox stay out" "$(wl | jq -c '[.items[] | [.group,.kind,(.about.ref // "" | split("#")[1]),.sources[0]]]')" \
-  '[[1,"review","2","review"],[2,"do","1","merge-ready"],[4,"decide","3","gate"],[4,"do","5","label"],[4,"decide",null,"question"]]'
-eq "waits: what it blocks, from GitHub's own links and for a stopped agent" "$(wl | jq -c '[(.items[0],.items[2],.items[4]).blocks[0] | [(.ref // "" | split("#")[1]),.text]]')" '[["9",null],[null,"the work on widget#3"],[null,"the agent widget-4 x"]]'
-eq "waits: a screen's footer is no title; when a PR was opened; nothing to finish here" "$(wl | jq -c '[.items[4].title,.items[1].opened,.items[1].about.type,(.items|map(.can_finish)|any),.errors]')" '["A question from widget-4 x",1767312000,"pr",false,[]]'
+  '[[1,"review","2","review"],[2,"do","1","merge-ready"],[4,"decide","3","gate"],[4,"decide","4","question"],[4,"do","5","label"]]'
+eq "waits: what it blocks, from GitHub's own links and for a stopped agent" "$(wl | jq -c '[(.items[0],.items[2],.items[3]).blocks[0] | [(.ref // "" | split("#")[1]),.text]]')" '[["9",null],[null,"the work on widget#3"],[null,"the agent widget-4 x"]]'
+eq "waits: a screen's footer is no title; when a PR was opened; nothing to finish here" "$(wl | jq -c '[.items[3].title,.items[1].opened,.items[1].about.type,(.items|map(.can_finish)|any),.errors]')" '["A question from widget-4 x",1767312000,"pr",false,[]]'
 eq "waits: the same ids and times on the next read" "$(wl | jq -c '[.items[]|[.id,.since]]')" "$(sleep 1; wl | jq -c '[.items[]|[.id,.since]]')"
 eq "waits add: refused for an agent, taken from a lead and from the human" "$(as_tab "widget-92 other" env PDO_FLEET_DIR="$WD/fl" "$BIN/waits" add "${WA[@]}" --blocks-nothing >/dev/null 2>&1; echo $?) $(as_tab CEO env PDO_FLEET_DIR="$WD/fl" "$BIN/waits" add "${WA[@]}" --title Other --blocks-nothing >/dev/null 2>&1; echo $?) $(wh add "${WA[@]}" --blocks widget#8 --about widget#7 --due "$(date -d tomorrow +%F)" --json | jq -r .result)" "3 0 added"
 eq "waits add: ... and from a tab that waits-askers.txt names" "$(printf '# who\nwidget-92 other\n' >"$WD/fl/waits-askers.txt"; as_tab "widget-92 other" env PDO_FLEET_DIR="$WD/fl" "$BIN/waits" add "${WA[@]}" --title Third --blocks-text "phase 4" >/dev/null 2>&1; echo $?; rm "$WD/fl/waits-askers.txt")" 0
 eq "waits add: refused without what it blocks, twice for one PR, for an unknown repo, a bad date, and a key" "$(for x in "" "--about widget#7 --blocks-nothing" "--about nope#1 --blocks-nothing" "--blocks-nothing --due soon"; do wh add "${WA[@]}" --title X $x >/dev/null 2>&1; echo $?; done | xargs) $(echo "ghp_$(printf 'a1%.0s' {1..18})" >"$WD/key"; wh add "${WA[@]}" --title X --steps-file "$WD/key" --blocks-nothing 2>&1 | grep -c 'line 1 looks like a GitHub token')" "2 4 2 2 1"
-eq "waits: a team's entry shows who asked; due within 48 hours is urgent, though it is new; on the first read, an old PR counts from its opening" "$(wl --urgent | jq -c '[.items[]|[.title,.due_soon,.over_a_day,.since_kind,.can_finish,.by]]')" '[["Look at the screen",true,false,"asked",true,"outside any agent"],["One",false,true,"opened",false,null]]'
+eq "waits: a team's entry shows who asked; due within 48 hours is urgent, though it is new; on the first read, an old PR counts from its opening" "$(wl | jq -c '[.items[]|select(.title=="Look at the screen" or .title=="One")|[.title,.due_soon,.over_a_day,.since_kind,.can_finish,.by]]')" '[["Look at the screen",true,false,"asked",true,"outside any agent"],["One",false,true,"opened",false,null]]'
 wh add "${WA[@]}" --title "Read the list" --kind read --about widget#3 --blocks-nothing >/dev/null
 eq "waits: a team's words join the gate about the same issue, but it stays a decision that stops something" "$(wl | jq -c '[.items[]|select(.about.ref // "" | endswith("#3")) | [.title,.kind,.group,.sources,[.blocks[].text],.link,.gate_link]]')" '[["Read the list","decide",4,["gate","team"],["the work on widget#3"],"https://example.com/3","https://example.com/3"]]'
 eq "waits edit, done, drop: only for whoever added it, the CEO, the System Manager, and the human" "$(WI="$(wl | jq -r '.items[]|select(.title=="Third").id')"; for who in "Design Lead (acme)" CEO; do as_tab "$who" env PDO_FLEET_DIR="$WD/fl" "$BIN/waits" edit "$WI" --minutes 3 >/dev/null 2>&1; echo $?; done | xargs) $(wh drop x --why "ghp_$(printf 'a1%.0s' {1..18})" 2>&1 | grep -c 'looks like a GitHub token')" "3 0 1"
@@ -2471,7 +2471,8 @@ python3 - "$WD/fl/waits-seen.json" <<'PY'
 import json, sys
 p = sys.argv[1]; json.dump({k: v - 90000 for k, v in json.load(open(p)).items()}, open(p, "w"))
 PY
-eq "waits: over a day is urgent" "$(wl --urgent | jq '[.items[].over_a_day]|all')" true
+eq "waits: urgent is what blocks a team, is due soon, or is overdue, not what is only old" "$(wh add "${WA[@]}" --title Late --blocks-nothing --due 2026-01-05 >/dev/null; wl | jq -c '[([.items[]|select(.about.ref // "" | endswith("#1"))|[.over_a_day,.urgent]]),([.items[]|select(.title=="Late")|[.group,.urgent]]),([.items[]|select(.group==1).urgent]|all)]')" '[[[true,false]],[[4,true]],true]'
+eq "waits pin: puts an entry first; not for a lead" "$(WL="$(wl | jq -r '.items[]|select(.title=="Late").id')"; as_tab "Design Lead (acme)" env PDO_FLEET_DIR="$WD/fl" "$BIN/waits" pin "$WL" >/dev/null 2>&1; echo $?; wh pin "$WL" >/dev/null; wl | jq -c '.items[0]|[.title,.group,.pinned]'; wh unpin "$WL" >/dev/null; wl | jq -c '.items[]|select(.title=="Late").group')" $'3\n["Late",1,true]\n4'
 wf '{unread: [($o+"/widget")], waiting: []}'; wl >/dev/null
 eq "waits: a repo that couldn't be read is said, and the waiting times stay" "$(wl | jq -r '.errors[0].source') $(jq '[to_entries[]|select(.key|endswith("#1"))]|length' "$WD/fl/waits-seen.json")" "github 1"
 wf '{}'; wl >/dev/null; eq "waits: after a good read, what is gone is forgotten" "$(jq '[to_entries[]|select(.key|endswith("#1"))]|length' "$WD/fl/waits-seen.json")" 0
@@ -2498,6 +2499,38 @@ wf '{waiting: [{why:"merge (QC passed)",project:"acme",item:"widget#4",title:"Fo
 eq "waits: a PR that its plan holds back isn't ready to merge, and one PR is one entry" "$(wn) $(wl | jq -c '[.items[]|select(.about.ref // "" | endswith("#2")).sources]')" '[[1,2,"do",null],[2,1,"review",null],[5,4,"review",null],[6,4,"decide",5]] [["merge-plan","review"]]'
 wp '[(1, {}, {}), (6, {"needs_human": {"what": "Approve it", "kind": "review", "minutes": 5, "steps": None}}, {})]' team; wf '{waiting: [{why:"merge (QC passed)",project:"acme",item:"widget#1",title:"One",url:"u"}]}'
 eq "waits: a team that merges its own PRs leaves only what needs the human" "$(wn)" '[[6,4,"review",5]]'
+wp '[(7, {}, {}), (8, {"hold": "after the release"}, {}), (9, {"hold": "x", "needs_human": {"what": "Look", "kind": "review"}}, {})]' team
+wf '{waiting: [{why:"UX review",project:"acme",item:"widget#7",title:"a",url:"u"},{why:"UX review",project:"acme",item:"widget#8",title:"b",url:"u"},{why:"QC escalated",project:"acme",item:"widget#8",title:"b",url:"u"},{why:"UX review",project:"acme",item:"widget#9",title:"c",url:"u"},{why:"UX review",project:"acme",item:"widget#10",title:"d",url:"u"}]}'
+eq "waits: a label alone doesn't list a PR that its own team's plan handles; an escalation, a request, and a PR outside the plan stay" "$(wl | jq -c '[.items[]|select(.about.ref // "" | test("#(7|8|9|10)$"))|.about.ref|split("#")[1]|tonumber]|sort') $(wl | jq -c '.team_has.acme|map(split("#")[1])')" '[8,9,10] ["7","8"]'
+# one request that answers several
+wp '[(20, {"review_first": True}, {}), (21, {"review_first": True}, {}), (22, {"needs_human": {"what": "Q5", "kind": "decide", "due": "2026-01-09", "part_of": "widget#30"}}, {}), (23, {"needs_human": {"what": "Q6", "kind": "decide", "part_of": "widget#99"}}, {})]'
+wf '{waiting: [{why:"decision gate",project:"acme",item:"widget#30",title:"The card",url:"g",since:5},{why:"question",project:"acme",item:"widget-30 card",title:"The card?",url:null},{why:"UX gate",project:"acme",item:"widget#21",title:"A gate",url:"h",since:5}], edges: [[($o+"/widget#20"),($o+"/widget#50")]]}'
+wh add "${WA[@]}" --title "The review group" --covers widget#20 --covers widget#21 --blocks-nothing >/dev/null
+eq "waits: what another request answers stays in the list, marked; its date and what it blocks move up; a gate is never covered" "$(wl | jq -c '(.items|map({(.id):.title})|add) as $t | [.items[]|select(.covered_by)|[(.about.ref|split("#")[1]),$t[.covered_by]]]|sort') $(wl | jq -c '[.items[]|select(.title=="The review group" or (.about.ref // "" | endswith("#30")))|[.due,([.blocks[].ref // empty|split("#")[1]]),.sources]]|sort') $(wl | jq -c '[.items[]|select((.about.ref // "" | endswith("#21")) or (.about.ref // "" | endswith("#23"))).covered_by]')" \
+  '[["20","The review group"],["22","The card"]] [[null,["50"],["team"]],["2026-01-09",[],["gate","question"]]] [null,null]'
+eq "waits: with only one project shown, an item whose card is another project's is printed with that card's name" "$(python3 - "$BIN" <<'PY'
+import contextlib, io, importlib.machinery, importlib.util, sys
+sys.path.insert(0, sys.argv[1])
+l = importlib.machinery.SourceFileLoader("w", sys.argv[1] + "/waits"); m = importlib.util.module_from_spec(importlib.util.spec_from_loader("w", l)); l.exec_module(m)
+import argparse, os, tempfile
+os.environ["PDO_FLEET_DIR"] = tempfile.mkdtemp(); m.refresh = lambda: True
+card = m.item("beta", "The other card", "decide", "gate", ["zz/other#1"], gate_link="g")
+part = m.item("acme", "Q7", "decide", "merge-plan", ["zz/tool#24"], part_of="zz/other#1", due="2026-01-09")
+ready = m.item("acme", "Merge me", "do", "merge-plan", ["zz/tool#26"], part_of="zz/other#1", ready=True)
+label = m.item("acme", "Label", "do", "label", ["zz/tool#27"], part_of="zz/other#1")
+m.from_plans = lambda errors: ([part, ready, label], {}, set(), {}, {}, {}); m.from_fleet = lambda *a: [card]
+m.read = lambda n, d, r=m.read: {"at": __import__("time").time(), "waiting": []} if n == "waiting.json" else r(n, d)
+def show(project):
+    for x in (card, part, ready, label): x.pop("covered_by", None), x.pop("card", None), x.pop("covering", None)
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out): m.cmd_list(argparse.Namespace(json=False, project=project, urgent=False, refresh=False, cached=True))
+    t = out.getvalue()
+    return [t.count("Q7"), t.count("answered on another card: [beta] The other card"), t.count("answers these too: tool#24"), t.count("Merge me"), t.count("Label")]
+print(show("acme"), show("beta"), show(None))
+PY
+)" "[1, 1, 0, 1, 1] [0, 0, 1, 0, 0] [0, 0, 1, 1, 1]"
+eq "waits: an agent's own question is named at the gate it joined" "$(w list --cached | grep -c 'its agent also has a question on screen: widget-30 card')" 1
+eq "waits: ... shown under it; --covers takes only the project's own" "$(w list --cached | grep -c 'answers these too: widget#') $(w list --cached | grep -c 'widget#20:') $(wh add "${WA[@]}" --title X --blocks-nothing --covers nope#1 >/dev/null 2>&1; echo $?)" "2 0 2"
 rm -f "$WD/state/"*
 # the daily line
 wd() { SMOKE_HERDR_WS="$T/rem-ws.json" SMOKE_HERDR_TABS="$WD/tabs.json" SMOKE_HERDR_AGENTS="$WD/agents.json" w daily 2>&1; }
@@ -2521,7 +2554,7 @@ m.cmd_daily(argparse.Namespace()); print("|".join(send))
 EOF
 dy() { PDO_FLEET_DIR="$WD/d" python3 "$WD/noread" "$BIN" "$@" | tail -1; }; mkdir -p "$WD/d"
 eq "waits daily: waits while the CEO works or has a question open; then one fixed line, once a day" "$(dy 8 working no 3)/$(dy 8 idle asks 3)/$(dy 9 idle no 3)/$(dy 9 idle no 3)" \
-  '//From the engine: 3 things waiting on the human for more than a day, or due within 48 hours. Run `pdo waits list --urgent` and pass them on./'
+  '//From the engine: 3 things waiting on the human that block a team'\''s next step, or are due within 48 hours or overdue. Run `pdo waits list --urgent` and pass them on./'
 rm "$WD/d/waits-daily.json"; eq "waits daily: by ten o'clock a silent notice on the desktop instead; nothing urgent, nothing sent" "$(dy 10 none no 2)/$(rm "$WD/d/waits-daily.json"; dy 8 idle no 0)" "notify-send --urgency=low --hint=boolean:suppress-sound:true/"
 
 cp "$T/rem-tabs.json" "$T/rem-tabs.keep"; cp "$T/rem-agents.json" "$T/rem-agents.keep"

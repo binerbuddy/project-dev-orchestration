@@ -343,7 +343,9 @@ watcher).
   counts as active, never parked, because it holds memory and keeps working. PR events still fire. `pdo fleet` names it.
 - **What waits on the human (2026-12-25).** `bin/waits` keeps the requests of Repo Managers and leads (`waits.json` in the fleet folder) and joins them
   with fleet's waiting list (`waiting.json`, written by each full `fleet` run) and the merge plans. Entries about one PR or issue become one, in which the
-  team's own words win. It exists because a hold in a merge plan is free text that no tool could tell from any other: a plan's PR now has
+  team's own words win; a gate keeps its kind and its link. One request can answer several (`--covers`, or `part_of` in a plan): those stay in the list, marked
+  `covered_by`, and lend it their date and what they block; a gate, a question, or a merge is never covered, and one whose card isn't in the output is printed with the card's name. A PR of a team that merges its own (`merged_by`) isn't listed for
+  its review label alone when the plan has it; the number is shown. Urgent is what blocks a team, is due within 48 hours, or is overdue. It exists because a hold in a merge plan is free text that no tool could tell from any other: a plan's PR now has
   `needs_human` (also with a due date, what it blocks, and `read` for something only to read), and `set` warns when a hold speaks of the human without it. A source that can't be read is named, so a short list never looks complete.
   `waits daily` (a user timer, from 8:00) sends the CEO one fixed line with a number, never an entry's text.
 - **Merge plan (2026-12-23).** `bin/merge-plan` keeps one ordered plan per project (`$PDO_STATE_DIR/<project>-merge-plan.json`,

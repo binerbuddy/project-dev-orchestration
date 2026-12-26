@@ -25,7 +25,8 @@ Nothing here merges. The human pastes the printed command, which runs `gh pr mer
    "hold": null,                        the reason it must not merge now
    "needs_human": null}]}]}             what the human must do for it before anything else, for `pdo waits`:
                                         {"what": "one line", "kind": "do|decide|review|read", "minutes": 10, "steps": "one line",
-                                         "due": "2026-01-31", "blocks": "one line: what can't go on"}
+                                         "due": "2026-01-31", "blocks": "one line: what can't go on",
+                                         "part_of": "<repo#n>: the card where the human answers this too"}
 A top-level "merged_by": "team" says that this team merges its own PRs (default "human"); its groups may be [].
 Groups and PRs are in merge order. A batch passes over waiting and held PRs, so put any real ordering in
 waits_on. after_previous: the group waits until the one before it is merged (held PRs aside) and `passed`.
@@ -203,7 +204,7 @@ def validate(cfg, raw):
                 nl = {x: text_field(nl, x, f"{k} needs_label", 100, required=True) for x in ("label", "check")}
             nh = p.get("needs_human")
             if nh is not None:
-                known(nh, ("what", "kind", "minutes", "steps", "due", "blocks"), f"{k} needs_human")
+                known(nh, ("what", "kind", "minutes", "steps", "due", "blocks", "part_of"), f"{k} needs_human")
                 kind, minutes = nh.get("kind") or "do", nh.get("minutes")
                 if kind not in ("do", "decide", "review", "read"):
                     raise PlanError(f"{k}: needs_human kind must be do, decide, review, or read")
@@ -215,9 +216,12 @@ def validate(cfg, raw):
                         due = datetime.date.fromisoformat(due).isoformat()
                     except (TypeError, ValueError):
                         raise PlanError(f"{k}: needs_human due must be a date such as 2026-01-31")
+                part = nh.get("part_of")
+                if part is not None and not (isinstance(part, str) and re.fullmatch(r"(?:[A-Za-z0-9][\w.-]*/)?[A-Za-z0-9_][\w.-]*#[1-9]\d{0,7}", part)):
+                    raise PlanError(f"{k}: needs_human part_of must be <repo#n> or <org/repo#n>")
                 nh = {"what": text_field(nh, "what", f"{k} needs_human", 200, True), "kind": kind, "minutes": minutes,
                       "steps": text_field(nh, "steps", f"{k} needs_human", 1000), "due": due,
-                      "blocks": text_field(nh, "blocks", f"{k} needs_human", 200)}
+                      "blocks": text_field(nh, "blocks", f"{k} needs_human", 200), "part_of": part}
             waits = p.get("waits_on") or []
             if not isinstance(waits, list):
                 raise PlanError(f'{k}: waits_on must be a list such as ["{repo}#12"]')
@@ -491,8 +495,8 @@ def for_human(cfg, p, f, prs, group_wait):
     nh = p.get("needs_human")
     label = p.get("needs_label")
     if nh:
-        return dict({"due": None, "blocks": None}, **nh)  # a plan stored by an older version has neither
-    none = {"minutes": None, "due": None, "blocks": None}
+        return dict({"minutes": None, "steps": None, "due": None, "blocks": None, "part_of": None}, **nh)  # a plan stored by an older version has none of them
+    none = {"minutes": None, "due": None, "blocks": None, "part_of": None}
     if p["hold"] and ASKS_RE.search(p["hold"]):
         return dict(none, what=p["summary"], kind="review" if review else "decide", steps=p["hold"])
     if review:
