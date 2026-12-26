@@ -23,6 +23,10 @@ For the intake agent, in its own tab:
   inbox fail <id> --reason-file F        something was refused: stop here and say what
   inbox finish <id>                      every defect settled or asked: archive the report, or hand it back
 
+In `list --json`, a report has `named` (what its own "Repo:" lines say), `pick_needed` (a decision has to come with --repo), and `guess` (a repo
+that only its text mentions). `outcome.question` has `pick: true` when the answer has to come with --repo, and `again: true` when a decision came
+back only for its repo: --kind file with --repo then keeps the earlier words and priority. With `publish`, a file click allows that text and needs no pick.
+
 Records are in <inbox>/.decisions/: reports/<id>.json, log.jsonl, visibility.json. PDO_INBOX=<folder> moves all of it.
 A folder with .decisions/trial.json that no project uses is a trial inbox: nothing is sent to GitHub or to an agent, and
 its repos come from that file: {"repos": {"org/name": "public"|"private"}, "projects": {"name": ["org/name"]}, "allow_agents": false}.
