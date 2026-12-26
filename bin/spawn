@@ -188,7 +188,8 @@ if [[ $DRY -eq 1 ]]; then
   exit 0
 fi
 
-# --- memory gate (machine-wide, bin/mem-gate): exit 4, and not a spawn failure (no 24h skip) ---
+# --- `pdo new-work pause`, then the memory gate (machine-wide, bin/mem-gate): exit 4, and not a spawn failure (no 24h skip) ---
+if BY="$(pdo_new_work_held)"; then echo "spawn: all new work is paused (by $BY; \`pdo new-work restore\` ends it)" >&2; exit 4; fi
 set +e; GATE="$("$HERE/bin/mem-gate" reserve --project "$PDO_PROJECT" --repo "$REPO" --agent "$REPO-$NUM" 2>&1 >/dev/null)"; rc=$?; set -e
 if [[ $rc -eq 4 ]]; then echo "spawn: $GATE" >&2; exit 4; fi
 [[ $rc -eq 0 ]] || echo "spawn: warning: the memory gate failed ($GATE); starting anyway" >&2

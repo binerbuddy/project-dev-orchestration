@@ -363,6 +363,16 @@ pdo_home_manager() {
   return 0
 }
 
+# pdo_new_work_held: succeeds and prints who holds it while `pdo new-work pause` is on. It doesn't rely on bin/mem-gate, whose own
+# failure lets a start go on. A pause that can't be read holds too, for whatever reason.
+pdo_new_work_held() {
+  local by
+  by="$(python3 -B -c 'import sys; sys.path.insert(0, sys.argv[1]); import pdo_config
+h = pdo_config.new_work_paused(); print("held:" + h["by"] if h else "free")' "$PDO_HOME/bin" 2>/dev/null)" || by="held:unknown (it can't be read)"
+  [[ "$by" != free ]] || return 1
+  printf '%s\n' "${by#held:}"
+}
+
 # pdo_place <home> <name> <cwd>: open a herdr place for agent <name> (a tab in <home>, or its own
 # workspace under AGENT_LAYOUT=workspaces); sets PLACE_WS, PLACE_TAB and PLACE_PANE. A missing home
 # is only ever created by its manager (tab 1): anyone else is refused (exit 3) until it runs.

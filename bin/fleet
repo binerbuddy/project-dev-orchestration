@@ -20,7 +20,8 @@ a paused agent whose saved session is gone; revision, maybe_stale, maybe_stale_u
 will reach its paused agent, else the note is refused or can't be delivered; answer_at and remote as in pdo questions),
 agents with a question pending, the intake inbox, and standing loops that are down: an auth error in
 the latest reply or no tick past the loop's interval, via pdo_herdr.loops_down; `loops` has every loop's last and
-next tick, see bin/loops); the queue's eligible count; open PRs awaiting
+next tick, see bin/loops; `context` has how full each open session is, fullest first: tokens, limit (the size at which it is
+summarized), percent of that limit, and warn from 80; 100 there is about 92 on Claude Code's status line); the queue's eligible count; open PRs awaiting
 the human against the PR cap. System constraints: weekly and 5-hour usage (USAGE_CACHE), free memory
 and swap, disk free on the state dir and repo roots, gh GraphQL/core rate limits per GH_USER, the
 overall agent count, and the gh identities shim (active or not, the map's owners). Agents working
@@ -87,6 +88,7 @@ sys.dont_write_bytecode = True  # keep the engine checkout free of __pycache__
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import pdo_card  # noqa: E402
 import pdo_config  # noqa: E402
+import pdo_context  # noqa: E402
 import pdo_herdr  # noqa: E402
 import pdo_loops  # noqa: E402
 
@@ -1071,6 +1073,12 @@ def qc_agent():
     return m
 
 
+def contexts(places):
+    """{pane id: how full its session is} for the open Claude Code tabs, see bin/pdo_context.py. A tab that can't be read is left out."""
+    paths = {s["pane_id"]: pdo_herdr.transcript_of(s) for s in places if s.get("pane_id") and (s.get("agent") or {}).get("agent") == "claude"}
+    return pdo_context.levels(paths)
+
+
 def teams_main(a):
     if pdo_herdr.call("agent", "list") is None:
         sys.exit("fleet: herdr isn't running, so the open agents are unknown")
@@ -1081,7 +1089,11 @@ def teams_main(a):
             cfgs.append(cfg)
         else:  # a list that silently lacks a project is worse than none
             print(f"fleet: {name} left out: {err}", file=sys.stderr)
-    rows = [r for r in pdo_loops.teams(cfgs) if not a.project or r["project"] == a.project]
+    places = pdo_herdr.slots()
+    rows = [r for r in pdo_loops.teams(cfgs, places) if not a.project or r["project"] == a.project]
+    full_by_pane = contexts(places)
+    for r in rows:
+        r["context"] = full_by_pane.get(r["pane_id"])
     qa = qc_agent()
     full = [c for c in cfgs if (c.get("team_kind") or "full") == "full" and (not a.project or c["project"] == a.project)]
     answers = {r["project"]: r for r in qa.rows(full, qa.stored(), {r["workspace"] for r in rows if r["status"] != "not open"})}
@@ -1095,7 +1107,8 @@ def teams_main(a):
             print(f"\n{last or 'no project'}")
             for line in qa.lines(answers[last]) if last in answers else []:
                 print("  " + line)
-        print(f"  {r['workspace']}  [{r['role']}, {r['status'] or '?'}" + (f", loop {r['loop']}" if r["loop"] else "") + "]")
+        print(f"  {r['workspace']}  [{r['role']}, {r['status'] or '?'}" + (f", loop {r['loop']}" if r["loop"] else "")
+              + (f", {r['context']['percent']}% full" if (r["context"] or {}).get("warn") else "") + "]")
 
 
 def waiting_list(views, inboxes, loops=()):
@@ -1449,8 +1462,15 @@ def main():
     # standing loops whose tab looks fine but whose ticks fail (an expired login) or stopped
     loop_rows = pdo_loops.survey(cfgs, places) if herdr_ok else []
     loops = [x for x in pdo_herdr.loops_down(cfgs, places, rows=loop_rows) if not a.project or x["project"] in (a.project, "")] if herdr_ok else []
+    context_rows = []
+    if herdr_ok:
+        full_by_pane = contexts(places)
+        context_rows = [dict({"workspace": r["workspace"], "role": r["role"], "project": r["project"], "pane_id": r["pane_id"]}, **full_by_pane[r["pane_id"]])
+                        for r in pdo_loops.teams(cfgs, places, loop_rows) if r["pane_id"] in full_by_pane and (not a.project or r["project"] == a.project)]
+        context_rows.sort(key=lambda r: -r["percent"])
     report = {"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "system": system, "loops_down": loops,
               "loops": [x for x in loop_rows if not a.project or x["project"] == a.project],
+              "context": context_rows,
               "projects": [v for v in views if not a.project or v["project"] == a.project],
               "waiting_on_you": waiting_list([v for v in views if not a.project or v["project"] == a.project],
                                              inboxes, loops),

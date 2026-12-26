@@ -838,6 +838,10 @@ has "fixture for a second repo uses its FIXTURE_EXT_BY_REPO" "$out" "https://git
 eq "no warning for the second repo's own format" "$(grep -c warning <<<"$out")" 0
 out="$("$BIN/qc-fixture-push" 6 "$T/sample.acme" --repo docs 2>&1)"; has "per-repo format warning names the repo" "$out" "does not end in .dump (docs's fixture format)"
 
+# --- how full a session is ---
+out="$(PDO_STATE_DIR="$T/ctx-state" python3 -B "$BIN/../tests/context.py" "$BIN/.." "$T" 2>&1)"
+eq "context: every case" "$(grep -c '^ok' <<<"$out") $(grep -v '^ok' <<<"$out")" "17 "
+
 # --- fleet: two more projects in their own config dir and state dir ---
 FC="$T/fleet-cfg" FS="$T/fleet-state"
 mkdir -p "$FC/projects" "$FS/agents" "$FS/inbox"
@@ -896,6 +900,7 @@ eq "default MANAGER without a board" "$("$BIN/project-env" --project beta MANAGE
 eq "portfolio env key defaults" "$("$BIN/pdo-config" --project acme --json | jq -c '[.portfolio_priority, .resource_profile, .fleet_advice]')" '[3,"medium","ignore"]'
 
 out="$("${F[@]}" PDO_FLEET_MEM_AVAIL_MB=20000 "$BIN/fleet" --json 2>&1)"
+eq "fleet: context is a list" "$(jq -r '.context | type' <<<"$out" 2>/dev/null)" array
 eq "fleet: both projects" "$(jq -c '[.projects[].project]' <<<"$out" 2>/dev/null)" '["alpha","gamma"]'
 eq "fleet: plenty of room = go" "$(jq -c '[.advice.alpha.advice, .advice.gamma.advice]' <<<"$out" 2>/dev/null)" '["go","go"]'
 eq "fleet: alpha manager live" "$(jq -r '.projects[0].manager | "\(.live) \(.status)"' <<<"$out" 2>/dev/null)" "true idle"
@@ -2213,6 +2218,15 @@ eq "new-work: the watcher shows no free slots and nothing urgent, and the limit 
 eq "new-work: fleet says it, in its text and its JSON" "$("$BIN/fleet" 2>/dev/null | grep -c '^== ALL NEW WORK IS PAUSED since .*, by widget-92 other') $("$BIN/fleet" --json 2>/dev/null | jq -r .system.new_work_paused.by)" "1 widget-92 other"
 eq "new-work restore: refused to an agent that isn't a lead, and to a session nobody knows" "$(nw "widget-92 other" restore >/dev/null; echo $?) $(nw nobody restore >/dev/null; echo $?) $([[ -f "$NWK" ]] && echo paused)" "3 3 paused"
 eq "new-work restore: a lead ends it; every limit is as it was; a second restore changes nothing" "$(nw "$RM" restore --json | jq -c '[.paused, .changed]') $([[ "$was" == "$(limits)" ]] && echo same) $(nw CEO restore --json | jq -c '[.paused, .changed]') $(jq -r '"\(.what): \(.result)"' "$PDO_FLEET_DIR/repairs.log" | cut -d" " -f2- | paste -sd,)" '[false,true] same [false,false] pause: done,pause: nothing to change,restore: refused: not the human or a lead,restore: refused: not the human or a lead,restore: done,restore: nothing to change'
+# the pause holds by itself, also when the memory gate fails (its failure alone lets a start go on)
+XB="$T/badgate"; mkdir -p "$XB"; cp -r "$BIN/.." "$XB/engine"; printf '#!/bin/sh\necho broken gate >&2; exit 1\n' >"$XB/engine/bin/mem-gate"
+jq -n --arg w "$T" '{repo: "widget", number: 97, name: "widget-97 held", session_id: null, cwd: $w, worktree: $w, branch: "feat/97", hibernated_at: 1}' >"$T/state/agents/widget-97.json"
+held() { : >"$SMOKE_LOG"; "$XB/engine/bin/$1" widget "$2" --project acme "${@:3}" 2>&1 >/dev/null | grep -c 'all new work is paused'; "$XB/engine/bin/$1" widget "$2" --project acme "${@:3}" >/dev/null 2>&1; echo "$? $(grep -c 'tab create' "$SMOKE_LOG")"; }
+nw CEO pause >/dev/null
+eq "new-work: holds spawn and resume-agent when the memory gate fails (exit 4, no tab)" "$(held spawn 12 | xargs) / $(held resume-agent 97 --prompt "Go on." --fresh | xargs)" "1 4 0 / 1 4 0"
+echo broken >"$NWK"
+eq "new-work: ... and when the pause can't be read" "$(held spawn 12 | xargs) / $(held resume-agent 97 --prompt "Go on." --fresh | xargs)" "1 4 0 / 1 4 0"
+rm -f "$T/state/agents/widget-97.json"
 echo broken >"$NWK"
 eq "new-work: a file that can't be read counts as paused, and restore clears it" "$("$BIN/new-work" status --json | jq .paused) $(PDO_GATE_DIR="$T/gate-nw" "$BIN/mem-gate" reserve --project acme --agent a >/dev/null 2>&1; echo $?) $(nw CEO restore --json | jq .paused)" "true 4 false"
 outside() { rm -f "$T/astab/out2"; setsid -f bash -c 'sleep 0.3; "$@" >"$0.tmp" 2>&1; mv "$0.tmp" "$0"' "$T/astab/out2" "$@" </dev/null >/dev/null 2>&1
