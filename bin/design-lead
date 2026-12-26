@@ -107,6 +107,15 @@ def conflicts(cfg, days=7):
     return sorted(out, key=lambda c: -c["at"])
 
 
+def worker_meta(project, repo, number):
+    """The record of the agent that asked, or {}."""
+    try:
+        with open(os.path.join((pdo_config.cached_load(project) or {})["state_dir"], "agents", f"{repo}-{number}.json"), encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, KeyError, ValueError):
+        return {}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("action", choices=("status", "address", "ask", "reply", "escalate"))
@@ -174,7 +183,14 @@ def main():
     if a.action == "reply":
         if len(rest) < 2 or rest[0] not in ("answered", "escalated"):
             sys.exit('usage: design-lead reply <repo> <issue#> answered|escalated "<answer or reason>"')
-        held = st.get("held", {}).pop(key, None) or {}
+        held = st.get("held", {}).get(key) or {}
+        c = pdo_config.card_answer(worker_meta(held.get("project") or a.worker_project or cfg["project"], repo, num))
+        if c and not (c["complete"] and c.get("picked_up_at")):
+            print(json.dumps({"reply": "answered", "id": c["ids"][-1]}))
+            print(f"design-lead: {key}: the human answered it on the dashboard (pdo answered show {c['ids'][-1]}), and that stands: send no answer of yours. "
+                  "Run this again once the agent has it", file=sys.stderr)
+            sys.exit(pdo_config.CHANGED)
+        st.get("held", {}).pop(key, None)
         out = {rest[0]: key}
         if rest[0] == "escalated":
             wp = held.get("project") or a.worker_project or cfg["project"]

@@ -704,6 +704,9 @@ def card_answer(meta):
     """The human's answer from a dashboard (bin/answer-card) to exactly what this agent asks now: {ids, complete, picked_up_at}, or None.
     It stands: no lead, note, or second answer replaces it."""
     c = (meta or {}).get("card") or None
+    a = (meta or {}).get("answered") or {}
+    if c and a.get("id") in (c.get("ids") or []) and a.get("picked_up_at"):
+        c = dict(c, picked_up_at=c.get("picked_up_at") or a["picked_up_at"])  # its agent was resumed with it
     return c if c and c.get("ids") and c.get("base") == card_base(meta, held_entry(meta.get("repo"), meta.get("number"))[1]) else None
 
 

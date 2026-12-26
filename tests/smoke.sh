@@ -3066,6 +3066,10 @@ crash("post-lost"); m = load("state/agents/widget-1.json"); r = c.ask_card(cfg, 
 r = c.answer(cfg, "decision", "acme/widget#1", r["revision"], None, str(uuid.uuid4()), json.dumps({"answers": [{"question": 1, "option": None}], "text": "main", "post": False}))
 m = load("state/agents/widget-1.json"); print("paused", m["paused"]["answer_id"] == r["id"])
 # an answer nobody came for: the Repo Manager hears it once; then the question changes, and the answer isn't used for the new one
+gate = lambda: subprocess.run([os.path.join(BIN, "gate"), "clear", "widget", "1", "--project", "acme"], capture_output=True, text=True).returncode
+print("held back", gate(), subprocess.run([os.path.join(BIN, "answer"), "widget", "1", "x", "--project", "acme"], capture_output=True).returncode,
+      subprocess.run([os.path.join(BIN, "design-lead"), "reply", "widget", "1", "answered", "B", "--project", "acme"], capture_output=True, env={**os.environ, "DESIGN_LEAD": "1"}).returncode)
+m2 = json.loads(json.dumps(m)); m2["answered"]["picked_up_at"] = 1; print("resumed with it", bool(pdo_config.card_answer(m)["picked_up_at"]), bool(pdo_config.card_answer(m2)["picked_up_at"]))
 age(r["id"], at=1900); c.tick(); c.tick(); print("late", sum("30 minutes" in x["line"] and x["to"] == "Repo Manager (acme)" for x in load("fleet/answers/trial-sent.json")))
 m["gate"]["questions"][1]["question"] = "Which index?"; store("state/agents/widget-1.json", m)
 print("changed", json.loads(subprocess.run([os.path.join(BIN, "answered"), "show", r["id"], "--json"], capture_output=True, text=True).stdout)["question_changed"], pdo_config.card_answer(m))
@@ -3081,6 +3085,8 @@ ours True False False False False
 without 0 None
 lost 7 0 posted
 paused True
+held back 6 6 6
+resumed with it False True
 late 1
 changed True None
 real folder 2"

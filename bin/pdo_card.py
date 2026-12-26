@@ -132,7 +132,7 @@ def records():
 
 def given(card):
     """The standing answers to exactly this card: same card, same wording."""
-    out = [r for r in records() if r["key"] == card["key"] and r["base"] == card["base"] and r["state"] != "taken back"]
+    out = [r for r in records() if r["key"] == card["key"] and r["base"] == card["base"] and r["state"] == "recorded"]
     if card.get("bare"):  # a gate that has only its label: nothing tells a new one from the old one, so an answer stands for a day
         out = [r for r in out if not r.get("picked_up_at") or time.time() - r["picked_up_at"] < 86400]
     return out
