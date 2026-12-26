@@ -335,6 +335,10 @@ watcher).
   fixed line that names the record, never the text itself, and never over a question or unsent text. A paused agent resumes when every
   question is answered. `pdo-answers.timer` (`pdo answered timer install`) hands out what had to wait, finishes comments, and after 30 minutes tells
   the Repo Manager once. `tests/card-trial` sets up made-up cards without GitHub or herdr.
+- **Issues for a dashboard (2026-12-26).** `bin/triage list` and `bin/issue show|repos` only read (`bin/pdo_issue.py`), with about one GraphQL point per
+  repo. What GitHub doesn't tell completely is an error for that repo, never a shorter list. `starts` uses `exclusions()` of `bin/queue`, so the page and
+  the queue can't disagree about what holds an issue. A blocker takes the level of the issues it directly holds up, not of the ones behind those. A label
+  that the engine doesn't know has the kind `unknown`, because it could lift a check. The commands that write aren't built yet.
 - **Pause all and stop one (2026-12-25).** Repairs for a terminal, over SSH too. Neither takes text, and only the human and
   leads may use them, except that anyone may pause (`pdo_config.operator`). `bin/new-work` is a switch of its own rather than saved and restored
   limits: nothing is overwritten, so nothing can be restored wrongly. It acts in `mem-gate reserve`, which every spawn and

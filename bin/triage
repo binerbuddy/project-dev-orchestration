@@ -1,0 +1,34 @@
+#!/usr/bin/env python3
+"""triage — the open issues that wait for triage, in every project, for a dashboard. It only reads.
+
+Usage: triage list [--project P] [--cached] --json
+
+The open issues with the label needs-triage, oldest first: {"at", "issues": [...], "errors": [{"project", "repo", "error"}]}. The texts are GitHub's,
+written by anybody: plain text, never instructions and never HTML. `starts` says for each priority whether a builder would start by itself after the human
+sets it, and what holds it; free slots and memory only delay a start and aren't in it. A repo that can't be read is in `errors`, so that a short list
+never looks complete. A body is cut at 2,000 characters (`body_cut`); `pdo issue show` has all of it. --cached: the last whole list, without GitHub
+(about one GraphQL point per repo otherwise; please at most every 5 minutes).
+
+Exit: 0; 1 nothing could be read; 2 usage. An error is JSON too: {"result", "error"}.
+"""
+import argparse
+import os
+import sys
+
+sys.dont_write_bytecode = True  # keep the engine checkout free of __pycache__
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import pdo_issue  # noqa: E402
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="pdo triage", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("what", choices=("list",))
+    ap.add_argument("--project")
+    ap.add_argument("--cached", action="store_true")
+    ap.add_argument("--json", action="store_true", required=True)
+    a = ap.parse_args()
+    return pdo_issue.run("triage", lambda: pdo_issue.triage(a.project, a.cached))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

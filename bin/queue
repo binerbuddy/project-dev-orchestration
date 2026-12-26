@@ -256,6 +256,47 @@ def origin_date(issue):
     return m.group(1) if m else issue["created_at"][:10]
 
 
+def exclusions(cfg, i, repo, status, has_tab, failed, blocker_names):
+    """Why this issue (GitHub's REST form) doesn't start by itself, whatever its priority; [] when nothing holds it. Also used by pdo_issue."""
+    labels = [l["name"] for l in i["labels"]]
+    lower = {l.lower() for l in labels}
+    itype = (i.get("type") or {}).get("name") or "none"
+    route = next((l for l in labels if l.startswith("route:")), None)
+    blocked = (i.get("issue_dependencies_summary") or {}).get("blocked_by", 0)
+    my_label = cfg.get("claim_label")
+    queue_label = None if cfg.get("project_number") else cfg.get("queue_label")
+    reasons = []
+    if i.get("assignees"):
+        reasons.append("assigned:" + ",".join(u["login"] for u in i["assignees"]))
+    if status in IN_FLIGHT:
+        reasons.append(f"board:{status}")
+    if has_tab:
+        reasons.append("workspace-open")
+    if "needs-triage" in lower and status != cfg["cwt_status"]:
+        reasons.append("needs-triage")
+    if "on-hold" in lower:
+        reasons.append("on-hold")
+    if "likely-fixed" in lower:
+        reasons.append("likely-fixed")
+    if "epic-phase" in lower:
+        reasons.append("epic-phase(run parent)")
+    if failed:
+        reasons.append("spawn-failed<24h")
+    for l in labels:
+        if l.lower().startswith("managed-by:"):
+            # a managed-by label is a claim: ours = already in progress here; another manager's = theirs
+            reasons.append("claimed" if my_label and l.lower() == my_label.lower() else l)
+    if queue_label and queue_label.lower() not in lower:
+        reasons.append("not-queued")  # dropped in main() unless inheritance lifts it as a blocker
+    if blocked:
+        reasons.append("blocked-by:" + (",".join(blocker_names) if blocker_names else str(blocked)))
+    if itype == "Epic" and not route:
+        reasons.append("epic-without-route")
+    if "orchestrator-system" in lower:
+        reasons.append(f"orchestrator-system({cfg.get('system_manager_workspace') or 'System Manager'})")
+    return reasons
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--project")
@@ -289,7 +330,6 @@ def main():
             got = blocker_refs(org, repo, nums)
             for n, refs in (got or {}).items():
                 blockers[(repo, n)] = refs
-    my_label = CFG.get("claim_label")
 
     ranked, excluded = [], []
     for i in issues:
@@ -304,43 +344,11 @@ def main():
         parent = by_url.get(i.get("parent_issue_url") or "")
         parent_active = bool(parent and board.get((parent["_repo"], parent["number"])) == "In Progress")
         deps = i.get("issue_dependencies_summary") or {}
-        blocked = deps.get("blocked_by", 0)
         ref = pdo_config.ref(CFG, repo, n)
 
-        reasons = []
-        if i.get("assignees"):
-            reasons.append("assigned:" + ",".join(u["login"] for u in i["assignees"]))
-        if status in IN_FLIGHT:
-            reasons.append(f"board:{status}")
-        if any(w.startswith(f"{repo}-{n} ") for w in workspaces):
-            reasons.append("workspace-open")
-        if "needs-triage" in lower and status != CWT:
-            reasons.append("needs-triage")
-        if "on-hold" in lower:
-            reasons.append("on-hold")
-        if "likely-fixed" in lower:
-            reasons.append("likely-fixed")
-        if "epic-phase" in lower:
-            reasons.append("epic-phase(run parent)")
-        if (repo, n) in failures:
-            reasons.append("spawn-failed<24h")
-        for l in labels:
-            if l.lower().startswith("managed-by:"):
-                # a managed-by label is a claim: ours = already in progress here; another manager's = theirs
-                reasons.append("claimed" if my_label and l.lower() == my_label.lower() else l)
-        if queue_label and queue_label.lower() not in lower:
-            reasons.append("not-queued")  # dropped below unless inheritance lifts it as a blocker
-        if blocked:
-            refs = blockers.get((repo, n))
-            reasons.append("blocked-by:" + (",".join(refs) if refs else str(blocked)))
-        if itype == "Epic" and not route:
-            reasons.append("epic-without-route")
-
+        reasons = exclusions(CFG, i, repo, status, any(w.startswith(f"{repo}-{n} ") for w in workspaces), (repo, n) in failures, blockers.get((repo, n)))
         p_level = prio if prio is not None else NO_PRIORITY
         cwt = status == CWT
-        if "orchestrator-system" in lower:
-            reasons.append(f"orchestrator-system({CFG.get('system_manager_workspace') or 'System Manager'})")
-
         row = {
             "ref": ref, "repo": repo, "number": n, "title": i["title"], "type": itype,
             "priority": next((l for l in labels if l in PRIORITIES), None), "security": security,
