@@ -154,6 +154,10 @@ For each phase:
 6. **Regression**: every phase reruns the full smoke. A failure in an earlier phase's check is fixed in the current
    phase and recorded in both phase blocks.
 
+**Handoff.** Your handoff is a private file outside the repo; `pdo handoff path` prints its place. When the engine says that your session
+is nearly full, write it at once (what you are doing, what is decided, what is open, what you must not do; no keys), then carry on. After a summary or a `/clear`,
+read it first.
+
 ## Resume
 
 Read the ledger (and the resumability note). Rebuild the position: which phases are done, PR number,

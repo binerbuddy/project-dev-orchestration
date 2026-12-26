@@ -483,6 +483,24 @@ def card_field(build):
     return out
 
 
+def untold_prs(cfg, gh_facts, live):
+    """Open PRs that aren't drafts, wait on nobody by their labels, and have no agent at work: probably nobody was told about them. <live>: the
+    agents ("repo#n") with a tab. An agent that is paused or only sleeping still counts as being at work; a finished one doesn't."""
+    waits = {cfg.get(k) for k in ("label_qc_ready", "label_qc_done", "label_merge_ready", "label_qc_escalated")} \
+        | {cfg.get("label_needs_human") or "needs-human", "awaiting-ux-gate", "awaiting-decision", "on-hold"}
+    d, busy, out = os.path.join(cfg["state_dir"], "agents"), set(), []
+    for f in os.listdir(d) if os.path.isdir(d) else []:
+        m = read_json(os.path.join(d, f), {}) if f.endswith(".json") else {}
+        if isinstance(m, dict) and m.get("branch") and (f"{m.get('repo')}#{m.get('number')}" in live or m.get("paused") or not (m.get("closed_out") or m.get("done_tracking"))):
+            busy.add((m.get("repo"), m["branch"]))
+    for repo in sorted(cfg.get("repo_root") or {}):
+        for x in (gh_facts.get((cfg["org"], repo)) or {}).get("prs") or []:
+            if not x["draft"] and not waits & set(x["labels"]) and (repo, x["branch"]) not in busy:
+                out.append({"project": cfg["project"], "ref": f"{cfg['org']}/{repo}#{x['number']}", "url": x["url"], "opened": x.get("opened"),
+                            "main": repo == cfg.get("primary_repo"), "owner": (cfg.get("repo_manager") or {}).get(repo) or cfg.get("manager")})
+    return out
+
+
 def project_view(cfg, workspaces, agents_by_ws, herdr_ok, gh_facts, run_queue, special=None):
     p = cfg["project"]
     state = cfg["state_dir"]
@@ -1482,6 +1500,7 @@ def main():
         def store(c, r):
             d = run(["git", "-C", c["repo_root"][r], "rev-parse", "--path-format=absolute", "--git-common-dir"], timeout=10)
             return (d or "").strip() or c["repo_root"][r]
+        live = {f"{m[1]}#{m[2]}" for w in workspaces for m in [re.match(r"^(\S+)-(\d+) ", w.get("label") or "")] if m}
         failed = [(c, r) for c in cfgs for r in c["repo_root"] if not facts.get((c["org"], r))]
         seen = {store(c, r) for c in cfgs for r in c["repo_root"] if r in {x for _, x in failed} and facts.get((c["org"], r))}
         unread = {f"{c['org']}/{r}" for c, r in failed if store(c, r) not in seen}
@@ -1489,6 +1508,7 @@ def main():
         try:
             pdo_config.write_atomic(os.path.join(pdo_config.fleet_dir(), "waiting.json"), {
                 "at": int(time.time()), "waiting": report["waiting_on_you"], "orgs": {c["project"]: c["org"] for c in cfgs},
+                "untold": [x for c in cfgs if (c.get("team_kind") or "full") == "full" for x in untold_prs(c, facts, live)] if herdr_ok else [],
                 "read": sorted(f"{o}/{r}" for (o, r), f in facts.items() if f), "unread": sorted(unread),
                 "edges": sorted(edges), "heads": {f"{o}/{r}#{x['number']}": x["head"] for (o, r), f in facts.items() for x in (f or {}).get("prs") or [] if x.get("head")},
                 "opened": {f"{o}/{r}#{x['number']}": x["opened"] for (o, r), f in facts.items() for x in (f or {}).get("prs") or [] if x.get("opened")}})

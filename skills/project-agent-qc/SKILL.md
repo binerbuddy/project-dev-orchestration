@@ -39,6 +39,10 @@ Label names below are the defaults; `pdo project-env --project <p> <KEY>` (one k
 - otherwise you were interrupted mid-QC: carry on with that PR from step 2 (re-run `pdo qc start`
   if the servers aren't up).
 
+**Handoff.** Your handoff is a private file outside the repo; `pdo handoff path` prints its place. When the engine says that your session
+is nearly full, write it at once (what you are doing, what is decided, what is open, what you must not do; no keys), then carry on. After a summary or a `/clear`,
+read it first.
+
 ## 1. Pick
 
 `pdo agent-qc next --json` (also the loop's heartbeat). It ranks open, non-draft `ready for QC` PRs

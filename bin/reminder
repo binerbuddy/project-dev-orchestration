@@ -1,0 +1,225 @@
+#!/usr/bin/env python3
+"""reminder — tells an agent once to write its handoff, shortly before its session is summarized.
+
+Usage: reminder status [--json]        who is switched on, and who was told but wrote nothing for 30 minutes
+       reminder on|off NAME            a lead's tab name, "builders" (every agent of an issue), or "all"
+       reminder percent N              when: at N percent (50 to 95) of the size at which that session is summarized; 85 at first
+       reminder skip PATH | none       leave out a session that has this file: another hook covers it. "{session}" in PATH is the session's id
+       reminder hook                   for the plugin's hook only: reads the event on stdin, prints what the agent is told
+
+Nobody is switched on at first. The percentage is pdo's own (`pdo fleet --teams` shows the same one), not that of Claude Code's status line, whose 100 is
+the model's usable window. The handoff goes to <fleet folder>/handoffs/<lead>.md, a builder's to <repo>-<n>.md there. The agent is told once for
+each time its session fills up; after a summary or a /clear it is told to read the file first. It looks at each prompt, and after tool calls at most
+every 2 minutes. It reads token counts and the model's name, and stores times, percentages, the session's id, and the tab's name: no text of a session.
+It never clears, blocks, or approves anything. When something is wrong, it says nothing.
+
+on, off, percent, and skip are for the human (outside any agent's session) and for a lead's own tab; else exit 3.
+"""
+import argparse
+import contextlib
+import fcntl
+import json
+import os
+import re
+import sys
+import time
+
+sys.dont_write_bytecode = True  # keep the engine checkout free of __pycache__
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import pdo_config  # noqa: E402
+import pdo_context  # noqa: E402
+import pdo_handoff  # noqa: E402
+import pdo_herdr  # noqa: E402
+
+PERCENT, WAIT, OLD = 85, 30 * 60, 30 * 86400
+UUID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+
+
+def place(*name):
+    return os.path.join(pdo_config.fleet_dir(), *name)
+
+
+def read(p):
+    try:
+        with open(p, encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def settings():
+    d = read(place("reminder.json"))
+    on, n, skip = d.get("on"), d.get("percent"), d.get("skip")
+    return {"on": [x for x in on if isinstance(x, str)] if isinstance(on, list) else [],
+            "percent": n if isinstance(n, int) and not isinstance(n, bool) and 50 <= n <= 95 else PERCENT, "skip": skip if isinstance(skip, str) else None}
+
+
+def covered(name, st):
+    return name in st["on"] or ("builders" in st["on"] and bool(pdo_handoff.BUILDER.match(name)))
+
+
+def started(pid):
+    """When a process began, in the kernel's own count: a pid alone may be used again."""
+    try:
+        with open(f"/proc/{int(pid)}/stat", encoding="utf-8", errors="replace") as f:
+            return f.read().rsplit(")", 1)[1].split()[19]
+    except (OSError, ValueError, TypeError, IndexError):
+        return None
+
+
+def inner():
+    """The nearest Claude Code process above. When it isn't the outermost one, an agent started this session, and the handoff isn't its business."""
+    pid = os.getppid()
+    while pid > 1:
+        try:
+            with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as f:
+                name, rest = f.read().split("(", 1)[1].rsplit(")", 1)
+        except (OSError, IndexError, ValueError):
+            return None
+        if name == "claude":
+            return pid
+        pid = int(rest.split()[1])
+    return None
+
+
+def who():
+    """(tab name, process) of the session that runs this hook. Right after a /clear herdr may still have the old session: then the last name that this process had."""
+    top = pdo_herdr.claude_above(None)
+    if not top or top != inner():
+        return None, None
+    proc, names = f"{top}-{started(top)}", place("reminder", "names.json")
+    name = pdo_herdr.caller()
+    old = read(names)
+    if name and old.get(proc) != name:
+        pdo_config.write_atomic(names, {**{k: v for k, v in old.items() if started(k.split("-")[0]) == k.split("-")[-1]}, proc: name})
+    return name or old.get(proc), proc
+
+
+def hook(raw):
+    """What the agent is told now, or None."""
+    d = json.loads(raw)
+    sid, path, event = d.get("session_id"), d.get("transcript_path"), d.get("hook_event_name")
+    if d.get("agent_id") or not isinstance(sid, str) or not UUID.fullmatch(sid) or not isinstance(path, str) or os.path.basename(path) != sid + ".jsonl":
+        return None
+    st = settings()
+    if not st["on"] or (st["skip"] and os.path.exists(st["skip"].replace("{session}", sid))):
+        return None
+    os.makedirs(place("reminder"), mode=0o700, exist_ok=True)
+    base = place("reminder", sid)
+    with open(base + ".look", "w", encoding="utf-8") as f:
+        f.write(f"{int(time.time())}\n")
+    name, proc = who()
+    if not name or not covered(name, st):
+        return None
+    file = pdo_handoff.path_for(name)
+    if event == "SessionStart":
+        if d.get("source") not in ("compact", "clear"):
+            return None
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(base + ".json")
+        return f"From the engine: read your handoff first: {file}" if os.path.exists(file) else None
+    known = {"sessions": {sid: read(base + ".sizes") or None}, "models": pdo_context._load()["models"]}
+    got = pdo_context.level(path, known)  # only the first look reads far back
+    if not got:
+        return None
+    pdo_config.write_atomic(base + ".sizes", known["sessions"][sid])
+    if got["percent"] < st["percent"]:
+        if got["percent"] < st["percent"] - 20:  # a summary came without its SessionStart
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(base + ".json")
+        return None
+    try:
+        fd = os.open(base + ".json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        return None
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump({"at": int(time.time()), "percent": got["percent"], "name": name, "proc": proc}, f)
+    return (f"From the engine: this session is {got['percent']} percent full and will be summarized soon. Write your handoff now, to {file}, then carry on with "
+            "your work. Put in what a fresh start needs: what you are doing, what is decided, what is open, and what you must not do. "
+            + ("If the file has the tables \"Open promises\" and \"Session jobs\", keep their form. " if not pdo_handoff.BUILDER.match(name) else "") + "No keys, passwords, or tokens.")
+
+
+def late(now=None):
+    """[{"name", "at", "percent"}]: told to write a handoff 30 minutes ago or longer, still running, and the file isn't newer than that."""
+    now, out, d = now or time.time(), [], place("reminder")
+    for f in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+        p = os.path.join(d, f)
+        with contextlib.suppress(OSError):
+            if now - os.path.getmtime(p) > OLD and f != "names.json":
+                os.unlink(p)
+                continue
+        if not UUID.fullmatch(f.removesuffix(".json")) or not f.endswith(".json"):
+            continue
+        r = read(p)
+        name, at, proc = r.get("name"), r.get("at"), str(r.get("proc") or "")
+        if not isinstance(name, str) or not isinstance(at, int) or now - at < WAIT or started(proc.split("-")[0]) != proc.split("-")[-1]:
+            continue
+        try:
+            if os.path.getmtime(pdo_handoff.path_for(name)) >= at:
+                continue
+        except OSError:
+            pass
+        out.append({"name": name, "at": at, "percent": r.get("percent")})
+    return out
+
+
+def main():
+    if sys.argv[1:] == ["hook"]:
+        with contextlib.suppress(Exception):  # the session goes on as if this weren't there
+            raw = sys.stdin.read()
+            said = hook(raw)
+            if said:
+                print(json.dumps({"hookSpecificOutput": {"hookEventName": json.loads(raw)["hook_event_name"], "additionalContext": said}}))
+        return 0
+    ap = argparse.ArgumentParser(prog="reminder", usage=__doc__.split("\n\n")[1].removeprefix("Usage: "))
+    ap.add_argument("what", choices=("status", "on", "off", "percent", "skip"))
+    ap.add_argument("value", nargs="?")
+    ap.add_argument("--json", action="store_true")
+    a = ap.parse_args()
+    if (a.what == "status") != (a.value is None):
+        ap.error(f"{a.what} takes {'nothing' if a.what == 'status' else 'one value'}")
+    if a.what != "status":
+        import pdo_refresh
+        known = pdo_refresh.leads()
+        if a.what in ("on", "off") and a.value not in (*known, "builders", "all") and not (a.what == "off" and a.value in settings()["on"]):
+            ap.error(f"{a.value[:80]!r} isn't a lead, \"builders\", or \"all\". Leads: {', '.join(sorted(known))}")
+        if a.what == "percent" and not (re.fullmatch(r"\d{2}", a.value) and 50 <= int(a.value) <= 95):
+            ap.error("percent is a number from 50 to 95")
+        if a.what == "skip" and a.value != "none" and not os.path.isabs(a.value):
+            ap.error("skip takes an absolute path, or none")
+        ok, by = pdo_config.operator(set(known))
+        if not ok:
+            pdo_config.log_repair(f"reminder {a.what}", by, "refused: not the human or a lead")
+            print(f"reminder: only the human or a lead does this; this is {by}. Nothing was changed", file=sys.stderr)
+            return 3
+        with open(place("reminder.lock"), "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            st = settings()
+            names = {*known, "builders"} if a.value == "all" else {a.value}
+            if a.what == "on":
+                st["on"] = sorted({*st["on"], *names})
+            elif a.what == "off":
+                st["on"] = [] if a.value == "all" else sorted(set(st["on"]) - names)
+            elif a.what == "percent":
+                st["percent"] = int(a.value)
+            else:
+                st["skip"] = None if a.value == "none" else a.value
+            if st["on"] or st["percent"] != PERCENT or st["skip"]:
+                pdo_config.write_atomic(place("reminder.json"), st)
+            else:
+                with contextlib.suppress(FileNotFoundError):  # no file: the hook ends at once
+                    os.unlink(place("reminder.json"))
+        pdo_config.log_repair(f"reminder {a.what} {a.value}", by, "done")
+    st, behind = settings(), late()
+    if a.json:
+        print(json.dumps({**st, "late": behind}))
+        return 0
+    print(f"reminder at {st['percent']} percent, for: {', '.join(st['on']) or 'nobody'}" + (f"; sessions with {st['skip']} are left out" if st["skip"] else ""))
+    for r in behind:
+        print(f"no handoff yet: {ascii(r['name'])}, told {time.strftime('%H:%M', time.localtime(r['at']))}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

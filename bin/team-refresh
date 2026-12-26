@@ -6,6 +6,7 @@ Usage: team-refresh <team> [--if-idle] [--min-hours H] [--wait-min M]
        team-refresh --install-timer | --remove-timer | --timer-status
        team-refresh --leads | --lead NAME      the CEO and the Repo Managers, see below
        team-refresh --on NAME | --off NAME | --status [--json]
+       team-refresh --install-timer --leads    (or --remove-timer, --timer-status) a timer of its own for --leads, every 10 minutes
 
 Steps, for the team's lead (its MANAGER, e.g. "<Team> Lead"):
   1. It prompts the lead to write its handoff: update STATUS_FILE (default STATUS.md), commit and push
@@ -52,6 +53,7 @@ import pdo_herdr  # noqa: E402
 import pdo_refresh  # noqa: E402
 
 UNIT = "pdo-team-refresh"
+LEADS_UNIT = "pdo-lead-refresh"
 POLL_SEC = float(os.environ.get("TEAM_REFRESH_POLL_SEC", "5"))
 CLEAR_SETTLE_SEC = float(os.environ.get("TEAM_REFRESH_SETTLE_SEC", "3"))
 
@@ -202,38 +204,42 @@ def systemctl(*args):
     return subprocess.run(["systemctl", "--user", *args], capture_output=True, text=True)
 
 
-def install_timer():
+def install_timer(leads=False):
     if not shutil.which("systemctl"):
-        sys.exit("team-refresh: no systemctl here; run `team-refresh --all --if-idle --min-hours 20` hourly another way")
+        sys.exit("team-refresh: no systemctl here; run `team-refresh {'--leads` every 10 minutes' if leads else '--all --if-idle --min-hours 20` hourly'} another way")
     d = unit_dir()
     os.makedirs(d, exist_ok=True)
     exe = os.path.realpath(__file__)
     env = "".join(f"Environment={k}={os.environ[k]}\n" for k in ("PATH", "PDO_CONFIG_DIRS", "PDO_STATE_DIR")
                   if os.environ.get(k))
-    write(os.path.join(d, f"{UNIT}.service"),
-          "[Unit]\nDescription=pdo: refresh idle special-team leads (handoff, /clear, reload)\n\n"
-          f"[Service]\nType=oneshot\n{env}ExecStart={exe} --all --if-idle --min-hours 20\n")
-    write(os.path.join(d, f"{UNIT}.timer"),
-          "[Unit]\nDescription=pdo: hourly check for special-team leads due a refresh\n\n"
-          "[Timer]\nOnCalendar=hourly\nRandomizedDelaySec=120\n\n[Install]\nWantedBy=timers.target\n")
+    unit = LEADS_UNIT if leads else UNIT
+    write(os.path.join(d, f"{unit}.service"),
+          f"[Unit]\nDescription=pdo: refresh idle {'leads that are switched on' if leads else 'special-team leads'} (handoff, /clear, reload)\n\n"
+          f"[Service]\nType=oneshot\n{env}ExecStart={exe} {'--leads' if leads else '--all --if-idle --min-hours 20'}\n")
+    write(os.path.join(d, f"{unit}.timer"),
+          f"[Unit]\nDescription=pdo: {'check every 10 minutes for leads' if leads else 'hourly check for special-team leads'} due a refresh\n\n"
+          f"[Timer]\nOnCalendar={'*:0/10' if leads else 'hourly'}\nRandomizedDelaySec={30 if leads else 120}\n\n[Install]\nWantedBy=timers.target\n")
     systemctl("daemon-reload")
-    r = systemctl("enable", "--now", f"{UNIT}.timer")
+    r = systemctl("enable", "--now", f"{unit}.timer")
     if r.returncode != 0:
         sys.exit(f"team-refresh: systemctl enable failed: {r.stderr.strip()}")
+    if leads:
+        print(f"installed {d}/{unit}.timer (every 10 minutes; only leads that `team-refresh --on` named)\nremove it with: pdo team-refresh --remove-timer --leads")
+        return
     print(f"installed {d}/{UNIT}.timer (hourly; each lead refreshed at most every 20 h, only when idle)")
     print(f"remove it with: pdo team-refresh --remove-timer")
 
 
-def remove_timer():
+def remove_timer(unit=UNIT):
     d = unit_dir()
-    systemctl("disable", "--now", f"{UNIT}.timer")
+    systemctl("disable", "--now", f"{unit}.timer")
     for ext in ("timer", "service"):
         try:
-            os.remove(os.path.join(d, f"{UNIT}.{ext}"))
+            os.remove(os.path.join(d, f"{unit}.{ext}"))
         except FileNotFoundError:
             pass
     systemctl("daemon-reload")
-    print(f"removed {UNIT}.timer")
+    print(f"removed {unit}.timer")
 
 
 # ---------- the CEO and the Repo Managers ----------
@@ -304,16 +310,17 @@ def main():
     ap.add_argument("--status", action="store_true")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args()
-    if sum(map(bool, (a.team, a.all, a.leads, a.lead, a.on, a.off, a.status, a.install_timer, a.remove_timer, a.timer_status))) > 1:
+    timer = a.install_timer or a.remove_timer or a.timer_status  # these take --leads as well: its own timer
+    if sum(map(bool, (a.team, a.all, a.leads and not timer, a.lead, a.on, a.off, a.status, a.install_timer, a.remove_timer, a.timer_status))) > 1:
         ap.error("one thing at a time")
-    if a.leads or a.lead or a.on or a.off or a.status:
+    if (a.leads and not timer) or a.lead or a.on or a.off or a.status:
         return leads_main(a)
     if a.install_timer:
-        return install_timer()
+        return install_timer(a.leads)
     if a.remove_timer:
-        return remove_timer()
+        return remove_timer(LEADS_UNIT if a.leads else UNIT)
     if a.timer_status:
-        r = systemctl("list-timers", f"{UNIT}.timer", "--all", "--no-pager")
+        r = systemctl("list-timers", f"{LEADS_UNIT if a.leads else UNIT}.timer", "--all", "--no-pager")
         print(r.stdout.strip() or r.stderr.strip())
         return 0
     if bool(a.team) == a.all:

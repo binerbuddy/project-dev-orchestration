@@ -49,6 +49,15 @@ def path(lead):
     return os.path.join(folder(), slug + ".md")
 
 
+BUILDER = re.compile(r"(\S+-\d+) .")
+
+
+def path_for(tab):
+    """The file of the agent in a tab: a lead's by its whole name, a builder's by its "<repo>-<n>"."""
+    m = BUILDER.match(tab)
+    return path(m[1] if m else tab)
+
+
 def keep(p):
     """Put a copy of the file with its earlier versions, and drop all but the last KEEP."""
     d = os.path.join(os.path.dirname(p), "earlier")
@@ -177,6 +186,19 @@ def _records(p, seen=()):
                 if s.get("via") == "clear" and re.fullmatch(r"[0-9a-f-]{36}", str(s.get("id"))) and old not in seen and os.path.exists(old) and len(seen) < 20:
                     return _records(old, (*seen, p)) + chain
     return chain
+
+
+def cleared_from(slot, sid):
+    """The tab's session id when that session goes on from session <sid> after a /clear, else None."""
+    import pdo_herdr
+    new = ((slot.get("agent") or {}).get("agent_session") or {}).get("value")
+    if not sid or not new or new == sid:
+        return None
+    try:
+        p = pdo_herdr.transcript_of(slot)
+        return new if p and any(os.path.basename(x) == f"{sid}.jsonl" for x in _records(p)[:-1]) else None
+    except OSError:
+        return None
 
 
 def process(slot):
@@ -310,7 +332,10 @@ def everyone(now=None):
         lead = name[:-len(".md")]
         try:
             with open(p, encoding="utf-8") as f:
-                got = promises(f.read())
+                text = f.read()
+            if re.search(r"-\d+$", lead) and "## Open promises" not in text:
+                continue  # a builder's own notes (bin/reminder): no promises in there
+            got = promises(text)
             age = now - os.path.getmtime(p)
         except (OSError, UnicodeDecodeError):
             notes.append({"lead": lead, "why": "can't be read"})

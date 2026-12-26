@@ -1,0 +1,14 @@
+{
+  "description": "Reminds an agent to write its handoff before its session is summarized. Does nothing until `pdo reminder on` names the agent.",
+  "hooks": {
+    "SessionStart": [
+      {"matcher": "compact|clear", "hooks": [{"type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/bin/handoff-hook\"", "timeout": 2}]}
+    ],
+    "UserPromptSubmit": [
+      {"hooks": [{"type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/bin/handoff-hook\"", "timeout": 2}]}
+    ],
+    "PostToolUse": [
+      {"matcher": "*", "hooks": [{"type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/bin/handoff-hook\"", "timeout": 2}]}
+    ]
+  }
+}

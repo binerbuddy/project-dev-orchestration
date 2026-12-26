@@ -106,6 +106,7 @@ sys.dont_write_bytecode = True  # keep the engine checkout free of __pycache__
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import pdo_card  # noqa: E402
 import pdo_config  # noqa: E402
+import pdo_handoff  # noqa: E402
 import pdo_herdr  # noqa: E402
 
 HERE = pdo_config.ENGINE_HOME
@@ -367,11 +368,21 @@ def screen_digest(tail):
     return hashlib.sha1(re.sub(r"\d+[hms]\b|\d+%|\(\d[^)]*\)", "", "\n".join(kept)).encode()).hexdigest()
 
 
+def reminder_late():
+    """Agents that were told to write a handoff (bin/reminder) and didn't."""
+    try:
+        r = subprocess.run([os.path.join(HERE, "bin", "reminder"), "status", "--json"], capture_output=True, text=True, timeout=20)
+        return json.loads(r.stdout)["late"]
+    except (OSError, ValueError, KeyError, subprocess.TimeoutExpired):
+        return []
+
+
 def agents(org, repos, prev):
     out = {}
     held = set((pdo_config.design_lead_state(CFG).get("held") or {}) if CFG.get("design_lead") else ())
     # both layouts: a tab labelled "<Repo>-<n> <brief>" in its manager's home, or (old) a workspace
     slots = pdo_herdr.slots()
+    late = {r["name"].split(" ")[0] for r in reminder_late()}
     if not COMMENTS_READ:
         load_comments_read()
     load_issues(org, repos, slots)
@@ -407,6 +418,11 @@ def agents(org, repos, prev):
         issue_labels = {l.lower() for l in issue.get("labels", [])}
         likely_fixed = "likely-fixed" in issue_labels
         meta = spawn_meta(repo, num)
+        new = pdo_handoff.cleared_from(w, meta.get("session_id"))
+        if new:  # /clear gave the agent a new session: pausing, resuming, and its questions go by this record
+            was = meta["session_id"]
+            meta = update_meta(os.path.join(STATE_DIR, "agents", f"{repo}-{num}.json"), lambda m: m.update(
+                session_id=new, earlier_sessions=[*(m.get("earlier_sessions") or []), was]) if m.get("session_id") == was else False)
         # a design run whose epic now carries route:build has handed off to the build
         design_ready = meta.get("route") == "design" and "route:build" in issue_labels
         # parked = waiting on the human's QC, closure or on-hold decision, or handed off; frees the slot
@@ -456,6 +472,7 @@ def agents(org, repos, prev):
                 a["gate_replied"] = bool(human_comment(org, repo, num, pr, meta["gate"]["since"]))
             except LookupError:
                 a["gate_note_key"] = None  # try again next poll
+        a["handoff_late"] = f"{repo}-{num}" in late
         a["design_lead_held"] = key in held  # handed to the Design Lead by peer message (bin/design-lead ask)
         if a["design_lead_held"]:
             a["stalled"] = False
@@ -1401,6 +1418,8 @@ def events(prev, cur):
                        "label": sorted(new_pass)[0], "awaiting_ux_review": QC_DONE in labels and MERGE_READY not in labels})
         if a.get("design_ready") and not o.get("design_ready"):
             ev.append({"type": "design_ready", "agent": k, "name": a["workspace"], "workspace_id": a["workspace_id"], "tab_id": a.get("tab_id")})
+        if a.get("handoff_late") and not o.get("handoff_late"):
+            ev.append({"type": "handoff_late", "agent": k, "workspace": a.get("workspace")})
         if a["merged"] and not o.get("merged"):
             ev.append({"type": "pr_merged", "agent": k, "pr": a["pr"]["url"]})
         if a["stalled"] and not o.get("stalled"):
@@ -1422,6 +1441,9 @@ def events(prev, cur):
                        "reason": a["paused"].get("reason"), "self_managed": True,
                        "owner": (CFG.get("repo_manager") or {}).get(a["repo"]),
                        **{x: reply.get(x) for x in ("kind", "detail", "url")}})
+        if a.get("handoff_late") and not ps.get(k, {}).get("handoff_late"):
+            ev.append({"type": "handoff_late", "quiet": True, "agent": k, "workspace": a.get("workspace"), "self_managed": True,
+                       "owner": (CFG.get("repo_manager") or {}).get(a["repo"])})
         if a.get("stalled_long") and not ps.get(k, {}).get("stalled_long"):
             ev.append({"type": "stalled_long", "quiet": True, "agent": k, "workspace": a.get("workspace"),
                        "why": a["idle_reason"], "detail": a.get("git_hold"), "idle_hours": a["idle_hours"],

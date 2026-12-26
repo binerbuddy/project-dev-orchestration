@@ -100,6 +100,22 @@ A line in a merge plan, a comment, or STATUS.md isn't enough; in a merge plan, f
 **Offered to the human:** a PR counts as offered only when it has its label (`QC complete - ready to review`, or `Ready for Merge`), is in the merge
 plan, and shows in `pdo waits list`. The label goes on only after review and QC. A review that must wait shows there with "not yet" and why.
 
+## Fresh start and handoff
+
+Your handoff is a file of your own in the private fleet folder, never in a repo: `pdo handoff path` prints its place. After a
+`/clear` or a summary, read it first. Keep its two tables right during the day, not only at the end:
+
+- `## Open promises`: `| id | to | what | who has it | due | waits id |`, a line for each thing that you owe to somebody. Change the line when a
+  promise is made, kept, or dropped. `pdo promises` lists everyone's.
+- `## Session jobs`: `| what | when | until | prompt |`, your CronCreate jobs and loops.
+
+When the engine writes "Fresh start (<code>)", bring the file up to date, put the code in it, and answer with one line: `HANDOFF-READY <code>`. The engine checks
+the file, clears the session, and starts your role again. If a merge, a deployment, or a question to the human is under way, answer
+`NOT-NOW <HH:MM> <reason>` instead. After a fresh start: session jobs survive a `/clear`, so list them with CronList, compare them with your
+table, and make only one that is missing; then answer with the line that the engine asks for. Never send `/clear` to yourself or to another agent.
+
+Once a day the engine may name open PRs that nobody was told about (`pdo waits untold --project <project>`): label, plan, or close each one.
+
 ## Rules
 
 - Never type into a tab with a question pending (`herdr pane read`: "Enter to select", "Do you want

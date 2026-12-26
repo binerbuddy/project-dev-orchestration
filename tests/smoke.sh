@@ -859,6 +859,8 @@ eq "handoff: every case" "$(grep -c '^ok' <<<"$out") $(grep -v '^ok' <<<"$out")"
 # --- a fresh start, with a made-up lead ---
 out="$(python3 -B "$BIN/../tests/refresh.py" "$BIN/.." "$T" 2>&1)"
 eq "refresh: every case" "$(grep -c '^ok' <<<"$out") $(grep -v '^ok' <<<"$out")" "45 "
+out="$(python3 -B "$BIN/../tests/reminder.py" "$BIN/.." "$T" 2>&1)"
+eq "reminder: every case" "$(grep -c '^ok' <<<"$out") $(grep -v '^ok' <<<"$out")" "43 "
 
 # --- fleet: two more projects in their own config dir and state dir ---
 FC="$T/fleet-cfg" FS="$T/fleet-state"
@@ -2249,6 +2251,39 @@ echo broken >"$NWK"
 eq "new-work: a file that can't be read counts as paused, and restore clears it" "$("$BIN/new-work" status --json | jq .paused) $(PDO_GATE_DIR="$T/gate-nw" "$BIN/mem-gate" reserve --project acme --agent a >/dev/null 2>&1; echo $?) $(nw CEO restore --json | jq .paused)" "true 4 false"
 outside() { rm -f "$T/astab/out2"; setsid -f bash -c 'sleep 0.3; "$@" >"$0.tmp" 2>&1; mv "$0.tmp" "$0"' "$T/astab/out2" "$@" </dev/null >/dev/null 2>&1
   for _ in $(seq 100); do [[ -f "$T/astab/out2" ]] && break; sleep 0.1; done; cat "$T/astab/out2"; }
+# open PRs that nobody was told about: found by fleet, listed by waits, and told to the Repo Manager once a day, with a number only
+eq "untold: no draft, no waiting label, no agent at work" "$(python3 -B - "$BIN" "$T" <<'EOF'
+import importlib.machinery, importlib.util, json, os, sys
+sys.path.insert(0, sys.argv[1]); l = importlib.machinery.SourceFileLoader("fl", sys.argv[1] + "/fleet"); m = importlib.util.module_from_spec(importlib.util.spec_from_loader("fl", l)); l.exec_module(m)
+d = sys.argv[2] + "/untold/agents"; os.makedirs(d)
+def agent(n, **k): json.dump(dict({"repo": "widget", "number": n, "branch": f"b{n}"}, **k), open(f"{d}/widget-{n}.json", "w"))
+agent(3, hibernated_at=1); agent(4, hibernated_at=1, closed_out=True); agent(5, closed_out=True); agent(6, closed_out=True, paused={"reason": "question"})
+pr = lambda n, *labels, draft=False: {"number": n, "url": "u", "draft": draft, "labels": list(labels), "branch": f"b{n}"}
+prs = [pr(1), pr(2, draft=True), pr(3), pr(4), pr(5), pr(6), pr(7, "ready for QC"), pr(8, "awaiting-decision"), pr(9, "on-hold"), pr(10, "needs-human"), pr(11, "bug")]
+cfg = {"project": "acme", "org": "acme", "state_dir": sys.argv[2] + "/untold", "repo_root": {"widget": "x", "lib": "y"}, "repo_manager": {}, "manager": "Lead", "primary_repo": "widget", "label_qc_ready": "ready for QC"}
+print([x["ref"].split("#")[1] for x in m.untold_prs(cfg, {("acme", "widget"): {"prs": prs}, ("acme", "lib"): None}, {"widget#5"})])
+EOF
+)" "['1', '4', '11']"
+cat >"$T/owners" <<'EOF'
+import importlib.machinery, importlib.util, json, os, sys
+sys.path.insert(0, sys.argv[1]); l = importlib.machinery.SourceFileLoader("w", sys.argv[1] + "/waits"); m = importlib.util.module_from_spec(importlib.util.spec_from_loader("w", l)); l.exec_module(m)
+sent, F = [], os.environ["PDO_FLEET_DIR"]
+row = lambda p, n, who, main=True: {"project": p, "ref": f"acme/{n}", "url": "u", "owner": who, "main": main}
+json.dump({"untold": [row("other", "a#1", "Two", False), row("acme", "a#1", "One"), row("acme", "a#2", "One"), row("acme", "a#3", "One"), row("other", "b#4", "Two"), row("other", "b#5", None)]}, open(F + "/waiting.json", "w"))
+m.from_plans = lambda e: ([], {"acme/a#3": "wait"}); m.gather = lambda: []
+busy = {"Two"}
+m.pdo_herdr.slots = lambda: [{"name": n, "pane_id": n, "layout": "tab", "status": "working" if n in busy else "idle", "agent": {"agent": "claude"}} for n in ("One", "Two")]
+m.pdo_herdr.question_pending = lambda s: False
+m.pdo_herdr.call = lambda *a: sent.append((a[2], a[3])) or {}
+m.tell_owners(); m.tell_owners(); first = [(w, t.split(" of yours")[0]) for w, t in sent]; busy.clear(); m.tell_owners(); m.tell_owners()
+print(first, [w for w, _ in sent], "a#" in str(sent), "no merge plan yet" in sent[0][1])
+EOF
+eq "untold: each Repo Manager once a day, when idle; a repo of two projects counts once" "$(mkdir -p "$T/own"; PDO_FLEET_DIR="$T/own" python3 -B "$T/owners" "$BIN")" "[('One', 'From the engine: 2 open PRs')] ['One', 'Two'] False True"
+eq "handoff path: a lead's, a builder's, and a tab that isn't known" "$(as_tab "$RM" "$BIN/handoff" path | sed 's|.*/handoffs/||') $("$BIN/handoff" path "widget-92 other" | sed 's|.*/handoffs/||') $("$BIN/handoff" path >/dev/null 2>&1; echo $?)" "$(tr 'A-Z' 'a-z' <<<"$RM" | sed 's/[^a-z0-9]\+/-/g; s/-$//').md widget-92.md 1"
+# the reminder: who may switch it on, and that nothing is left behind when it's off
+eq "reminder: nobody at first; refused to an agent that isn't a lead" "$("$BIN/reminder" status --json | jq -c '[.on, .percent]') $(as_tab "widget-92 other" "$BIN/reminder" on all >/dev/null; echo $?) $([[ -e "$PDO_FLEET_DIR/reminder.json" ]] && echo there)" "[[],85] 3 "
+eq "reminder: a lead switches a lead and the builders on, and off again" "$(as_tab CEO "$BIN/reminder" on "$RM" >/dev/null; as_tab CEO "$BIN/reminder" on builders --json | jq -c .on; as_tab CEO "$BIN/reminder" off all >/dev/null; [[ -e "$PDO_FLEET_DIR/reminder.json" ]] && echo there)" "[\"$RM\",\"builders\"]"
+eq "reminder: wrong values change nothing" "$(for x in "on nobody-known" "percent 20" "percent x" "skip rel/path" "on"; do as_tab CEO "$BIN/reminder" $x >/dev/null 2>&1; printf '%s ' $?; done; [[ -e "$PDO_FLEET_DIR/reminder.json" ]] && echo there)" "2 2 2 2 2 "
 # a fresh start for the leads: the command around bin/pdo_refresh.py, and quiet windows
 eq "team-refresh --on: refused to an agent that isn't a lead, and to a session nobody knows" "$(nw() { as_tab "$1" "$BIN/team-refresh" "${@:2}"; }; nw "widget-92 other" --on "$RM" >/dev/null; echo $?; nw nobody --on "$RM" >/dev/null; echo $?; "$BIN/team-refresh" --status --json | jq '[.leads[] | select(.on)] | length')" "3
 3
@@ -2681,6 +2716,7 @@ rm -f "$WD/d/waits-daily.json"; eq "waits daily: ... and alone when nothing else
 echo "no table" >"$PH/bad.md"; touch -d '30 hours ago' "$PH/acme-lead.md"
 eq "promises: a file with a mistake and an old one are named" "$(pr --json | jq -c '[.files[] | [.lead, (.why | .[0:22])]]')" '[["acme-lead","last written 30 hours "],["bad","there must be exactly "]]'
 rm -f "$PH/acme-lead.md" "$WD/d/waits-daily.json"; eq "waits daily: a file that can't be read is said, too" "$(dy 8 idle no 0)" 'From the engine: 0 promises are due today or overdue (some handoff files couldn'"'"'t be read). Run `pdo promises`.'
+echo "my notes" >"$PH/widget-92.md"; eq "promises: a builder's notes aren't a lead's file" "$(pr --json | jq -c .files)" "[]"; rm "$PH/widget-92.md"
 rm -rf "$PH" "$WD/d/waits-daily.json"; eq "waits daily: no promises, no line" "$(dy 8 idle no 0)" ""
 
 cp "$T/rem-tabs.json" "$T/rem-tabs.keep"; cp "$T/rem-agents.json" "$T/rem-agents.keep"

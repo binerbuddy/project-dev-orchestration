@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# handoff-hook: the pdo plugin's Claude Code hook (hooks/hooks.json). It runs in every session that loads the plugin, so the common case is cheap:
+# nobody is switched on, or this session was looked at less than 2 minutes ago. The rest is in bin/reminder. It never blocks, and always ends with 0.
+D="${PDO_FLEET_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/pdo-fleet}"
+[[ -f "$D/reminder.json" ]] || exec cat >/dev/null
+IFS= read -r -d '' -N 1500 HEAD
+if [[ "$HEAD" == *'"hook_event_name":"PostToolUse"'* ]]; then
+  [[ "$HEAD" != *'"agent_id":"'* ]] || exec cat >/dev/null   # a helper agent's call says nothing about this session
+  if [[ "$HEAD" =~ \"session_id\":\"([0-9a-f-]{36})\" ]] && read -r AT 2>/dev/null <"$D/reminder/${BASH_REMATCH[1]}.look" \
+     && [[ "$AT" =~ ^[0-9]{1,12}$ ]] && (( EPOCHSECONDS - AT < 120 )); then exec cat >/dev/null; fi
+fi
+{ printf %s "$HEAD"; cat; } | python3 "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/reminder" hook 2>/dev/null
+exit 0

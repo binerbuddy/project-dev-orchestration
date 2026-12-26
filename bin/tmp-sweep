@@ -156,8 +156,8 @@ def owners():
             wt = meta.get("worktree")
             done = meta.get("closed_out") and meta.get("hibernated_at") and not meta.get("keep_open") and not meta.get("paused") \
                 and (meta.get("done_tracking") or (wt and not os.path.exists(wt)))
-            agents |= pdo_config.scratch_names(sid)
-            for n in pdo_config.scratch_names(sid):
+            agents |= {x for s in [sid, *(meta.get("earlier_sessions") or [])] for x in pdo_config.scratch_names(s)}
+            for n in {x for s in [sid, *(meta.get("earlier_sessions") or [])] for x in pdo_config.scratch_names(s)}:  # a /clear leaves the older folders behind
                 (finished if done else kept)[n] = who
     for sid in pdo_loops.session_starts():
         for n in pdo_config.scratch_names(sid):

@@ -900,6 +900,16 @@ its memory:
   a question on screen, or a person's unsent draft: no `/clear`, nothing lost. `--install-timer` adds a
   systemd user timer that runs `--all --if-idle --min-hours 20` hourly, so each lead is refreshed about once
   a day at its first idle moment; `--remove-timer` takes it out.
+- **The CEO and the Repo Managers** get the same with `--leads`, once `--on NAME` has named them: at 70 percent of the size at which the session is summarized, or
+  after 20 hours, one at a time. The handoff is `<fleet folder>/handoffs/<lead>.md` (10 versions kept), with the tables "Open promises" and
+  "Session jobs"; the engine checks it before `/clear`. A lead that works, has a question, unsent text, a helper, a background command, or a job
+  due within 30 minutes is left alone, and so is everyone in a quiet window (`pdo quiet`). `--install-timer --leads` is a timer of its own.
+- **The reminder** (`pdo reminder`, and the plugin's hook in `hooks/`) tells an agent once, at 85 percent, to write its handoff, and to read it after a summary. It
+  names nobody at first. Its percentage and that of `pdo fleet --teams` are of the size at which the session is summarized, so they are higher than the
+  one in Claude Code's status line: 100 there is the model's usable window, and a summary comes at about 92. If no handoff follows in 30 minutes,
+  the watcher reports `handoff_late` to the agent's lead, and the daily check gives the CEO the number.
+- **`/clear` and a builder's record.** The watcher follows a builder's session over a `/clear` (`session_id`, and the older ones in `earlier_sessions`), so pausing,
+  resuming, and its questions keep working.
 - **Fleet.** Every project has `kind` (`full` or `special`). A special team's `special` holds its repo, its
   open `LABEL_NEEDS_HUMAN` issues (count and list; also in "waiting on you") and `status_file` (`updated_at`,
   `age_hours` from its last commit, else its mtime, and `uncommitted_changes`).

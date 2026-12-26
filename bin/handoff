@@ -1,0 +1,38 @@
+#!/usr/bin/env python3
+"""handoff — where an agent's private handoff file is.
+
+Usage: handoff path [NAME]    print the place of the file: this tab's own, or that of the tab NAME
+
+The file is <fleet folder>/handoffs/<lead>.md, or <repo>-<n>.md for the agent of an issue. It is private to this machine and never belongs in a repo.
+Exit: 0 printed, 1 this tab's name isn't certain (give NAME), 2 a wrong call.
+"""
+import os
+import sys
+
+sys.dont_write_bytecode = True  # keep the engine checkout free of __pycache__
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import pdo_handoff  # noqa: E402
+import pdo_herdr  # noqa: E402
+
+
+def main():
+    if sys.argv[1:2] in (["-h"], ["--help"]):
+        print(__doc__.strip())
+        return 0
+    if len(sys.argv) not in (2, 3) or sys.argv[1] != "path":
+        print("handoff: use `handoff path [NAME]`", file=sys.stderr)
+        return 2
+    name = sys.argv[2] if len(sys.argv) == 3 else pdo_herdr.caller()
+    if not name:
+        print("handoff: this tab's name isn't certain; give it: handoff path \"<tab name>\"", file=sys.stderr)
+        return 1
+    try:
+        print(pdo_handoff.path_for(name))
+    except ValueError as e:
+        print(f"handoff: {e}", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

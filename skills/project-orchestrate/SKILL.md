@@ -32,6 +32,10 @@ the default branch.
 Detailed event handling: `references/events.md`. Read it on any tick that has events other than
 `first_run`/`heartbeat`.
 
+**Handoff.** Your handoff is a private file outside the repo; `pdo handoff path` prints its place. When the engine says that your session
+is nearly full, write it at once (what you are doing, what is decided, what is open, what you must not do; no keys), then carry on. After a summary or a `/clear`,
+read it first.
+
 ## 1. Snapshot
 
 Run `pdo watch --project <p>` and read its JSON: `events`, `agents` (per command agent: status,
@@ -48,7 +52,7 @@ Per event, act as `references/events.md` says. Summary: `urgent` → spawn now (
 `slot_freed` / `new_claude_work_this` → step 3; `design_ready` → close the design agent's tab and spawn
 the build; `pr_conflict` → nothing (step 2b); `pr_cap_reached` → report once; `qc_feedback` /
 `qc_complete` → resume the owning agent; `pr_merged` → check the issue and card; `stalled` → read the
-tail, nudge once or report; `stalled_long` → nudge once if it waits on nothing, and tell the manager; `agent_gone` → report; `usage_ceiling` → stop spawning, report;
+tail, nudge once or report; `stalled_long` → nudge once if it waits on nothing, and tell the manager; `handoff_late` (told 30 minutes ago to write its handoff, and didn't) → ask it once, when it's idle; `agent_gone` → report; `usage_ceiling` → stop spawning, report;
 `reply_arrived` → resume it now if a slot is free, else it waits in `resume_queue` (step 3);
 `paused` / `closed_out` / `hibernated` / `hibernate_failed` / `event_hook_failed` / `claim_released` / hook events marked
 quiet → one informational line (close-out and the watcher's release take the claim label off; a hibernated

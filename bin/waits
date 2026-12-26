@@ -13,6 +13,8 @@ merge join the same list by themselves.
   waits done <id>                        it was answered or done  [--if-revision R] [--request UUID]
   waits drop <id> --why T                it isn't needed any more
   waits daily                            tell the CEO how many are urgent (the timer runs this)
+  waits untold [--json] [--project P]    open PRs that nobody was told about: no draft, no waiting label, no agent at work, and in no merge
+                                         plan. The daily check gives each Repo Manager its number, never the human
   waits --install-timer | --remove-timer | --timer-status      every day from 8:00
 
 An entry is a request, never an answer: it clears no gate and approves nothing. It ends by itself when the PR or issue it is
@@ -652,6 +654,54 @@ def ceo_slot():
     return next((x for x in pdo_herdr.slots() if ws and x.get("workspace_id") == ws.get("workspace_id") and (x.get("agent") or {}).get("agent") == "claude"), None)
 
 
+def untold(project=None):
+    """[{project, ref, url, opened, owner, plan}] of the last read; plan: whether the project has a merge plan at all."""
+    planned = from_plans([])[1]
+    told = {r for x in gather() for r in x["about"]}
+    mp, out, seen = load("merge-plan"), [], set()
+    for x in sorted(read("waiting.json", {}).get("untold") or [], key=lambda x: not x["main"]):  # a repo of two projects: the one whose main repo it is
+        if x["ref"] not in planned and x["ref"] not in told and x["ref"] not in seen:
+            seen.add(x["ref"])
+            if project not in (None, x["project"]):
+                continue
+            cfg = pdo_config.cached_load(x["project"])
+            out.append(dict(x, plan=bool(cfg) and os.path.exists(mp.path_of(cfg, "plan"))))
+    return out
+
+
+def cmd_untold(a):
+    rows = untold(a.project)
+    if a.json:
+        print(json.dumps({"at": read("waiting.json", {}).get("at"), "untold": rows}, indent=1))
+        return
+    for x in rows:
+        print(f"{x['ref']}  {x['url']}  ({x['owner'] or 'no Repo Manager'}{'' if x['plan'] else '; the project has no merge plan'})")
+    print("" if rows else "no open PR that nobody was told about", end="" if rows else "\n")
+
+
+def tell_owners():
+    """Once a day, one fixed line with a number to each Repo Manager who has such PRs. One who is busy is tried again with the next run, until 10:00."""
+    today, st = datetime.date.today().isoformat(), read("waits-owners.json", {})
+    if st.get("day") != today:
+        left = {}
+        for x in untold():
+            if x["owner"]:
+                n = left.setdefault(x["owner"], {"n": 0, "project": x["project"], "plan": x["plan"]})
+                n["n"] += 1
+        st = {"day": today, "left": left, "told": {}}
+    snap = pdo_herdr.slots() if st["left"] else []
+    for who, n in list(st["left"].items()):
+        slot = pdo_herdr.find(who, snap)
+        if not slot or (slot.get("agent") or {}).get("agent") != "claude" or slot.get("status") not in ("idle", "done") or pdo_herdr.question_pending(slot):
+            continue
+        line = f"From the engine: {n['n']} open PR{'s' if n['n'] != 1 else ''} of yours {'have' if n['n'] != 1 else 'has'} no waiting label, no agent at work, and no place in a merge plan, so nobody was told." + \
+            ("" if n["plan"] else " The project has no merge plan yet.") + f" Run `pdo waits untold --project {n['project']}` and label, plan, or close each one."
+        if pdo_herdr.call("agent", "prompt", slot["pane_id"], line) is not None:
+            st["told"][who] = st["left"].pop(who)["n"]
+            log("owner", who=who, count=st["told"][who])
+    pdo_config.write_atomic(path("waits-owners.json"), st)
+
+
 def cmd_daily(a):
     """Once a day, one fixed line to the CEO, with a number and a command: no text of an entry goes into a tab."""
     with lock("waits-daily.lock", wait=False) as mine:
@@ -659,15 +709,24 @@ def cmd_daily(a):
             return
         today, last = datetime.date.today().isoformat(), read("waits-daily.json", {})
         if last.get("day") == today:
+            with contextlib.suppress(Exception):
+                tell_owners()
             print("waits: already reported today")
             return
         a.refresh, a.cached, a.urgent, a.project = True, False, True, None
         d = build(a)
         n, bad = len(d["items"]), bool(d["errors"])
+        with contextlib.suppress(Exception):  # what waits on the human is told in any case
+            tell_owners()
         try:
             owed = pdo_handoff.due_line()
         except Exception:  # whatever is wrong with the handoffs, what waits on the human is still told
             owed = "The promises couldn't be read. Run `pdo promises`."
+        with contextlib.suppress(Exception):
+            r = subprocess.run([os.path.join(os.path.dirname(os.path.realpath(__file__)), "reminder"), "status", "--json"], capture_output=True, text=True, timeout=30)
+            slow = len(json.loads(r.stdout)["late"])
+            if slow:
+                owed = " ".join(x for x in (owed, f"{slow} agent{'s' if slow != 1 else ''} wrote no handoff after the reminder. Run `pdo reminder status`.") if x)
         if not n and not bad and not owed:
             pdo_config.write_atomic(path("waits-daily.json"), {"day": today, "count": 0, "told": "nobody: nothing is urgent"})
             print("waits: nothing is urgent")
@@ -733,7 +792,7 @@ def main():
     for w in ("install", "remove"):
         t.add_argument(f"--{w}-timer", dest="timer", action="store_const", const=w)
     t.add_argument("--timer-status", dest="timer", action="store_const", const="status")
-    ap.add_argument("action", nargs="?", default="list", choices=("list", "add", "edit", "pin", "unpin", "done", "drop", "daily"))
+    ap.add_argument("action", nargs="?", default="list", choices=("list", "add", "edit", "pin", "unpin", "done", "drop", "daily", "untold"))
     ap.add_argument("id", nargs="?")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--project")
@@ -761,7 +820,7 @@ def main():
             return timer(a.timer)
         if (a.action in ("edit", "pin", "unpin", "done", "drop")) != bool(a.id):
             raise Stop(2, f"{a.action} takes {'an id' if not a.id else 'no id'}")
-        return {"list": cmd_list, "add": cmd_add, "edit": cmd_edit, "pin": cmd_pin, "unpin": cmd_pin, "done": cmd_end, "drop": cmd_end, "daily": cmd_daily}[a.action](a)
+        return {"list": cmd_list, "add": cmd_add, "edit": cmd_edit, "pin": cmd_pin, "unpin": cmd_pin, "done": cmd_end, "drop": cmd_end, "daily": cmd_daily, "untold": cmd_untold}[a.action](a)
     except Stop as e:
         print(f"waits: {e}", file=sys.stderr)
         return e.code

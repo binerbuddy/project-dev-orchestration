@@ -71,6 +71,10 @@ a reminder that the phase-9 triage gates are waived. Use your tool's working-mem
 `notepad_write_working`), otherwise a file in the scratchpad. This run is long and autonomous: after any context
 compaction, read the note before continuing, so the waivers and phase position survive summarization.
 
+**Handoff.** Your handoff is a private file outside the repo; `pdo handoff path` prints its place. When the engine says that your session
+is nearly full, write it at once (what you are doing, what is decided, what is open, what you must not do; no keys), then carry on. After a summary or a `/clear`,
+read it first.
+
 ## 1. Intake
 
 Ask the user what the new feature or bug fix entails: expected behaviour, affected screens/areas, and (for bugs)
