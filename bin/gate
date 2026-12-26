@@ -445,10 +445,11 @@ def main():
                         "notified_at": None, "cleared_at": None, "desk": a.desk, "questions": questions, "brief": brief}
         meta.pop("question_brief", None)
         meta.pop("done_tracking", None)  # finished with an earlier PR, it has work left again
-        stated(cfg, meta, a)
+        agent = os.path.exists(meta_file)
+        if agent:
+            stated(cfg, meta, a)
         if pdo_config.notify(cfg, f"{meta.get('name') or f'{a.repo}#{a.number}'}: {what}", a.name, brief["link"]):
             meta["gate"]["notified_at"] = int(time.time())
-        agent = os.path.exists(meta_file)
         if agent:
             write_meta(meta_file, meta)
         else:  # no agent asks this: keep the questions and the brief as a label-only gate's, where fleet finds them
