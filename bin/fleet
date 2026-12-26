@@ -469,10 +469,11 @@ def card_field(build):
     """What a dashboard needs to answer a gate or a review with `pdo answer-card`: answer_card (see `pdo questions`), and for a review what to look at."""
     try:
         c = build()
+        field = pdo_card.field(c)
     except Exception as e:  # noqa: BLE001 - then it isn't answered there, and the list still comes
         warn(f"a card can't be read: {type(e).__name__}: {e}")
-        c = None
-    out = {"answer_card": pdo_card.field(c)}
+        c = field = None
+    out = {"answer_card": field}
     if c and c["kind"] != "review":
         out["questions"] = c["questions"]
     elif c:

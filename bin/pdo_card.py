@@ -148,7 +148,7 @@ def visibility(repo):
     t = trial()
     if t is not None:
         return (t.get("repos") or {}).get(repo)
-    c = read(os.path.join(box().dir, "visibility.json"), {}) or {}
+    c = read(os.path.join(folder(), "visibility.json"), {}) or {}
     v = c.get(repo) or {}
     return v.get("visibility") if time.time() - v.get("checked_at", 0) < 86400 else None
 
@@ -157,9 +157,27 @@ _BOX = {}
 
 
 def box():
+    """The inbox's readers of GitHub and of our repo names, without an inbox: they work where no intake runs, and keep their file in folder()."""
     if "box" not in _BOX:
-        _BOX["box"] = mod("inbox").Inbox()
+        ib = mod("inbox")
+        b = _BOX["box"] = ib.Inbox.__new__(ib.Inbox)
+        b.dir, b.trial, b.idx = folder(), trial(), ib.index()
+        b.teams = [dict(t, repos_full=[f"{t['org']}/{r}" for r in t["repos"]]) for t in b.idx["teams"] if t.get("org")]
+        b.repos = {r: None for r in b.trial["repos"]} if b.trial else {}
+        for t in b.teams:
+            for r in t["repos_full"]:
+                b.repos.setdefault(r, t)
+        os.makedirs(b.dir, exist_ok=True)
     return _BOX["box"]
+
+
+def refresh_visibility():
+    """Keep in mind which repos are public, a few per run and each twice a day, so that a page can say it before the human answers."""
+    if trial() is not None:
+        return
+    have = read(os.path.join(folder(), "visibility.json"), {}) or {}
+    for repo in [r for r in sorted(box().repos) if time.time() - (have.get(r) or {}).get("checked_at", 0) > 43200][:5]:
+        box().look(repo)
 
 
 def slots(fresh=False):
@@ -535,6 +553,8 @@ def check_text(card, rec, vis, labels):
     if vis == "public":
         if any(l.lower() == "security" for l in labels) or card.get("security"):
             raise no("this card is about security, and the repo is public")
+        if box().idx["errors"]:
+            raise no("a project's config can't be read, so it isn't certain that the text names nothing private")
         try:
             ib.check_public(_W(), rec["issue"].split("#")[0], re.sub(MARK, "", body))
         except ib.Stop as e:
@@ -872,6 +892,10 @@ def tick():
         except Exception as e:  # noqa: BLE001 - one bad record must not hold up the others
             bad += 1
             print(f"answered: {rec['id']}: {type(e).__name__}: {e}", file=sys.stderr)
+    try:
+        refresh_visibility()
+    except Exception as e:  # noqa: BLE001 - the answers are what matters
+        print(f"answered: which repos are public can't be read: {type(e).__name__}", file=sys.stderr)
     return 1 if bad else 0
 
 

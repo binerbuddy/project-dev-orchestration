@@ -567,8 +567,9 @@ def build(a, raw=False):
     for x in rows:
         try:
             card = load_card().item_card(x, latest)
+            field = load_card().field(card)
         except Exception as e:  # noqa: BLE001 - then it isn't answered on a page, and the list still comes
-            card = None
+            card = field = None
             errors.append({"source": "answer-card", "project": x["project"], "error": f"whether a page may answer {x['id']} can't be read ({type(e).__name__})", "last_ok": None})
         if card and card["complete"] and not card.get("asks"):
             continue  # answered on a dashboard: `pdo answered` has it
@@ -585,7 +586,7 @@ def build(a, raw=False):
                     "blocks_nothing": x["blocks_nothing"],
                     "minutes": x["minutes"], "steps": x["steps"], "due": x["due"], "since": x["since"], "since_kind": x["since_kind"],
                     "opened": x["opened"], "over_a_day": over, "due_soon": soon, "urgent": not x.get("covered_by") and (group == 1 or soon), "covered_by": x.get("covered_by"), "card": x.get("card"), "covering": x.get("covering") or [], "agent_asks": x.get("agent_asks"), "pinned": pinned, "waits_for": x["waits_for"] and shown(x["waits_for"]),
-                    "sources": sorted(x["sources"]), "by": x["by"], "can_finish": bool(x["entry"]), "answer_card": load_card().field(card) if card else None, "review": (card or {}).get("review"), "revision": revision(x["entry"]) if x["entry"] else None})
+                    "sources": sorted(x["sources"]), "by": x["by"], "can_finish": bool(x["entry"]), "answer_card": field, "review": (card or {}).get("review"), "revision": revision(x["entry"]) if x["entry"] else None})
     if a.project:
         out = [x for x in out if x["project"] == a.project]
         later, team_has = ({k: v for k, v in d.items() if k == a.project} for d in (later, team_has))

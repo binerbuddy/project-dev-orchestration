@@ -253,10 +253,11 @@ def collect(only=None, slots=None, now=None, only_repo=None):
         if cfg and r["repo"]:  # the page's answer: the same questions, in the same order, as `answer-card` counts them
             try:
                 card = pdo_card.ask_card(cfg, r["repo"], r["issue"], held=pdo_config.held_entry(r["repo"], r["issue"], r["project"])[1])
+                field = pdo_card.field(card)
             except Exception as e:  # noqa: BLE001 - then it is answered in its tab, and the list still comes
                 card = {"error": type(e).__name__}
             if card and "error" not in card and [q["question"] for q in card["questions"]] == [q["question"] for q in r["questions"]]:
-                r["questions"], r["answer_card"], r["answered"] = card["questions"], pdo_card.field(card), card["complete"] and not card.get("asks")
+                r["questions"], r["answer_card"], r["answered"] = card["questions"], field, card["complete"] and not card.get("asks")
             else:
                 r["answer_card"] = dict(NOT_HERE, why_not="It can't be read what is asked, so answer it in its tab.")
         else:
