@@ -842,6 +842,10 @@ out="$("$BIN/qc-fixture-push" 6 "$T/sample.acme" --repo docs 2>&1)"; has "per-re
 out="$(PDO_STATE_DIR="$T/ctx-state" python3 -B "$BIN/../tests/context.py" "$BIN/.." "$T" 2>&1)"
 eq "context: every case" "$(grep -c '^ok' <<<"$out") $(grep -v '^ok' <<<"$out")" "17 "
 
+# --- handoff files, and what a session still has open ---
+out="$(python3 -B "$BIN/../tests/handoff.py" "$BIN/.." "$T" 2>&1)"
+eq "handoff: every case" "$(grep -c '^ok' <<<"$out") $(grep -v '^ok' <<<"$out")" "33 "
+
 # --- fleet: two more projects in their own config dir and state dir ---
 FC="$T/fleet-cfg" FS="$T/fleet-state"
 mkdir -p "$FC/projects" "$FS/agents" "$FS/inbox"
