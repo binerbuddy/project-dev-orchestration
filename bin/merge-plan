@@ -213,6 +213,8 @@ def validate(cfg, raw):
                     raise PlanError(f"{k}: tested commit must be the full 40-character commit id")
                 t = {"commit": t["commit"], "what": text_field(t, "what", f"{k} tested", 200, True),
                      "by": text_field(t, "by", f"{k} tested", 100, True), "reviewed_by": text_field(t, "reviewed_by", f"{k} tested", 100, True)}
+                if t["by"].strip().lower() == t["reviewed_by"].strip().lower():
+                    raise PlanError(f"{k}: tested by and reviewed_by must be two different names")
             nh = p.get("needs_human")
             if nh is not None:
                 known(nh, ("what", "kind", "minutes", "steps", "due", "blocks", "part_of"), f"{k} needs_human")

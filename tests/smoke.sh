@@ -2313,6 +2313,34 @@ PY
 eq "inbox: a decision that was shown the wrong repo comes back, isn't handed out, and keeps its text and priority" "$(ib next | jq -c .report) $(row p '[.state,.pick_needed,[.outcome.question.targets[].repo],.decision.text,.decision.priority]')" 'null ["question",true,["zeta/vault","acme/widget"],"P2, take it out","P2"]'
 Q="$(row p .outcome.question.id | tr -d '"')"
 eq "inbox: ... an answer without a pick is refused; with one, the earlier words hold, for that repo only" "$(dc p file $V,$W --question "$Q" | jq -r .reason) $(dc p file $V,$W --repo zeta/vault --question "$Q" | jq -r .result) $(ib next | jq -c '[.decision.kind,.decision.text,.decision.repo,.decision.priority,.earlier_instructions]') $(fl p 1 acme/widget One x | jq -r .result) $(lastlog .id) $(fl p 1 zeta/vault One x | jq -r .result)" 'repo recorded ["instruct","P2, take it out","zeta/vault","P2",[]] question "p" issue'
+# several Repo lines, and lines in other forms
+fin p; new p "widget-1 x" <<<$'Repo: foo/bar\nRepo: foo/baz\n\n## One\nText.'
+eq "inbox: several Repo lines that no project has: file needs a pick too" "$(row p '[.pick_needed,(.named|length)]') $(dc p file $W | jq -r .reason)" '[true,2] repo'
+new p "widget-1 x" <<<$'## One\nRepo: zeta/vault\n\n## Two\nRepo: acme/site\n\n## Three\nText.'
+eq "inbox: several known Repo lines: no pick, and all are shown" "$(now p)" '[["zeta/vault","acme/site","acme/widget"],["zeta/vault","acme/site"],false,null]'
+echo "file them" | dc p instruct $V,$S,$W >/dev/null; ib next >/dev/null
+eq "inbox: ... each defect goes only to its own repo, and none to the sender's" "$(fl p 1 acme/widget One x | jq -r .result) $(fl p 1 acme/site One x | jq -r .result) $(fl p 1 zeta/vault One x | jq -r .result) $(fl p 2 zeta/vault Two x | jq -r .result) $(fl p 3 acme/widget Three x | jq -r .result) $(fl p 3 zeta/vault Three x | jq -r .result)" "question question issue question question issue"
+i=0; for l in 'https://github.com/zeta/vault' '[zeta/vault](https://github.com/zeta/vault)' '<https://github.com/zeta/vault.git>' '`vault`, see below' '**zeta/vault**'; do
+  fin p; new p "widget-1 x" <<<"Repo: $l"$'\n\n## One\nText.'; [[ "$(now p)" == '[["zeta/vault","acme/widget"],["zeta/vault"],true,null]' ]] && i=$((i + 1)) || bad "inbox Repo line: $l" "$(now p)"; done
+for l in 'https://example.com/zeta/vault' '???' ''; do
+  fin p; new p "widget-1 x" <<<"Repo: $l"$'\n\n## One\nText.'; [[ "$(now p)" == '[["acme/widget"],[null],true,null]' ]] && i=$((i + 1)) || bad "inbox Repo line: $l" "$(now p)"; done
+eq "inbox list: a Repo line as a link, in bold, or in code is read; one that can't be read counts as unknown" "$i" 8
+fin p; new p "Repo Manager (acme)" <<<$'Repos: widget (main), and zeta/vault, found today\n\n## One\nText.'
+eq "inbox list: two repos in one line" "$(row p '[.named[].repo]')" '["acme/widget","zeta/vault"]'
+# a decision made with an older version, for a repo that no project has
+old() { python3 - "$IB/in/.decisions/reports/p.json" "$(rv p)" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1])); d["revision"] = sys.argv[2]; d["decision"].pop("bound", None); json.dump(d, open(sys.argv[1], "w"))
+PY
+}
+fin p; new p "widget-1 x" <<<$'## One\nText.'; dc p file $W >/dev/null; rp p "widget-1 x" <<<$'Repo: foo/bar\n\n## One\nText.'; old
+eq "inbox: an older decision for a repo that no project has comes back too" "$(ib next | jq -c .report) $(row p '[.state,.pick_needed]')" 'null ["question",true]'
+fin p; new p "widget-1 x" <<<$'## One\nText.'; echo "file it" | dc p instruct $W --repo acme/widget >/dev/null; rp p "widget-1 x" <<<$'Repo: zeta/vault\n\n## One\nText.'; old
+eq "inbox: ... an older one with a pick holds, for that repo only" "$(ib next | jq -r .report.id) $(fl p 1 zeta/vault One x | jq -r .result) $(fl p 1 acme/widget One x | jq -r .result)" 'p question issue'
+# a shown text belongs to its repo: no pick
+fin p; new p "widget-1 x" <<<$'Repo: foo/bar\n\n## One\nText.'; echo "file it in acme/site" | dc p instruct $W >/dev/null; ib next >/dev/null
+R1="$(fl p 1 acme/site One "The password check is skipped." | jq -r .result)"; ib finish p >/dev/null; Q="$(row p .outcome.question.id | tr -d '"')"; G="$(row p '.outcome.question.publish[0].digest' | tr -d '"')"
+eq "inbox: \"File exactly this text\" needs no pick, and files that text" "$R1 $(row p .pick_needed) $(dc p file $S --question "$Q" | jq -r .result) $(ib next | jq -r .report.id) $(ib file p --draft "$G" | jq -r .result)" "question false recorded p issue"
 fin p; trial
 
 # security, keys, and public text
@@ -3762,6 +3790,7 @@ V="$(mj --refresh)"; eq "merge-plan ci none: ready with a local test of the late
 eq "merge-plan ci none: ... and says what is missing" "$(why "$V" 2) | $(why "$V" 3) | $(why "$V" 4) | $(why "$V" 5)" "This repo has no CI, and the plan has no local test for it yet | It has new commits since the local test (00000000 tested, 00000000 now) | Failing check: lint | Still running: lint"
 C="$(jq -r .batch.command <<<"$V")"; mp bash -c "$C" >/dev/null 2>&1; eq "merge-plan ci none: the printed command merges it" "$? $(jq -c '[.prs[]|select(.state=="MERGED").number]' "$MP/db.json")" "0 [1]"
 has "merge-plan set refuses: a local test without who reviewed it" "$(plan "G('x', P(1, tested={'commit': sha(1), 'what': 'x', 'by': 'y'}))")" "reviewed_by"
+has "merge-plan set refuses: tested and reviewed by the same name" "$(plan "G('x', P(1, tested={'commit': sha(1), 'what': 'x', 'by': 'Ann', 'reviewed_by': 'ann '}))")" "two different names"
 as_tab "CEO" env PDO_STATE_DIR="$MP/state" "$BIN/merge-plan" ci widget checks --project acme >/dev/null; eq "merge-plan ci checks: back to the checks" "$(cat "$MP/state/acme-merge-no-ci.json")" "{}"
 echo '{' >"$MP/state/acme-merge-plan.json"; mp "$BIN/merge-plan" --json --project acme >/dev/null 2>&1; eq "merge-plan: a damaged plan is an error, not an empty one" "$?" 1
 check "merge-plan never merges: gh pr merge appears only in the text it prints" bash -c '[[ "$(grep -c "\"pr\", \"merge\"\|\[\"gh\", \"pr\"" "$0")" == 0 ]]' "$BIN/merge-plan"

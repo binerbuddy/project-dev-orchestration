@@ -569,7 +569,8 @@ decided report. `file` and `comment` check again right before GitHub is changed:
 for a public repo, private names, addresses, and the human's own words. What doesn't fit becomes a question to the human (`finish`). Before
 each creation a record is written and its ID goes into the text as an HTML comment, so a run that stopped halfway finds what it had created.
 The repo comes from the report's own "Repo:" line, else from the sender's tab. When the two differ, both are shown, the human has to
-pick one (`pick_needed`), and the pick binds: no other repo without their word. A decision made before the right repo was shown comes back
+pick one (`pick_needed`), and the pick binds: no other repo without their word. With several known names, only those are allowed, and
+a defect with its own line goes only to that repo. A decision made before the right repo was shown comes back
 to them, with their text and priority kept.
 Records and the log are in `<inbox>/.decisions/`. `limit` holds back further reports until the last results are checked.
 

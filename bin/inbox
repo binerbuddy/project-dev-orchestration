@@ -328,47 +328,62 @@ def sender_repos(box, rep):
     return hits
 
 
-REPO_LINE = re.compile(r"[\s>*_-]*repo(?:sitory)?[\s*_]*:[\s*_`]*([\w.-]+(?:/[\w.-]+)?)", re.I)
+REPO_LINE = re.compile(r"[\s>*_-]*repo(?:sitor(?:y|ies)|s)?[\s*_]*:(.*)", re.I)
+REPO_NAME = r"[\s*_`<\[(]*(?:(?:https?://)?(?:www\.)?github\.com/)?([\w.-]+(?:/[\w.-]+)?)"
 
 
-def named_repos(box, rep):
+def named_in_line(box, rest):
+    """What follows "Repo:": one name, or several with a comma or "and". What can't be read is a repo that nobody knows."""
+    def one(m):
+        said = re.sub(r"\.git$", "", m.group(1).rstrip("._-"))[:140]
+        hits = [r for r in box.repos if said.lower() in (r.lower(), r.split("/")[1].lower())]
+        return {"text": said, "repo": hits[0] if len(hits) == 1 else None}
+    m = re.match(REPO_NAME, rest)
+    if not m or re.match(r"[\s*_`<\[(]*https?:", rest) and "github.com/" not in rest[:m.end()].lower():
+        return [{"text": rest.strip()[:140] or "(empty)", "repo": None}]
+    out = [one(m)]
+    while m:
+        rest = re.sub(r"^[*_`>\]]*(?:\s*\([^()]*\))?[*_`>]*", "", rest[m.end():])
+        m = re.match(r"\s*(?:,|&|\+|and\b)(?:\s*and\b)?" + REPO_NAME, rest)
+        if m and one(m)["repo"]:  # an ordinary word after a comma is no repo
+            out.append(one(m))
+    return out
+
+
+def named_repos(box, rep, text=None):
     """What the report's own "Repo:" lines say, outside code: [{"text", "repo"}], repo None when no project config has it."""
     out, fence = [], None
-    for line in "\n".join([rep["preamble"]] + [d["text"] for d in rep["defects"]]).splitlines():
+    for line in ("\n".join([rep["preamble"]] + [d["text"] for d in rep["defects"]]) if text is None else text).splitlines():
         f = re.match(r"\s{0,3}(`{3,}|~{3,})", line)
         if f and (fence is None or f.group(1).startswith(fence)):
             fence = f.group(1) if fence is None else None
-        m = REPO_LINE.match(line) if fence is None else None
-        if m:
-            said = m.group(1).rstrip(".")[:140]
-            hits = [r for r in box.repos if said.lower() in (r.lower(), r.split("/")[1].lower())]
-            x = {"text": said, "repo": hits[0] if len(hits) == 1 else None}
-            if x not in out:
-                out.append(x)
+        m = REPO_LINE.match(line.lstrip("# ")) if fence is None else None
+        out += [x for x in (named_in_line(box, m.group(1)) if m else []) if x not in out]
     return out
 
 
 def aim(box, rep):
-    """(repos to show, what the report names, whether the human has to pick one). The report's own word comes first. Where it and
-    the sender's repo differ, both are shown and neither is taken for granted."""
+    """What a report is about: {targets: the repos to show, named, differ, pick, allowed}. The report's own word comes first. Where it
+    and the sender's repo differ, both are shown and the sender's is never taken for granted: the human picks one, or, with
+    several known names, only those are allowed."""
     sender, named = sender_repos(box, rep), named_repos(box, rep)
     known = list(dict.fromkeys(x["repo"] for x in named if x["repo"]))
-    differ = any(not x["repo"] or (sender and x["repo"] not in sender) for x in named)
-    if not differ:
-        return known or sender, named, False
-    return known + [r for r in sender if r not in known], named, len({x["repo"] or x["text"].lower() for x in named}) == 1
+    if not any(not x["repo"] or (sender and x["repo"] not in sender) for x in named):
+        return {"targets": known or sender, "named": named, "differ": False, "pick": False, "allowed": known or sender}
+    return {"targets": known + [r for r in sender if r not in known], "named": named, "differ": True, "allowed": known,
+            "pick": not known or len({x["repo"] or x["text"].lower() for x in named}) == 1}
 
 
 def targets_of(box, rep):
-    return aim(box, rep)[0]
+    return aim(box, rep)["targets"]
 
 
 def pick_needed(box, rep, rec, state):
-    """Whether a decision has to name the repo: not when an earlier one about the same report did."""
+    """Whether a decision has to name the repo. Not for a question that names its repos, or after an earlier pick."""
     if state == "question":
         q, d = rec.get("question") or {}, rec.get("decision") or {}
-        return bool(q.get("pick")) or (aim(box, rep)[2] and not d.get("repo"))
-    return aim(box, rep)[2]
+        return bool(q.get("pick")) or (aim(box, rep)["pick"] and not d.get("repo") and not q.get("targets"))
+    return aim(box, rep)["pick"]
 
 
 def recheck(box):
@@ -377,15 +392,21 @@ def recheck(box):
     for rid in report_ids(box):
         rec = box.rec(rid)
         d, data = rec.get("decision") or {}, box.bytes_of(rid)
-        if rec.get("state") != "decided" or rec.get("handed_at") or d.get("repo") or data is None or sha(data) != rec["revision"]:
+        if rec.get("state") != "decided" or rec.get("handed_at") or d.get("bound") or data is None or sha(data) != rec["revision"]:
             continue
-        targets, named, _ = aim(box, parse(data))
-        missed = [x["repo"] for x in named if x["repo"] and x["repo"] not in d["shown"]]
-        if not missed:
+        to = aim(box, parse(data))
+        missed = [x["repo"] for x in to["named"] if x["repo"] and x["repo"] not in d["shown"]]
+        if not to["differ"] and (not missed or d.get("repo")):
             continue
+        if d.get("repo"):  # they picked one, so only that one
+            rec["decision"] = dict(d, bound=True, valid={d["repo"]: d["valid"].get(d["repo"])})
+            box.save(rid, rec)
+            continue
+        targets = to["targets"]
         for r in targets:
             box.look(r)
-        text = f"The report says that it is about {', '.join(missed)}, but you were shown only {', '.join(d['shown']) or 'no repo'}. Nothing was sent. " \
+        text = f"The report says that it is about {', '.join(x['repo'] or x['text'] for x in to['named'])}, but you were shown " \
+               f"{', '.join(d['shown']) or 'no repo'}, without that note. Nothing was sent. " \
                "Pick the repo; your instructions and the priority stay as they are unless you change them."
         rec.update(state="question", changed_at=int(time.time()), decision=dict(d, valid={}, texts=[]),
                    question={"id": str(uuid.uuid4()), "text": text, "targets": targets, "publish": None, "pick": True, "again": True})
@@ -559,18 +580,19 @@ def cmd_decide(box, a):
         if shown != now and not (pick and shown == {pick: now[pick]}):
             no("targets")
         prev = rec.get("decision") if state == "question" else None
-        need = pick_needed(box, rep, rec, state)
+        need, to = pick_needed(box, rep, rec, state), aim(box, rep)
+        asked_repos = state == "question" and bool(q["targets"])  # an open question names its repos itself
         lost = need and not pick
-        if lost and not (a.kind == "instruct" and all(not x["repo"] for x in named_repos(box, rep))):
+        if lost and not (a.kind == "instruct" and not to["allowed"]):
             no("repo")
         kind = a.kind
         if prev and (q or {}).get("again") and kind == "file":  # only the repo was missing: what they said before still holds
             kind, text = prev["kind"], prev["text"]
         d = {"request": a.request, "kind": kind, "text": text, "shown": shown, "repo": pick or (prev or {}).get("repo"),
              "priority": a.priority or (prev or {}).get("priority"), "at": int(time.time()), "where": "desk", "device": None, "by": by,
-             "valid": dict((prev or {}).get("valid") or {}, **({pick: shown[pick]} if pick else {} if lost else shown)),
+             "valid": dict((prev or {}).get("valid") or {}, **({pick: shown[pick]} if pick else {} if lost else shown if asked_repos or not to["differ"] else {r: v for r, v in shown.items() if r in to["allowed"]})),
              "texts": ((prev or {}).get("texts") or []) + ([text] if text else []), "answers": a.question,
-             "bound": need or bool((prev or {}).get("bound"))}  # the report and its sender disagree on the repo: no other one without their word
+             "bound": to["differ"] or bool((prev or {}).get("bound"))}  # the report and its sender disagree on the repo: no other one without their word
         # "File as drafted" on a question that showed a text allows exactly that text
         allowed = [p["digest"] for p in (q or {}).get("publish") or []] if state == "question" and kind == "file" else []
         before = {k: rec.get(k) for k in ("state", "revision", "decision", "question", "error", "allowed")}
@@ -997,6 +1019,9 @@ def repo_now(w, key, asked):
     if name and name.lower() != repo.lower():
         w.ask(key, f"GitHub calls {repo} now {name}. Should this still go there?", [repo])
     shown = w.d["valid"].get(repo)
+    own = [x["repo"] for x in named_repos(w.box, w.rep, w.defect(key)[0]["text"]) if x["repo"]]
+    if own and repo not in own and not w.d["repo"] and not named_in(w.d["texts"], repo) and repo not in ((w.rec.get("asked") or {}).get("targets") or []):
+        w.ask(key, f"This would go to {repo}, but the report says that this part is about {', '.join(own)}. Should it go to {repo}?", [repo])
     if vis == "private":
         ok = shown in ("private", "public") or (named_in(w.d["texts"], repo) if w.d.get("bound") else bool(w.d["texts"]))
     else:
