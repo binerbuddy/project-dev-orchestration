@@ -846,6 +846,10 @@ eq "context: every case" "$(grep -c '^ok' <<<"$out") $(grep -v '^ok' <<<"$out")"
 out="$(python3 -B "$BIN/../tests/handoff.py" "$BIN/.." "$T" 2>&1)"
 eq "handoff: every case" "$(grep -c '^ok' <<<"$out") $(grep -v '^ok' <<<"$out")" "33 "
 
+# --- a fresh start, with a made-up lead ---
+out="$(python3 -B "$BIN/../tests/refresh.py" "$BIN/.." "$T" 2>&1)"
+eq "refresh: every case" "$(grep -c '^ok' <<<"$out") $(grep -v '^ok' <<<"$out")" "45 "
+
 # --- fleet: two more projects in their own config dir and state dir ---
 FC="$T/fleet-cfg" FS="$T/fleet-state"
 mkdir -p "$FC/projects" "$FS/agents" "$FS/inbox"
@@ -2235,6 +2239,17 @@ echo broken >"$NWK"
 eq "new-work: a file that can't be read counts as paused, and restore clears it" "$("$BIN/new-work" status --json | jq .paused) $(PDO_GATE_DIR="$T/gate-nw" "$BIN/mem-gate" reserve --project acme --agent a >/dev/null 2>&1; echo $?) $(nw CEO restore --json | jq .paused)" "true 4 false"
 outside() { rm -f "$T/astab/out2"; setsid -f bash -c 'sleep 0.3; "$@" >"$0.tmp" 2>&1; mv "$0.tmp" "$0"' "$T/astab/out2" "$@" </dev/null >/dev/null 2>&1
   for _ in $(seq 100); do [[ -f "$T/astab/out2" ]] && break; sleep 0.1; done; cat "$T/astab/out2"; }
+# a fresh start for the leads: the command around bin/pdo_refresh.py, and quiet windows
+eq "team-refresh --on: refused to an agent that isn't a lead, and to a session nobody knows" "$(nw() { as_tab "$1" "$BIN/team-refresh" "${@:2}"; }; nw "widget-92 other" --on "$RM" >/dev/null; echo $?; nw nobody --on "$RM" >/dev/null; echo $?; "$BIN/team-refresh" --status --json | jq '[.leads[] | select(.on)] | length')" "3
+3
+0"
+eq "team-refresh --on and --off: by a lead" "$(as_tab CEO "$BIN/team-refresh" --on "$RM" >/dev/null; "$BIN/team-refresh" --status --json | jq -c '[.leads[] | select(.on) | .lead]'; as_tab CEO "$BIN/team-refresh" --off "$RM" >/dev/null; "$BIN/team-refresh" --status --json | jq -c '[.leads[] | select(.on) | .lead]')" "[\"$RM\"]
+[]"
+eq "team-refresh: a lead doesn't refresh itself; an unknown name; two things at once" "$(as_tab CEO "$BIN/team-refresh" --lead CEO >/dev/null; echo $?) $("$BIN/team-refresh" --lead "widget-92 other" >/dev/null 2>&1; echo $?) $("$BIN/team-refresh" --leads --status >/dev/null 2>&1; echo $?)" "4 2 2"
+: >"$SMOKE_LOG"; "$BIN/team-refresh" --leads >/dev/null 2>&1; eq "team-refresh --leads: nobody is switched on at first, so nothing is typed" "$? $(grep -c 'agent prompt' "$SMOKE_LOG")" "0 0"
+eq "quiet: refused to an agent that isn't a lead" "$(as_tab "widget-92 other" "$BIN/quiet" from now until 23:59 >/dev/null; echo $?) $("$BIN/quiet" status --json | jq .on)" "3 false"
+eq "quiet: a lead sets it and ends it" "$(as_tab CEO "$BIN/quiet" from now until "$(date -d '+1 hour' +%H:%M)" --json | jq -c '[.on, .window.by]') $(as_tab CEO "$BIN/quiet" end --json | jq -c '[.on, .window]')" '[true,"CEO"] [false,null]'
+eq "quiet: a later one isn't on yet; a file that can't be read is; no other text gets in" "$(as_tab CEO "$BIN/quiet" from "$(date -d '+2 hours' +%H:%M)" until "$(date -d '+3 hours' +%H:%M)" --json | jq .on) $(echo x >"$PDO_FLEET_DIR/quiet.json"; "$BIN/quiet" status --json | jq .on; rm "$PDO_FLEET_DIR/quiet.json") $("$BIN/quiet" from now until now >/dev/null 2>&1; echo $?) $("$BIN/quiet" for ever >/dev/null 2>&1; echo $?)" "false true 2 2"
 eq "new-work: outside any agent's session (the human, or a tool of theirs) both work" "$(outside "$BIN/new-work" pause --json | jq -c '[.changed, .by]') $(outside "$BIN/new-work" restore --json | jq .paused)" '[true,"outside any agent"] false'
 eq "new-work and agent: no text gets in" "$(for c in "new-work pause now" "new-work pause --why x" "agent stop widget 91 now --project acme" "agent stop widget 9;id --project acme" "agent start widget 91 --prompt x --project acme"; do "$BIN/"$c >/dev/null 2>&1; echo $?; done | xargs) $([[ -e "$NWK" ]] || echo none)" "2 2 2 2 2 none"
 

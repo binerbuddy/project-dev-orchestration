@@ -162,6 +162,8 @@ def busy(slot, path):
         return "a quiet window is on"
     if slot.get("status") not in ("idle", "done"):
         return f"it is {slot.get('status') or 'in an unknown state'}"
+    if pdo_herdr.PROMPT not in pdo_herdr.screen_tail(slot["pane_id"]):  # question_pending says "none" when it can't read the screen
+        return "its input box can't be seen"
     if pdo_herdr.question_pending(slot):
         return "a question or unsent text is on its screen"
     pr = pdo_handoff.process(slot)
