@@ -346,6 +346,11 @@ watcher).
   order is text, blockers, comment, labels that hold, labels that go, other labels, state. A record (checksums, no texts) in `issue-requests/` lets the same
   request go on where it stopped; a comment and a new issue are found again by a mark. `issue wrote` tells whether the human wrote a comment through the
   engine, by the record and never by the mark. `tests/issue-trial` sets up a made-up GitHub to try it all.
+- **The P4 switch (2026-12-26).** `bin/p4 set flush|normal`, the human's, at the desk. `p4-flush` lets `bin/queue` start P4 too, after P1 to P3; nothing else
+  changes, and it stays on until somebody switches back. The modes of all projects are in one file, so a flush is all or nothing. It takes a revision
+  per project, over the mode, the floor, and the lists that the human saw; `normal` is the brake and takes none. A mode that can't be read is normal.
+  The watcher writes down which P4 issues wait only for the mode, so `p4 status` costs no GitHub calls. What a stranger wrote or changed never starts
+  because of the flush. `bin/spawn` reads the mode and the authors again, and the mode once more right before it opens the tab.
 - **Pause all and stop one (2026-12-25).** Repairs for a terminal, over SSH too. Neither takes text, and only the human and
   leads may use them, except that anyone may pause (`pdo_config.operator`). `bin/new-work` is a switch of its own rather than saved and restored
   limits: nothing is overwritten, so nothing can be restored wrongly. It acts in `mem-gate reserve`, which every spawn and

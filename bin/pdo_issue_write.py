@@ -20,6 +20,7 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import pdo_card  # noqa: E402
 import pdo_config  # noqa: E402
 import pdo_issue as I  # noqa: E402
+import pdo_p4  # noqa: E402
 from pdo_card import CHANGED, FAILED, NOT_ALLOWED, REFUSED, UNSURE, USAGE, Stop, mod, sha  # noqa: E402
 
 FIELDS = {"change": ("add_labels", "remove_labels", "priority", "title", "body", "state", "reason", "blocked_by", "comment", "confirm"),
@@ -214,7 +215,7 @@ class Node:
 
 def may_start(world, cfg, row):
     aheads = [world.rule == "ahead" and row["ref"].lower() in world.wanted] if world.sure else [False, True]
-    return not row["excluded"] and row["p_level"] <= world.floor(cfg) and any(row["cwt"] or row["p_level"] <= world.q.AUTO_MAX_P or a for a in aheads)
+    return not row["excluded"] and row["p_level"] <= world.floor(cfg) and any(row["cwt"] or row["p_level"] <= world.q.AUTO_MAX_P or a or row["p_level"] == 4 and pdo_p4.maybe_on(cfg["project"]) for a in aheads)
 
 
 def newly(world, others, cfg, repo, x, before, after):

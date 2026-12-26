@@ -3,7 +3,7 @@
 #
 # Usage: spawn <repo> <issue#> [--route small|design|build] [--brief "2-3 words"]
 #              [--base <ref>] [--model <alias>] [--project P] [--no-claim] [--allow-phase]
-#              [--ignore-blockers] [--dry-run]
+#              [--ignore-blockers] [--p4-flush | --drain] [--dry-run]
 #
 # Creates a dedicated git worktree under WORKTREE_PARENT[<repo>] (the bare root, or "<clone>-worktrees"
 # next to a plain clone), so each agent has its own cwd and OMC state; then
@@ -14,6 +14,8 @@
 # A claim that keeps failing exits 6: the agent runs and is tracked, but the issue still has to be claimed.
 # An issue with open native "blocked by" issues exits 5 (not a spawn failure: no 24h skip), so the
 # design → build handoff parks a blocked epic; bin/queue offers it again once its blockers close.
+# --p4-flush: the queue picked it only because of the P4 flush (bin/p4). Then the mode, and who wrote the issue, are read again right before the start, and
+# without a yes it exits 5. The same without the option when the issue would start only because of a flush, by the watcher's last look or its label; --drain is the human's own go-ahead, and skips it.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
@@ -32,7 +34,7 @@ die() {
 # shellcheck source=lib.sh
 source "$HERE/bin/lib.sh"
 
-PROJECT="" ROUTE="" BRIEF="" BASE="" MODEL="" DRY=0 CLAIM=1 ALLOW_PHASE=0 IGNORE_BLOCKERS=0
+PROJECT="" ROUTE="" BRIEF="" BASE="" MODEL="" DRY=0 CLAIM=1 ALLOW_PHASE=0 IGNORE_BLOCKERS=0 P4=--picked
 [[ $# -ge 2 ]] || die "usage: spawn <repo> <issue#> [--route R] [--brief TEXT] [--base REF] [--model M] [--dry-run]"
 REPO="$1" NUM="${2#\#}"; shift 2
 while [[ $# -gt 0 ]]; do
@@ -46,6 +48,8 @@ while [[ $# -gt 0 ]]; do
     --no-claim) CLAIM=0; shift ;;
     --allow-phase) ALLOW_PHASE=1; shift ;;
     --ignore-blockers) IGNORE_BLOCKERS=1; shift ;;
+    --p4-flush) P4=""; shift ;;
+    --drain) P4=skip; shift ;;
     *) die "unknown option: $1" ;;
   esac
 done
@@ -84,6 +88,16 @@ if [[ $IGNORE_BLOCKERS -eq 0 ]]; then
     echo "spawn: warning: could not read $REPO#$NUM's blocked-by issues; starting anyway" >&2
   fi
 fi
+# may the P4 flush start it now? Not certain: no, when the flush picked it
+p4_ok() {
+  local why rc=0
+  [[ "$P4" != skip ]] || return 0
+  why="$("$HERE/bin/p4" check "$REPO" "$NUM" --project "$PROJECT" $P4 --labels "$(jq -r '[.labels[].name] | join(", ")' <<<"$ISSUE_JSON")" "$@" 2>/dev/null)" || rc=$?
+  [[ $rc -ne 0 && ( $rc -eq 5 || -z "$P4" ) ]] || return 0
+  [[ -n "$why" ]] || why="the P4 flush cannot be checked"
+  echo "spawn: $REPO#$NUM does not start: $why. When the human wants it now: --drain" >&2; return 1
+}
+p4_ok || exit 5
 # An epic-phase issue is worked by its parent Epic's build agent (the feature-build skill runs
 # every phase); dispatching it alone would fork the epic's branch and duplicate work.
 if [[ $ALLOW_PHASE -eq 0 ]] && jq -e '[.labels[].name | ascii_downcase] | index("epic-phase")' >/dev/null <<<"$ISSUE_JSON"; then
@@ -236,6 +250,7 @@ PY
 
 # --- herdr place (a tab in its manager's home, AGENT_LAYOUT=tabs) + agent ---
 HOME_WS="$(pdo_home_of "$REPO")"
+p4_ok --mode-only || exit 5  # the last moment before the agent: the human may have switched back meanwhile
 pdo_place "$HOME_WS" "$NAME" "$WORKTREE" || die "could not open a herdr tab for $NAME in \"$HOME_WS\""
 WS_ID="$PLACE_WS" TAB_ID="$PLACE_TAB" PANE_ID="$PLACE_PANE"
 

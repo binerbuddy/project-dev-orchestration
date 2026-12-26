@@ -108,6 +108,7 @@ import pdo_card  # noqa: E402
 import pdo_config  # noqa: E402
 import pdo_handoff  # noqa: E402
 import pdo_herdr  # noqa: E402
+import pdo_p4  # noqa: E402
 
 HERE = pdo_config.ENGINE_HOME
 STATE_DIR = pdo_config.state_dir()  # replaced by the project's resolved state dir in load_repos()
@@ -952,14 +953,16 @@ def priority_upkeep():
 
 
 def queue_top(project, prev_snapshot):
-    last = prev_snapshot.get("queue_at", 0)
-    if time.time() - last < QUEUE_EVERY_SEC and "queue" in prev_snapshot:
-        return prev_snapshot["queue"], last
-    out = run([os.path.join(HERE, "bin", "queue"), "--project", project, "--json", "--limit", "5"], timeout=180)
+    """(the first rows, when they were read, the P4 issues that the mode holds back or lets start: see bin/p4). Read again at once when that mode was switched."""
+    last, p4 = prev_snapshot.get("queue_at", 0), prev_snapshot.get("p4")
+    if time.time() - last < QUEUE_EVERY_SEC and "queue" in prev_snapshot and (not isinstance(p4, dict) or p4.get("mode") == pdo_p4.mode(project)):
+        return prev_snapshot["queue"], last, p4
     try:
-        return json.loads(out)["ranked"], time.time()
+        out = run([os.path.join(HERE, "bin", "queue"), "--project", project, "--json", "--limit", "5", "--p4"], timeout=180)
+        d, now = json.loads(out), time.time()
+        return d["ranked"], now, {**d["p4"], "at": int(now)}
     except Exception:
-        return prev_snapshot.get("queue", []), last
+        return prev_snapshot.get("queue", []), last, p4
 
 
 def waiting_on_you(ag):
@@ -1356,7 +1359,7 @@ def snapshot(project, prev):
                 PR_INDEX.setdefault((a["repo"], a["branch"]), a["pr"])
     ag = agents(org, repos, prev.get("agents", {}))
     sm_ag, sm_fresh = self_managed(org, prev, rate_low)
-    q, q_at = (prev.get("queue", []), prev.get("queue_at", 0)) if rate_low else queue_top(project, prev)
+    q, q_at, p4 = (prev.get("queue", []), prev.get("queue_at", 0), prev.get("p4")) if rate_low else queue_top(project, prev)
     floor = run([os.path.join(HERE, "bin", "floor"), "--project", project]).strip() or "none"
     if prs_ok:
         reviews, review_since, review_seen = review_feedback(prev, polled_at)
@@ -1394,7 +1397,7 @@ def snapshot(project, prev):
         # P1-urgent + Claude Work This: spawned regardless of free_slots and the usage ceiling
         "urgent": [] if hold else [r for r in q if r.get("urgent_bypass")],
         "new_work_paused": hold,
-        "usage": u, "usage_over_ceiling": over, "queue": q, "queue_at": q_at,
+        "usage": u, "usage_over_ceiling": over, "queue": q, "queue_at": q_at, "p4": p4,
         "review_feedback": reviews, "review_since": review_since, "review_seen": review_seen,
         "polled_at": polled_at,  # the cursor time for event_since (bin/watch's own bookkeeping)
         "spawn_floor": floor,  # bin/floor; report it in the status line

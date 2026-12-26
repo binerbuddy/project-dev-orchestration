@@ -99,7 +99,7 @@ def visibility(x):
 
 # ---------- who is trusted ----------
 
-_TRUST, _TRUST_LOCK = {}, threading.Lock()
+_TRUST, _TRUST_LOCK, UNSURE = {}, threading.Lock(), set()
 
 
 def who(repo, actor):
@@ -119,6 +119,9 @@ def who(repo, actor):
                 _TRUST[key] = False
             else:
                 r = gh(repo, "api", f"repos/{repo}/collaborators/{login}/permission", "--jq", ".permission")
+                if r.returncode and "HTTP 404" not in (r.stderr or ""):  # not known this time, which isn't the same as "no"
+                    UNSURE.add(key)
+                    return {"login": login, "trusted": False, "shared": shared}
                 _TRUST[key] = r.returncode == 0 and r.stdout.strip() in ("admin", "write")
         return {"login": login, "trusted": _TRUST[key], "shared": shared}
 
@@ -273,7 +276,11 @@ class World:
         if level > floor:
             out.append(f"the floor is P{floor}")
         elif level > self.q.AUTO_MAX_P and status != cfg["cwt_status"] and not ahead:
-            out.append("P4 waits for a P4 flush")
+            import pdo_p4  # it needs this module itself
+            if pdo_p4.mode(cfg["project"]) != pdo_p4.FLUSH:
+                out.append("P4 waits for a P4 flush")
+            elif not all(who(repo, a)["trusted"] for a in [x["author"]] + ([x["editor"]] if x["lastEditedAt"] else []) + [e["actor"] for e in x["timelineItems"]["nodes"] if e]):
+                out.append("a P4 flush doesn't start what somebody who isn't trusted wrote")
         if advice and advice.get("honoured") and advice.get("advice") == "hold" and not (level == 1 and status == cfg["cwt_status"]):
             out.append(SOON[3])
         if self.paused:

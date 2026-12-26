@@ -123,7 +123,8 @@ Otherwise only when `free_slots > 0` (0 at the usage ceiling, or when every repo
   urgent bypass is unaffected. An argument `floor=P2` / `floor=clear` means run `pdo floor P2` /
   `pdo floor clear` first. Include the floor in your status line whenever one is set.
 - **Auto-spawn `auto_spawn: true` items:** CWT, P1, P2, P3. P4 and unprioritised (`P-`) need `drain`
-  in the arguments, or the human's go-ahead in this session.
+  in the arguments, or the human's go-ahead in this session: start those with `pdo spawn … --drain`. In a P4 flush (`p4.mode` is `p4-flush`,
+  a switch of the human's) rows with `p4_flush: true` start by themselves, with `pdo spawn … --p4-flush`; never add `--drain` to one of those.
 - For each candidate:
   1. `gh issue view <n> -R <ORG>/<repo>` and skim it. Too vague to start (no description, no repro):
      skip it, comment on the issue once (`needs-triage` goes back on), take the next. If `queue` runs
@@ -141,7 +142,7 @@ Otherwise only when `free_slots > 0` (0 at the usage ceiling, or when every repo
      issue isn't skipped. `pdo resume-agent` exits 4 the same way. The same exit says "all new work is paused"
      (`pdo new-work`; `new_work_paused` in the snapshot) or, for one agent, that it "was stopped" (`pdo agent stop`): report it in
      one line and leave it. Neither is yours to end, and both end without you.
-  6. **Exit 5 is an open native blocker** (GitHub "blocked by"), checked live: skip the issue this tick
+  6. **Exit 5 is an open native blocker** (GitHub "blocked by"), checked live, or the P4 flush doesn't start this one (switched off meanwhile, or not written by somebody trusted): skip the issue this tick
      without counting it as a failure; it comes back once its blockers close.
   7. **Exit 6 means the agent is running and tracked, but the claim failed** (after retries): it uses a slot,
      so never spawn the issue again. Run the `pdo claim` command spawn printed. If the claim was refused (the issue was

@@ -10,6 +10,8 @@ after P4) and Claude Work This (CWT).
     P2 to P4 (queue rule "ahead"), or first within its P-level ("tie-break"). Holds, claims, and the floor win.
   - Within a P-level: Security-labelled, then Bugs (logic bugs), then the rest.
 Auto-spawn (auto_spawn: true): CWT, P1, P2, P3. Only P4 and unprioritised items wait for `drain`.
+In a P4 flush (bin/p4, a switch of the human's) P4 auto-spawns too, after P1 to P3: such rows have p4_flush true, and bin/spawn looks again right
+before the start. Not one that somebody who isn't trusted wrote or last changed. Unprioritised items still wait.
 Priority inheritance: an issue that blocks others runs at the best P-level (and CWT) among the
 issues it transitively holds up, when being blocked is their only exclusion: "a P4 blocking a
 P2 runs as P2". Such rows show "unblocks:#N (P4->P2)".
@@ -49,6 +51,7 @@ sys.dont_write_bytecode = True  # keep the engine checkout free of __pycache__
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import pdo_config  # noqa: E402
 import pdo_herdr  # noqa: E402
+import pdo_p4  # noqa: E402
 
 HERE = pdo_config.ENGINE_HOME
 CFG = {}  # the resolved project config, set by load_env()
@@ -306,6 +309,7 @@ def main():
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--all", action="store_true", help="also list excluded items with reasons")
     ap.add_argument("--floor", help="spawn floor P1..P4 or none; default: the persisted bin/floor value")
+    ap.add_argument("--p4", action="store_true", help="with --json: also list the P4 issues that only the mode holds back (one GitHub call per repo that has some)")
     a = ap.parse_args()
 
     org, num, repos = load_env(a.project)
@@ -394,6 +398,12 @@ def main():
         r["team_priority"] = f"{org}/{r['repo']}#{r['number']}".lower() in wanted
         if r["team_priority"] and rule == "ahead" and not r["below_floor"] and not r["fleet_hold"]:
             r["auto_spawn"] = True  # it runs before P2, so a P4 one doesn't wait for drain; the floor still binds
+    flush, p4 = pdo_p4.mode(CFG["project"]) == pdo_p4.FLUSH, None
+    if flush or a.p4 and a.json:
+        p4 = {**pdo_p4.split(org, ranked, rule), "mode": pdo_p4.FLUSH if flush else pdo_p4.NORMAL}
+    for r in ranked:
+        if flush and r.get("p4") == "trusted" and not r["below_floor"] and not r["fleet_hold"]:
+            r["auto_spawn"] = r["p4_flush"] = True
     ahead = lambda r: rule == "ahead" and r["team_priority"] and r["p_level"] > top
     key = lambda r: (not r["cwt"], top + 0.5 if ahead(r) else r["p_level"], r["p_level"] if ahead(r) else 0, not r["team_priority"], not r["security"], not r["bug"], not r["parent_active"],
                      r["created"], r["repo"], r["number"])
@@ -403,7 +413,7 @@ def main():
     if a.json:
         out = {"ranked": ranked[: a.limit], **({"mode": "label", "queue_label": queue_label} if queue_label else {}), "floor": p_name(floor) if floor < NO_PRIORITY else None,
                "eligible": len(ranked), "excluded_count": len(excluded), "max_active": max_active,
-               "fleet": advice}
+               "fleet": advice, **({"p4": p4} if p4 else {})}
         if a.all:
             out["excluded"] = excluded
         json.dump(out, sys.stdout, indent=2)
@@ -416,6 +426,7 @@ def main():
             " [URGENT-BYPASS]" if r["urgent_bypass"] else "", " [SEC]" if r["security"] else "",
             f" route:{r['route']}" if r["route"] else "",
             f" unblocks:{','.join(r['unblocks'])} ({p_name(r['own_p_level'])}->{r['p']})" if lifted else "",
+            " p4-flush" if r.get("p4_flush") else " (not in the P4 flush: not written by somebody trusted, or not known)" if flush and r.get("p4") in ("stranger", "unknown") else "",
             " epic-active" if r["parent_active"] else "", " team-priority" if r["team_priority"] else "",
             "" if r["auto_spawn"] else (" (below floor)" if r["below_floor"] else
                                         " (fleet hold)" if r["fleet_hold"] else " (waits for drain)")])
@@ -427,7 +438,7 @@ def main():
               f" ({advice.get('reason', '')}; {advice['age_min']} min old, "
               f"{'honoured, max_active ' + str(max_active) if advice['honoured'] else 'advisory: FLEET_ADVICE=ignore'})")
     src = f"; board-less: issues labelled {queue_label}" if queue_label else ""
-    print(f"     ({len(ranked)} eligible, {len(excluded)} excluded; P1-P3 and CWT auto-spawn, P4/P- wait for drain{fl}{fa}{src})")
+    print(f"     ({len(ranked)} eligible, {len(excluded)} excluded; {'P1-P4 and CWT auto-spawn (P4 flush), P- waits' if flush else 'P1-P3 and CWT auto-spawn, P4/P- wait'} for drain{fl}{fa}{src})")
     if a.all:
         print("\nExcluded:")
         for r in excluded:

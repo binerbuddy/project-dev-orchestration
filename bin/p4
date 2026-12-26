@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+"""p4 — let the orchestrators work off P4 issues by themselves ("flush"), or hold them back again ("normal"). For the human, from the dashboard.
+
+Usage: p4 status --json
+       p4 set flush --project <project>=<revision> [--project ...] --request <uuid> --json      all or nothing
+       p4 set normal --project <project> [--project ...] --request <uuid> --json                 the brake: it switches every project that it can
+       p4 check <repo> <n> [--project P] [--picked --labels L] [--mode-only]     for bin/spawn, right before a start: exit 0 yes, 5 no
+
+In a flush P4 issues start after P1 to P3. The floor, slots, caps, holds, claims, triage, and `pdo new-work pause` count as always, and issues without a
+priority still wait for `drain`. It stays on, also for P4 issues that come later, until somebody switches back; running builders go on.
+An issue that somebody who isn't trusted wrote or last changed never starts because of the flush alone.
+
+A row of `status`: {project, mode, since, by, can, why_not, floor, floor_blocks, could_start, strangers, at, unread, revision}
+  could_start   the P4 issues that only the mode holds back, or the floor (then floor_blocks is true); from the watcher's last look (at), so this costs no
+                GitHub calls. Null, with the reason in unread, when that is older than 30 minutes or incomplete
+  strangers     the ones that a flush doesn't start: [{ref, title, by}]
+  revision      of the mode, the floor, and both lists; `set flush` takes it per project
+`set` answers {"result": "done" | "already" | "partial", "projects": [rows]}. partial (only for normal): a row with `error` wasn't switched, or can't be read.
+A `note` says that the disk took nothing, so that the file was deleted: then every project is normal.
+
+Exit: 0; 1 nothing was switched; 2 usage; 3 not allowed (an agent's session, --remote); 4 refused; 6 changed since it was shown, with the new rows.
+Each switch and refusal is a line in p4-log.jsonl in the fleet folder.
+"""
+import argparse
+import os
+import sys
+
+sys.dont_write_bytecode = True  # keep the engine checkout free of __pycache__
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import pdo_config  # noqa: E402
+import pdo_issue  # noqa: E402
+import pdo_p4  # noqa: E402
+
+
+def main():
+    ap = pdo_issue.Parser(prog="pdo p4", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="what", required=True)
+    st, se, ch = sub.add_parser("status"), sub.add_parser("set"), sub.add_parser("check")
+    se.add_argument("mode", choices=("flush", "normal"))
+    se.add_argument("--project", action="append", required=True)
+    se.add_argument("--request", required=True)
+    se.add_argument("--remote", metavar="DEVICE", help="always refused")
+    for p in (st, se):
+        p.add_argument("--json", action="store_true", required=True)
+    ch.add_argument("repo")
+    ch.add_argument("number", type=int)
+    ch.add_argument("--project")
+    ch.add_argument("--picked", action="store_true", help="only when it would start because of a flush alone, by the watcher's last look, else by --labels")
+    ch.add_argument("--labels", default="", help="the issue's labels, with a comma and a space in between")
+    ch.add_argument("--mode-only", action="store_true")
+    a = ap.parse_args()
+    if a.what == "check":
+        cfg = pdo_config.load(a.project)
+        if a.picked and not pdo_p4.needs_flush(cfg, a.repo, a.number, a.labels.split(", ")):
+            return 0
+        why = pdo_p4.may_start(cfg, a.repo, a.number, not a.mode_only)
+        print(why or "yes")
+        return 5 if why else 0
+    return pdo_issue.run("p4", pdo_p4.status if a.what == "status" else lambda: pdo_p4.change(a.mode, a.project, a.request, a.remote))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
