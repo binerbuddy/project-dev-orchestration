@@ -3630,7 +3630,7 @@ has "team-refresh --if-idle: a working lead is skipped" "$rc $out" "skip: Zeta L
 out="$(python3 -B "$BIN/../tests/issue.py" "$BIN/.." "$T" 2>&1)"
 eq "triage and issue: every case with a made-up GitHub" "$(grep -c '^ok' <<<"$out") $(grep -v '^ok' <<<"$out")" "85 "
 out="$(python3 -B "$BIN/../tests/issuewrite.py" "$BIN/.." "$T" 2>&1)"
-eq "issue change and new: every case with a made-up GitHub" "$(grep -c '^ok' <<<"$out") $(grep -v '^ok' <<<"$out")" "150 "
+eq "issue change and new: every case with a made-up GitHub" "$(grep -c '^ok' <<<"$out") $(grep -v '^ok' <<<"$out")" "157 "
 eq "triage, issue: a wrong call, exit 2" "$("$BIN/issue" show nonsense --json 2>/dev/null | jq -r .result) $("$BIN/issue" show nonsense --json >/dev/null 2>&1; echo $?) $("$BIN/triage" list --project none-such --json >/dev/null 2>&1; echo $?)" "usage 2 2"
 out="$(python3 -B "$BIN/../tests/teamrefresh.py" "$BIN/.." "$T" 2>&1)"
 eq "team-refresh: every case with a made-up lead" "$(grep -c '^ok' <<<"$out") $(grep -v '^ok' <<<"$out")" "32 "

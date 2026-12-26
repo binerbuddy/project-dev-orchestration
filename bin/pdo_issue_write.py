@@ -25,9 +25,10 @@ from pdo_card import CHANGED, FAILED, NOT_ALLOWED, REFUSED, UNSURE, USAGE, Stop,
 FIELDS = {"change": ("add_labels", "remove_labels", "priority", "title", "body", "state", "reason", "blocked_by", "comment", "confirm"),
           "new": ("title", "body", "labels", "priority", "type", "blocked_by", "confirm")}
 LIMITS = {"title": 200, "body": 60000, "comment": 10000}
-CODE = re.compile(r"[a-z-]+(:[^\r\n]{1,200})?:[0-9a-f]{64}")
+CODE = re.compile(r"(starts-work|claimed|gate-open|wakes-agent|security-words|untrusted-author:(issue|title|body|comment:\d{1,20})|label:[^\r\n]{1,200}):[0-9a-f]{64}")
 INPUT = 2_000_000  # bytes on stdin
-CHAIN = 30  # issues that are held up one behind the other; more than that counts as "could start"
+CHAIN = 30  # issues that are tied to one another and not held; more than that counts as "could start"
+MANY = f"some of the more than {CHAIN} issues that are tied to this one"
 WAIT = 45  # seconds until a write whose answer was lost is looked for
 
 
@@ -47,7 +48,7 @@ def parse(kind, raw):
     if not isinstance(d, dict) or set(d) - set(FIELDS[kind]):
         raise bad("stdin must be one JSON object with only these fields: " + ", ".join(FIELDS[kind]))
     for k in ("add_labels", "remove_labels", "labels", "blocked_by", "confirm"):
-        if k in d and not (isinstance(d[k], list) and all(isinstance(v, str) and v for v in d[k]) and len({v.lower() for v in d[k]}) == len(d[k]) and len(d[k]) <= 50):
+        if k in d and not (isinstance(d[k], list) and all(isinstance(v, str) and v for v in d[k]) and len({v.lower() for v in d[k]}) == len(d[k]) and len(d[k]) <= (5000 if k == "confirm" else 50)):
             raise bad(f"{k} must be a list of different texts, at most 50")
     names = [v for k in ("add_labels", "remove_labels", "labels") for v in d.get(k) or []] + [v for v in (d.get("type"),) if isinstance(v, str)]
     if any(len(v) > 200 or mod("inbox").key_in(v) for v in names):  # they are repeated in errors and in the log
@@ -157,39 +158,8 @@ def own_name(labels, name):
 
 # ---------- could a builder start ----------
 
-def could(world, cfg, repo, x, labels, blocked, status, ahead, lift):
-    """In a world where this issue has these labels and open blockers, stands in this column, and inherits lift = (level, on the board's own start column,
-    in the queue): may a builder start by itself? What ends by itself (no orchestrator, a pause, a failed start, an open tab) isn't a reason against it."""
-    if x["state"] != "OPEN" or held(world, cfg, repo, x, labels, blocked, status, lift[2]):
-        return False
-    level, cwt = min(level_of(cfg, labels), lift[0]), lift[1] or status == cfg["cwt_status"]
-    return level <= world.floor(cfg) and (cwt or level <= world.q.AUTO_MAX_P or ahead)
-
-
-def level_of(cfg, labels):
-    low = {l.lower() for l in labels}
-    return min([5] + [i + 1 for i, l in enumerate(cfg["p_labels"]) if l.lower() in low])
-
-
-def held(world, cfg, repo, x, labels, blocked, status, queued):
-    """What keeps the queue from this issue, without what ends by itself. queued: it is in the queue because of an issue that it holds up."""
-    if cfg.get("team_kind") in ("special", "epic", "category") or not (cfg.get("project_number") or cfg.get("queue_label")) \
-            or repo.split("/")[1] in (cfg.get("self_managed_repos") or []):
-        return {"no-queue"}
-    rest = {"assignees": x["assignees"]["nodes"], "labels": [{"name": l} for l in labels], "type": x["issueType"], "issue_dependencies_summary": {"blocked_by": len(blocked)}}
-    return set(world.q.exclusions(cfg, rest, repo.split("/")[1], status, False, False, sorted(blocked))) - ({"not-queued"} if queued else set())
-
-
-def passes(world, cfg, repo, x, labels, status):
-    """Like the queue: an issue passes its priority on to what it waits for only when nothing but that wait holds it."""
-    return not held(world, cfg, repo, x, labels, (), status, True)
-
-
-NO_LIFT = (5, False, False)
-
-
 class Others:
-    """The issues that this one blocks or is blocked by, read when they are needed."""
+    """The other issues, read when they are needed."""
     def __init__(self):
         self.owners, self.seen = I.owners(), {}
 
@@ -206,47 +176,6 @@ class Others:
             self.seen[ref] = cfg, x
         return self.seen[ref]
 
-    def below(self, world, refs):
-        """Every open issue to which a level passes down from the one that waits for these, along the whole chain. None when it is too long."""
-        todo, done = sorted(refs), []
-        while todo:
-            ref = todo.pop(0)
-            if ref in done:
-                continue
-            done.append(ref)
-            if len(done) > CHAIN:
-                return None
-            try:
-                cfg, t = self.get(ref)
-                if t and I.board(cfg, t)[1] and not passes(world, cfg, ref.split("#")[0], t, I.names(t), I.board(cfg, t)[0]):
-                    continue
-            except (I.Unread, Stop, KeyError, TypeError):
-                continue  # look() reads it again, and counts it
-            todo += [ref_of(b) for b in t["blockedBy"]["nodes"] if b["state"] == "OPEN"] if t else []
-        return done
-
-    def lift_of(self, x):
-        """The best that this issue can inherit from everything that it holds up, along the whole chain. What can't be read counts as the most."""
-        best, todo, done = NO_LIFT, [ref_of(t) for t in x["blocking"]["nodes"] if t["state"] == "OPEN"], set()
-        while todo:
-            ref = todo.pop()
-            if ref in done:
-                continue
-            done.add(ref)
-            if len(done) > CHAIN:
-                return 1, True, True
-            try:
-                cfg, t = self.get(ref)
-            except (I.Unread, Stop, KeyError, TypeError):
-                return 1, True, True
-            if not t:
-                continue
-            low, (status, sure) = {l.lower() for l in I.names(t)}, I.board(cfg, t)
-            best = (min([best[0]] + [i + 1 for i, l in enumerate(cfg["p_labels"]) if l.lower() in low]), best[1] or status == cfg["cwt_status"] or not sure,
-                    best[2] or str(cfg.get("queue_label") or "").lower() in low)
-            todo += [ref_of(b) for b in t["blocking"]["nodes"] if b["state"] == "OPEN"]
-        return best
-
 
 def ref_of(node):
     return f"{node['repository']['nameWithOwner']}#{node['number']}"
@@ -256,19 +185,93 @@ def open_refs(blockers):
     return {r for r, b in blockers.items() if b["state"] == "OPEN"}
 
 
-def newly(world, cfg, repo, x, before, after, lifts):
-    """Could a builder start after the change and not before it, in any world that fits what could be read? before and after: (state, labels, open blockers, own lift)."""
-    status, sure = I.board(cfg, x)
-    columns = [status] if sure else [None, cfg["cwt_status"]]
-    if before[0] != after[0]:
-        columns.append(None)  # a board may move an issue that opens again
-    aheads = [world.rule == "ahead" and f"{repo}#{x['number']}".lower() in world.wanted] if world.sure else [False, True]
+class Node:
+    """An issue as the queue sees it. sides: (open, labels, open blockers) before and after the change. columns: every one that it may stand in."""
+    def __init__(self, world, cfg, ref, x, sides, columns):
+        self.world, self.cfg, self.ref, self.x, self.sides, self.columns = world, cfg, ref, x, sides, columns
+        self.repo, self.short = ref.split("#")[0], ref.split("#")[0].split("/")[1]
+        self.queued = not (cfg.get("team_kind") in ("special", "epic", "category") or not (cfg.get("project_number") or cfg.get("queue_label")) or self.short in (cfg.get("self_managed_repos") or []))
 
-    def one(w, side):
-        state, labels, blocked, more = side
-        lift = (min(w[2][0], more[0]), w[2][1] or more[1], w[2][2] or more[2])
-        return could(world, cfg, repo, {**x, "state": state}, labels, blocked, w[0], w[1], lift)
-    return any(one(w, after) and not one(w, before) for w in itertools.product(columns, aheads, lifts))
+    def excluded(self, side, column):
+        """What keeps the queue from it, without what ends by itself (no orchestrator, a pause, a failed start, an open tab)."""
+        _, labels, blocked = self.sides[side]
+        rest = {"assignees": self.x["assignees"]["nodes"], "labels": [{"name": l} for l in labels], "type": self.x["issueType"], "issue_dependencies_summary": {"blocked_by": len(blocked)}}
+        return self.world.q.exclusions(self.cfg, rest, self.short, column, False, False, sorted(blocked))
+
+    def held(self):
+        """Before and after, in every column, something else than a wait keeps it back: then it neither starts nor passes anything on."""
+        return not self.queued or all(any(not e.startswith("blocked-by:") and e != "not-queued" for e in self.excluded(side, c)) for side in (0, 1) for c in self.columns)
+
+    def row(self, side, column):
+        low = {l.lower() for l in self.sides[side][1]}
+        return {"ref": self.ref, "repo": self.short, "number": self.x["number"], "excluded": list(self.excluded(side, column)), "unblocks": [], "cwt": column == self.cfg["cwt_status"],
+                "p_level": min([5] + [i + 1 for i, l in enumerate(self.cfg["p_labels"]) if l.lower() in low])}
+
+    def signs(self, side):
+        """Everything about it that the queue goes by."""
+        return self.sides[side][0], self.sides[side][2], [(self.row(side, c)["p_level"], sorted(self.excluded(side, c))) for c in self.columns]
+
+
+def may_start(world, cfg, row):
+    aheads = [world.rule == "ahead" and row["ref"].lower() in world.wanted] if world.sure else [False, True]
+    return not row["excluded"] and row["p_level"] <= world.floor(cfg) and any(row["cwt"] or row["p_level"] <= world.q.AUTO_MAX_P or a for a in aheads)
+
+
+def newly(world, others, cfg, repo, x, before, after):
+    """[ref] of every issue on which a builder could start after the change and not before it, with this one: the queue's own rule for passing priorities on
+    (inherit_priority), run on this issue and all that it is tied to, as they were and as they will be. before and after: (state, labels, open blockers).
+    What can't be read counts as "could start"; so does a net of more than CHAIN issues."""
+    ref = f"{repo}#{x['number']}"
+    status, sure = I.board(cfg, x)
+    columns = ([status] if sure else [None, cfg["cwt_status"]]) + ([None] if before[0] != after[0] and status else [])  # a board may move an issue that opens again
+    me = Node(world, cfg, ref, x, [(s[0] == "OPEN", s[1], {b.lower() for b in s[2]}) for s in (before, after)], columns)
+    if me.signs(0) == me.signs(1):
+        return []
+    nodes, hits, unknown, reads = {ref.lower(): me}, [], [], 0
+    todo = sorted(before[2] | after[2]) + [ref_of(t) for t in x["blocking"]["nodes"] if t["state"] == "OPEN"]
+    while todo:
+        r = todo.pop(0)
+        if r.lower() in nodes or r in unknown:
+            continue
+        reads += 1
+        if reads > 4 * CHAIN or sum(n is not None and not n.held() for n in nodes.values()) > CHAIN:
+            return [*hits, ref, MANY]
+        try:
+            c, t = others.get(r)
+        except (I.Unread, Stop, KeyError, TypeError):
+            unknown.append(r)
+            continue
+        if not t or t["state"] != "OPEN":
+            nodes[r.lower()] = None
+            continue
+        blocked = [{ref_of(b).lower() for b in t["blockedBy"]["nodes"] if (me.sides[side][0] if ref_of(b).lower() == ref.lower() else b["state"] == "OPEN")} for side in (0, 1)]
+        for side in (0, 1):  # the change may tie them only now, or no longer
+            if r.lower() in me.sides[side][2] and not me.sides[side][0]:
+                blocked[side].discard(ref.lower())
+        col, known = I.board(c, t)
+        node = nodes[r.lower()] = Node(world, c, r, t, [(True, I.names(t), b) for b in blocked], [col] if known else [None, c["cwt_status"]])
+        if not node.held():
+            todo += [ref_of(b) for k in ("blockedBy", "blocking") for b in t[k]["nodes"] if b["state"] == "OPEN"]
+    nodes = {k: n for k, n in nodes.items() if n and n.queued}
+    if unknown:
+        return [ref, *unknown]
+    if sum(len(n.columns) > 1 for n in nodes.values()) > 5:
+        return [n.ref for n in nodes.values() if not n.held()]
+    found = set()
+    for where in itertools.product(*(n.columns for n in nodes.values())):
+        can = [set(), set()]
+        for side in (0, 1):
+            for c in {n.cfg["project"]: n.cfg for n in nodes.values()}.values():
+                mine = {k: n.row(side, col) for (k, n), col in zip(nodes.items(), where) if n.cfg["project"] == c["project"] and n.sides[side][0]}
+                blocks = {}
+                for k in mine:
+                    for b in nodes[k].sides[side][2]:
+                        if b in mine:
+                            blocks.setdefault((mine[b]["repo"], mine[b]["number"]), []).append((mine[k]["repo"], mine[k]["number"]))
+                world.q.inherit_priority(c["org"], list(mine.values()), blocks)
+                can[side] |= {k for k, r in mine.items() if may_start(world, c, r)}
+        found |= can[1] - can[0]
+    return [nodes[k].ref for k in sorted(found)]
 
 
 # ---------- the warnings ----------
@@ -338,54 +341,27 @@ def strangers(cfg, ref):
     return (f" (with text by {', '.join(who)}, who isn't trusted)" if who else ""), sorted(n["code"] for n in found)
 
 
-def set_free(world, others, cfg, repo, x, before, after):
-    """[(another issue on which work may start or go on because of this change, words, checksum)]. before and after as in newly(), of the issue itself."""
-    ref, out = f"{repo}#{x['number']}".lower(), []
-
-    def look(r, change):
-        c = None
-        try:
-            c, t = others.get(r)
-            hit = bool(t) and change(c, r.split("#")[0], t)
-        except (I.Unread, Stop, KeyError, TypeError):
-            hit = True
-        if hit:
-            out.append((r, *(strangers(c, r) if c else (" (it can't be read)", None))))
+def set_free(world, cfg, repo, x, before, after):
+    """(may a builder start on this issue because of the change, [(another issue on which work may start or go on, words, checksum)])."""
+    others, ref = Others(), f"{repo}#{x['number']}"
+    free = newly(world, others, cfg, repo, x, before, after)
     if after[0] == "CLOSED" and before[0] == "OPEN":
-        def freed(c, r, t):
-            b = open_refs({ref_of(k): k for k in t["blockedBy"]["nodes"]})
-            rest = {k for k in b if k.lower() != ref}
-            agent = agent_of(c, r, t["number"])
-            if not rest and (agent is None or paused(agent).get("reason") == "blocked"):
-                return True
-            return newly(world, c, r, t, (t["state"], I.names(t), b, NO_LIFT), (t["state"], I.names(t), rest, NO_LIFT), [NO_LIFT, others.lift_of(t)])
-        for t in x["blocking"]["nodes"]:
-            if t["state"] == "OPEN":
-                look(ref_of(t), freed)
-    elif after[0] == "OPEN" and before != after:
-        status, sure = I.board(cfg, x)
-        columns = [status] if sure else [None, cfg["cwt_status"]]
-
-        def gives(side, lift, certainly):
-            """What this issue passes on to those that it waits for. certainly: only what it passes on in every column that it may stand in."""
-            if side[0] != "OPEN" or not (all if certainly else any)(passes(world, cfg, repo, x, side[1], c) for c in columns):
-                return NO_LIFT
-            cwt = status == cfg["cwt_status"] if sure else not certainly
-            return min(level_of(cfg, side[1]), lift[0]), lift[1] or cwt, lift[2] or str(cfg.get("queue_label") or "").lower() in {l.lower() for l in side[1]}
-        worlds = [(gives(before, l, True), gives(after, l, False)) for l in {NO_LIFT, others.lift_of(x)}]
-        if all(a == b for a, b in worlds) and after[2] <= before[2]:
-            return out  # nobody below gets more than before
-        had, chain = others.below(world, before[2]) or [], others.below(world, after[2])
-
-        def lifted(c, r, t):
-            side = (t["state"], I.names(t), open_refs({ref_of(k): k for k in t["blockedBy"]["nodes"]}))
-            was = any(r.split("#")[0] + f"#{t['number']}" == h for h in had)
-            return any(newly(world, c, r, t, side + (b if was else NO_LIFT,), side + (a,), [NO_LIFT]) for b, a in worlds)
-        for ref_below in chain or []:
-            look(ref_below, lifted)
-        if chain is None:
-            out.append((f"some of the more than {CHAIN} issues that this one waits for", "", None))
-    return out
+        for r in [ref_of(t) for t in x["blocking"]["nodes"] if t["state"] == "OPEN"]:
+            try:
+                c, t = others.get(r)
+                agent = agent_of(c, r, t["number"]) if t else {}
+                waits = t and {ref_of(b).lower() for b in t["blockedBy"]["nodes"] if b["state"] == "OPEN"} - {ref.lower()}
+                if t and not waits and (agent is None or paused(agent).get("reason") == "blocked"):
+                    free.append(r)
+            except (I.Unread, Stop, KeyError, TypeError):
+                free.append(r)
+    out = []
+    for r in sorted(set(free) - {ref}):
+        c = None
+        with contextlib.suppress(I.Unread, Stop, KeyError, TypeError):
+            c = others.get(r)[0] if r != MANY else None
+        out.append((r, *(strangers(c, r) if c else ("" if r == MANY else " (it can't be read)", None))))
+    return ref in free, out
 
 
 def start_need(digest, starts, also):
@@ -400,10 +376,9 @@ def warnings(world, now, spec, target, digest, posts, had):
     was, wanted, unwanted = had["labels"], {l.lower() for l in spec.get("add_labels") or []}, {l.lower() for l in spec.get("remove_labels") or []}
     out = label_needs(cfg, digest, [l for l in target["labels"] if l not in was and l.lower() in wanted], [l for l in was if l not in target["labels"] and l.lower() in unwanted])
     held_by = {r for r, st in had["blockers"].items() if (now.blockers[r]["state"] if r in now.blockers else st) == "OPEN"}
-    others, state = Others(), target["state"].upper()
-    before, after = (had["state"], was, held_by, NO_LIFT), (state, target["labels"], open_refs(target["blockers"]), NO_LIFT)
-    starts = newly(world, cfg, repo, x, before, after, [NO_LIFT, others.lift_of(x)] if state == "OPEN" else [NO_LIFT])
-    out += start_need(digest, starts, set_free(world, others, cfg, repo, x, before, after))
+    before, after = (had["state"], was, held_by), (target["state"].upper(), target["labels"], open_refs(target["blockers"]))
+    starts, also = set_free(world, cfg, repo, x, before, after)
+    out += start_need(digest, starts, also)
     claim = next((l for l in was if l.lower().startswith("managed-by:") and l.lower() != str(cfg.get("claim_label") or "").lower()), None)
     if claim:
         out.append(need("claimed", digest, f"{claim.split(':', 1)[1]} works on this issue"))
@@ -726,7 +701,7 @@ def guarded(ref, request, spec, do):
         so_far = begun(request) if e.code != UNSURE and e.out.get("reason") != "request" else None
         if so_far and any(s["ok"] is not False for s in so_far["steps"]):
             e.out = {**so_far, **e.out}
-            e.why = e.why.replace("nothing was written", "what is left wasn't written") if "nothing was written" in e.why else f"{e.why}; what is left wasn't written"
+            e.why = e.why.replace("nothing was written", "what is left wasn't written") if "nothing was written" in e.why else e.why if "what is left" in e.why else f"{e.why}; what is left wasn't written"
         log(CODES[e.code], ref, request, spec, reason=e.out.get("reason"))
         raise
     except Exception as e:  # noqa: BLE001  whatever it is: the caller has to know whether something may be written
@@ -828,9 +803,8 @@ def new(repo, shown, request, raw, remote=None):
             if not untouched(rec, now):
                 raise Stop(CHANGED, "somebody else changed the new issue in between; what is left wasn't written", reason="revision", issue=now.shape())
         x = now.x if now else {"number": 0, "state": "OPEN", "assignees": {"nodes": []}, "issueType": {"name": spec["type"]} if spec.get("type") else None, "blocking": {"nodes": []}, "projectItems": {"nodes": []}}
-        world, before, side = I.World(), ("CLOSED", [], set(), NO_LIFT), ("OPEN", labels, open_refs(blockers), NO_LIFT)
-        starts = newly(world, cfg, repo, x, before, side, [NO_LIFT])
-        needs = label_needs(cfg, code, added, []) + start_need(code, starts, set_free(world, Others(), cfg, repo, x, before, side)) + (text_needs(code, now, spec, None) if now and starts else []) \
+        starts, also = set_free(I.World(), cfg, repo, x, ("CLOSED", [], set()), ("OPEN", labels, open_refs(blockers)))
+        needs = label_needs(cfg, code, added, []) + start_need(code, starts, also) + (text_needs(code, now, spec, None) if now and starts else []) \
             + word_needs(vis, code, {k: posts[k].replace(mark, "").strip() for k in posts})
         accept(needs, spec.get("confirm") or [], now.shape() if now else None, bool(rec))
         if not rec:

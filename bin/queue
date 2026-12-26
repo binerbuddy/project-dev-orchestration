@@ -159,15 +159,16 @@ def recent_failures():
     return out
 
 
-def inherit_priority(org, rows):
+def inherit_priority(org, rows, blocks=None):
     """Priority inheritance: a blocker runs at the best P-level (and CWT) of what it holds up.
 
     Without this, a P4 blocking a P2 deadlocks: the P2 is excluded as blocked, and the P4 only
     runs with `drain`. A blocked issue passes its level on only when being blocked is its sole
     exclusion (it would run otherwise); applied transitively, so Z blocks A blocks B lifts Z.
+    blocks: what each issue holds up, when the caller knows it already ((repo, number): [(repo, number)]).
     """
     by_key = {(r["repo"], r["number"]): r for r in rows}
-    blocks = blocking_targets(org, rows)
+    blocks = blocking_targets(org, rows) if blocks is None else blocks
 
     def wants_to_run(r):
         return all(x.startswith("blocked-by:") for x in r["excluded"])
