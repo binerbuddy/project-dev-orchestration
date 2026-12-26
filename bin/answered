@@ -214,6 +214,17 @@ def main():
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--project")
     a = ap.parse_args()
+    try:
+        t = pdo_card.trial()  # before anything is read or written: a trial that reaches real folders is refused
+    except pdo_card.Stop as e:
+        print(f"answered: {e.why}", file=sys.stderr)
+        return e.code
+    if a.action == "deliver" and t is None and pdo_card.mod("priority").in_agent():
+        print("answered: the timer hands answers out, not an agent's session: see pdo answered timer status", file=sys.stderr)
+        return 3
+    if a.action == "timer" and a.what == "install" and (t is not None or os.environ.get("PDO_FLEET_DIR")):
+        print("answered: install the timer from a shell without PDO_FLEET_DIR: it would keep that folder", file=sys.stderr)
+        return 2
     if a.action == "show":
         return cmd_show(a.what or "", a.json)
     if a.action == "list":

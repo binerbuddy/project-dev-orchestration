@@ -3075,6 +3075,33 @@ m2 = json.loads(json.dumps(m)); m2["answered"]["picked_up_at"] = 1; print("resum
 age(r["id"], at=1900); c.tick(); c.tick(); print("late", sum("30 minutes" in x["line"] and x["to"] == "Repo Manager (acme)" for x in load("fleet/answers/trial-sent.json")))
 m["gate"]["questions"][1]["question"] = "Which index?"; store("state/agents/widget-1.json", m)
 print("changed", json.loads(subprocess.run([os.path.join(BIN, "answered"), "show", r["id"], "--json"], capture_output=True, text=True).stdout)["question_changed"], pdo_config.card_answer(m))
+# GitHub refuses part 1 while part 2 comes in: part 2 waits, and nothing is lost
+store("state/agents/gadget-4.json", {**load("state/agents/widget-1.json"), "repo": "gadget", "number": 4, "name": "gadget-4 names", "card": None, "answered": None,
+      "paused": {"reason": "decision", "since": 1}}); crash(None)
+orig, seen = c.post, []
+def slow(rec):
+    seen.append(say("gadget", 4, answers=[{"question": 1, "option": None}], text="main", post=False)); return "refused", "HTTP 403"
+trial = load("fleet/answers/trial.json"); trial["repos"]["acme/gadget"] = "private"; store("fleet/answers/trial.json", trial)
+c.post = slow; r = say("gadget", 4); c.post = orig; held = c.ask_card(cfg, "gadget", 4)["open"], load("state/agents/gadget-4.json")["paused"].get("answer")
+def odd(rec): raise c.Stop(1, "x", recorded=False)
+c.post = odd; r2 = say("gadget", 4); c.post = orig; print("stopped after the record", r2[0], r2[1]["recorded"])
+print("both at once", seen[0][0], seen[0][1]["reason"], seen[0][1]["recorded"], r[0], *held)
+# a trial must be a closed world: not an agent's own folder next to somebody else's records
+import shutil
+agent = open(os.path.join(D, "state/agents/widget-6.json"), "rb").read()
+own = os.path.join(os.path.dirname(D), "own"); os.makedirs(own + "/fleet/answers"); os.makedirs(own + "/state/agents"); shutil.copytree(os.path.join(D, "cfg"), own + "/cfg")
+json.dump({"repos": {"acme/widget": "private"}, "allow_agents": True}, open(own + "/fleet/answers/trial.json", "w"))
+def forged(**env):
+    a = [subprocess.run([os.path.join(BIN, *x[:1]), *x[1:]], input="{}", capture_output=True, text=True, env={**os.environ, "CLAUDECODE": "1", **env}).returncode for x in (
+        ("answer-card", "acme/widget#6", "--project", "acme", "--kind", "decision", "--if-revision", "0" * 64, "--request", str(uuid.uuid4()), "--json"), ("answered", "deliver"), ("answered", "show", "0" * 12))]
+    return a
+F2 = own + "/fleet"
+print("foreign state", forged(PDO_FLEET_DIR=F2), "foreign config", forged(PDO_FLEET_DIR=F2, PDO_STATE_DIR=own + "/state"))
+with open(own + "/cfg/projects/acme.env", "a") as fh: fh.write(f"PDO_STATE_DIR={D}/state\n")
+print("by its config", forged(PDO_FLEET_DIR=F2, PDO_STATE_DIR=own + "/state", PDO_CONFIG_DIRS=own + "/cfg"))
+os.rename(own + "/state", own + "/state.old"); os.symlink(D + "/state", own + "/state")
+print("by a link", forged(PDO_FLEET_DIR=F2, PDO_STATE_DIR=own + "/state", PDO_CONFIG_DIRS=own + "/cfg"), open(os.path.join(D, "state/agents/widget-6.json"), "rb").read() == agent)
+os.remove(F2 + "/answers/trial.json"); print("no trial", forged(PDO_FLEET_DIR=F2)[1])
 os.environ.pop("PDO_FLEET_DIR"); os.environ["XDG_STATE_HOME"] = D + "/x"; os.makedirs(D + "/x/pdo-fleet/answers"); store("x/pdo-fleet/answers/trial.json", {})
 try: print(c.trial())
 except c.Stop as e: print("real folder", e.code)
@@ -3091,6 +3118,12 @@ held back 6 6 6
 resumed with it False True
 late 1
 changed True None
+stopped after the record 7 True
+both at once 1 busy False 1 [0, 1] None
+foreign state [2, 2, 2] foreign config [2, 2, 2]
+by its config [2, 2, 2]
+by a link [2, 2, 2] True
+no trial 3
 real folder 2"
 
 # --- pdo dispatcher ---

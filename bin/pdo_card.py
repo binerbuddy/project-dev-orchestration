@@ -6,9 +6,11 @@ an answer, and what an answer doesn't cover. The record of the click counts, nev
 Records: <fleet dir>/answers/<id>.json, one per answer, and log.jsonl there (never the text). A trial: a trial.json in that folder
 ({"repos": {"acme/widget": "public"}, "prs": {"acme/widget#5": {"head": "<sha>"}}, "labels": {"acme/widget#7": ["Security"]},
 "slots": [], "allow_agents": true, "crash": "after-record" | "post-lost" | "post-refused"}) keeps it away from GitHub and from every tab;
-it is refused in the real folder. "slots" are made-up tabs ({"name", "status", "blocked"}); what they would get goes to trial-sent.json, and
+it is refused unless the
+whole trial is a folder of its own (tests/card-trial makes one). "slots" are made-up tabs ({"name", "status", "blocked"}); what they would get goes to trial-sent.json, and
 comments to trial-comments.json.
 """
+import concurrent.futures
 import contextlib
 import fcntl
 import glob
@@ -17,6 +19,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import pwd
 import re
 import subprocess
 import sys
@@ -82,17 +85,56 @@ def read(path, default=None):
         return default
 
 
-_TRIAL = {}
+_CLOSED = set()
+
+
+def inside(a, b):
+    return a == b or a.startswith(b.rstrip("/") + "/")
+
+
+def closed(fleet):
+    """Why this trial isn't a world of its own, or None. Its settings switch off who may answer, so nothing that it reaches may be real: the folder
+    has exactly fleet, state, and cfg side by side, every project's records are in that state, and none of the real folders is in there."""
+    root = os.path.dirname(fleet)
+    dirs = [os.path.realpath(d) for d in (os.environ.get("PDO_CONFIG_DIRS") or "").split(":") if d]
+    if fleet != os.path.join(root, "fleet") or dirs != [os.path.join(root, "cfg")] or os.path.realpath(os.environ.get("PDO_STATE_DIR") or "/") != os.path.join(root, "state"):
+        return "its fleet, state, and cfg folders must be side by side in one trial folder, and set as tests/card-trial says"
+
+    def states(env):
+        run = lambda *a: subprocess.run([os.path.join(BIN, "pdo-config"), *a], capture_output=True, text=True, env=env, cwd="/")  # noqa: E731
+        names = run("--list")
+        if names.returncode:
+            raise ValueError("the projects can't be listed")
+        names = [x.split(" ", 1)[0] for x in names.stdout.splitlines() if x.strip()]
+        with concurrent.futures.ThreadPoolExecutor(8) as ex:
+            got = list(ex.map(lambda n: run("--json", "--project", n), names))
+        if any(r.returncode for r in got):
+            raise ValueError("a project can't be read")
+        return [os.path.realpath(json.loads(r.stdout)["state_dir"]) for r in got]
+    try:
+        for d in states(None):
+            if d != os.path.join(root, "state") or os.path.realpath(os.path.join(d, "agents")) != os.path.join(root, "state", "agents"):
+                return "a project keeps its records outside the trial folder"
+        home = pwd.getpwuid(os.getuid()).pw_dir  # not $HOME, which anybody can set
+        clean = {k: v for k, v in os.environ.items() if not k.startswith(("PDO_", "XDG_"))}
+        real = [os.path.realpath(os.path.join(home, ".local", "state")), *states(dict(clean, HOME=home))]
+    except (OSError, ValueError, KeyError) as e:
+        return f"it can't be told what is real ({e})"
+    return "it has one of the real folders in it" if any(inside(r, root) or inside(root, r) for r in real) else None
 
 
 def trial():
-    """The trial's settings, or None. Only in a fleet folder of its own."""
+    """The trial's settings, or None. Refused unless the trial is a closed world (closed())."""
     f = os.path.join(folder(), "trial.json")
     if not os.path.lexists(f):
         return None
-    real = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "pdo-fleet")
-    if not os.environ.get("PDO_FLEET_DIR") or os.path.realpath(pdo_config.fleet_dir()) == os.path.realpath(real):
-        raise Stop(USAGE, f"{f} is in the real folder: remove it", recorded=False)
+    fleet = os.path.realpath(pdo_config.fleet_dir())
+    now = (fleet, os.environ.get("PDO_STATE_DIR"), os.environ.get("PDO_CONFIG_DIRS"))
+    if now not in _CLOSED:
+        why = closed(fleet)
+        if why:
+            raise Stop(USAGE, f"{f} isn't a trial that may run: {why}", recorded=False)
+        _CLOSED.add(now)
     return read(f, {})
 
 
@@ -714,6 +756,8 @@ def answer(cfg, kind, ref, revision, shown, request, raw):
             else:
                 slots(fresh=True)
                 card = find_card(cfg, kind, ref)
+            if any((r.get("comment") or {}).get("state") == "posting" for r in card["given"]):  # GitHub may still refuse that one, and then it is taken back
+                raise Stop(FAILED, "an earlier answer to this card is being posted right now, so nothing was recorded: try again in a minute", reason="busy", recorded=False)
             other = elsewhere(meta) or (shape(card["given"][-1]) if card["complete"] else None)
             if other:
                 raise Stop(CHANGED, "it was answered before; nothing was recorded", reason="answered", recorded=False, answer=other)
@@ -760,7 +804,9 @@ def answer(cfg, kind, ref, revision, shown, request, raw):
                 log("comment", rec, state=state)
         deliver(rid)
         rec = read(path_of(rid))
-    except Stop:
+    except Stop as e:
+        if e.code != UNSURE and recorded(request):  # whatever stopped it, the answer stands
+            raise Stop(UNSURE, "the answer is recorded, and the rest goes on by itself", **result(read(path_of(rid)), "unsure")) from None
         raise
     except Exception as e:  # noqa: BLE001 - it is recorded, so this must never look like a failure
         raise Stop(UNSURE, f"the answer is recorded, and the rest goes on by itself ({type(e).__name__})", **result(rec, "unsure")) from None
@@ -776,7 +822,8 @@ def take_back(rec, why):
             c = m.get("card") or {}
             if rec["id"] not in (c.get("ids") or []):
                 return False
-            m["card"] = {"base": c["base"], "ids": rec["earlier"], "complete": False, "picked_up_at": None} if rec["earlier"] else None
+            ids = [x for x in c["ids"] if x != rec["id"]]
+            m["card"] = {"base": c["base"], "ids": ids, "complete": False, "picked_up_at": None} if ids else None
         change_agent(rec, undo)
     rec.update(state="taken back", error=why[:300], text="", answers=[], comment=None)
     save(rec)
