@@ -86,7 +86,7 @@ new(issue(1)); pdo_config.new_work_paused = lambda: {"at": 1}; ok("new work is p
 ok("no board: only what is in the queue", ("0000", "1110"), (will(one(issue(1), repo="acme/lib")), will(one(issue(1, labels=["queue:work"]), repo="acme/lib")))); ok("a repo that a project leaves to another belongs to the other", "lib", one(issue(1), repo="acme/lib")["project"]); ok("a special team has no orchestrator", "0000", will(one(issue(1), repo="acme/notes")))
 new(issue(1), repo="acme/lib"); I.triage(); ok("the board is asked for only where there is one", {"acme/widget": "true", "acme/lib": "false", "acme/notes": "false"}, {r: next(x[2:] for x in a if x.startswith("b=")) for r, a in G.calls})
 # the revision
-base = S()["revision"]; ok("the same issue: the same revision", base, S()["revision"])
+base = S()["revision"]; ok("the revision is a whole SHA-256", 64, len(base)); ok("the same issue: the same revision", base, S()["revision"])
 for n, k in (("title", dict(title="z")), ("body", dict(body="z")), ("label", dict(labels=["needs-triage", "bug"])), ("blocker", dict(blockedBy=[dep("acme/lib#4")])), ("a blocker's state", dict(blockedBy=[dep("acme/lib#4", "CLOSED")]))): ok(f"another {n}: another revision", True, S(**k)["revision"] != base)
 ok("the order of labels doesn't matter", S(labels=["a", "needs-triage"])["revision"], S(labels=["needs-triage", "a"])["revision"])
 # show

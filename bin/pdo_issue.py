@@ -252,8 +252,9 @@ def names(x):
 
 
 def revision(x):
-    """Of the title, the text, the state, the labels, and the blockers. A new comment doesn't change it."""
-    return sha([x["title"], x["body"] or "", x["state"], x["stateReason"], sorted(names(x)), sorted(f"{b['repository']['nameWithOwner']}#{b['number']} {b['state']}".lower() for b in x["blockedBy"]["nodes"])])[:16]
+    """Of the title, the text, the state, the labels, and the blockers. A new comment doesn't change it.
+    The whole checksum: a short one could be met on purpose by whoever writes the issue."""
+    return sha([x["title"], x["body"] or "", x["state"], x["stateReason"], sorted(names(x)), sorted(f"{b['repository']['nameWithOwner']}#{b['number']} {b['state']}".lower() for b in x["blockedBy"]["nodes"])])
 
 
 def when(t):
