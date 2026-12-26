@@ -181,4 +181,12 @@ t = net(i30=dict(labels=["P4-low"]), i31=dict(labels=["P4-low"], blocked_by=["ac
 t, go = half(title="A", body="b", priority="P4"); hub(t, "24", labels=["P1-urgent"], blocked_by=["acme/widget#23"], board="Backlog"); c, d = go(); ok("a P1 waits for the half-made issue since: it needs a yes", (6, ["starts-work"]), (c, kinds(d)))
 t = T(); hub(t, "11", comments=[{"id": 1000 + k, "author": "stranger", "body": f"c{k}"} for k in range(55)]); c, d = t.change("widget#11", priority="P2"); al = codes(d); ok("more than 50 codes are asked for, and can be given", (6, True, 0), (c, len(al) > 50, t.change("widget#11", priority="P2", confirm=al)[0]))
 ok("a key inside a code isn't logged", (2, False), (t.change("widget#11", title="x", confirm=[f"x:{key}:" + "0" * 64])[0], key in open(t.d + "/fleet/issue-log.jsonl").read()))
+# Security's reading: a text that is only sent along stays the stranger's
+def strange(**s): t = T(); hub(t, "12", comments=[]); x = t.x("widget#12"); c, d = t.change("widget#12", priority="P2", **{k: v(x) for k, v in s.items()}); return c, kinds(d)
+same, full = {"title": lambda x: x["title"], "body": lambda x: x["body"]}, (6, ["starts-work", "untrusted-author:issue"])
+ok("title and body sent along unchanged: the stranger's text still needs its yes", full, strange(**same)); ok("... also with one line break more", full, strange(title=same["title"], body=lambda x: x["body"] + "\r\n"))
+ok("... one of them new: the other one still needs it", full, strange(title=lambda x: "New", body=same["body"])); ok("... both new: only the start", (6, ["starts-work"]), strange(title=lambda x: "New", body=lambda x: "New"))
+t, go = halfway2("12", title="New", body="New too", priority="P2"); c, d = go(); ok("... and its own change still counts when the request goes on", 0, c)
+for n, k, v in (("a hidden character", "body", "a\u200bb"), ("one that turns the text", "title", "a\u202eb"), ("one in a comment", "comment", "a\u2066b")): c, d = T().change("widget#11", **{k: v}); ok(f"{n} is refused in a private repo too", (4, "hidden"), (c, d["reason"]))
+ok("an emoji and CRLF are fine", 0, T().change("widget#11", body="a\r\n\U0001F468\u200d\U0001F469\u200d\U0001F467 \u2764\ufe0f")[0])
 sys.exit(bad)

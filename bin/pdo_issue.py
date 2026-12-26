@@ -7,6 +7,7 @@ import argparse
 import concurrent.futures
 import contextlib
 import datetime
+import functools
 import json
 import os
 import re
@@ -50,9 +51,15 @@ class Unread(Exception):
     """This repo or issue can't be read now. The text is for the human and never holds GitHub's own text."""
 
 
+@functools.cache
+def trial():
+    """pdo_card.trial(), decided once for the whole run: a trial that ends in the middle must never go on with the real GitHub."""
+    return pdo_card.trial()
+
+
 def gh(repo, *args):
     """The project's own GitHub login. In a trial (pdo_card.trial) a made-up GitHub in the trial's folder: never the real one."""
-    if pdo_card.trial() is None:
+    if trial() is None:
         return box().gh(repo, *args)
     if "hub" not in _HUB:
         import importlib.util

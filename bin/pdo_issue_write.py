@@ -289,11 +289,17 @@ def label_needs(cfg, digest, added, removed):
     return out
 
 
-def text_needs(digest, now, spec, since):
-    """A code for each text that a builder would read and that somebody who isn't trusted wrote. since: only what is newer (epoch), or None for everything."""
+def own_texts(spec, before):
+    """The fields whose text the human really changes. One that is only sent along stays the text of whoever wrote it. before: the checksums from before the request."""
+    return {k for k in ("title", "body") if k in spec and sha(norm(spec[k])) != before[k]}
+
+
+def text_needs(digest, now, own, since):
+    """A code for each text that a builder would read and that somebody who isn't trusted wrote. own: the fields that the human writes new.
+    since: only what is newer (epoch), or None for everything."""
     x, repo, out = now.x, now.repo, []
     fresh = lambda t: since is None or I.when(t).timestamp() >= since  # noqa: E731
-    stays = [k for k in ("title", "body") if k not in spec]
+    stays = [k for k in ("title", "body") if k not in own]
 
     def add(place, text, person, words):
         name = person["login"] or "a deleted account"
@@ -334,7 +340,7 @@ def strangers(cfg, ref):
     """Who else wrote in this issue without being trusted: (words for the human, a checksum of those texts)."""
     try:
         repo, n = ref.split("#")
-        found = text_needs("", Now(cfg, repo, int(n), []), {}, None)
+        found = text_needs("", Now(cfg, repo, int(n), []), (), None)
     except (I.Unread, Stop, KeyError, TypeError):
         return " (its texts can't be read)", None
     who = sorted({n["by"] for n in found})
@@ -370,7 +376,7 @@ def start_need(digest, starts, also):
     return [need("starts-work", sha([digest, bool(starts), also]), "After this change, " + ", and ".join(words))] if words else []
 
 
-def warnings(world, now, spec, target, digest, posts, had):
+def warnings(world, now, spec, target, digest, posts, had, own):
     """Everything that the human has to accept for this change, as [{code, text}]. had: the issue as it was before the request, also when a part is written already."""
     cfg, repo, x = now.cfg, now.repo, now.x
     was, wanted, unwanted = had["labels"], {l.lower() for l in spec.get("add_labels") or []}, {l.lower() for l in spec.get("remove_labels") or []}
@@ -398,9 +404,9 @@ def warnings(world, now, spec, target, digest, posts, had):
             since = pz.get("since") or 0
             out.append(need("wakes-agent", digest, "The issue's agent is paused, and goes on because of this change" + (", with your comment as its answer" if spec.get("comment") else "")))
     if starts:
-        out += text_needs(digest, now, spec, None)
+        out += text_needs(digest, now, own, None)
     elif since is not None:
-        out += text_needs(digest, now, spec, since)
+        out += text_needs(digest, now, own, since)
     return out + word_needs(now.vis, digest, posts)
 
 
@@ -427,6 +433,8 @@ def ready(repo, vis, labels, spec, marks):
     for k in LIMITS:
         if k not in spec:
             continue
+        if hit := ib.hidden_in(spec[k].replace("\r\n", "\n")):
+            raise Stop(REFUSED, f"the {k} has a character that nobody sees or that turns the text around ({hit[0]}, line {hit[1]}); nothing was written", reason="hidden")
         t = pdo_card.plain(spec[k]) if k == "comment" else spec[k]  # a hidden mark in a comment must never look like the engine's
         if any(ib.key_in(r) for r in ib.readings(t)):
             raise Stop(REFUSED, f"the {k} has what looks like a key or a password; nothing was written", reason="key")
@@ -659,7 +667,7 @@ def earlier(request, digest):
 # ---------- the commands ----------
 
 def allowed(remote):
-    t = pdo_card.trial()
+    t = I.trial()
     if remote is not None:
         raise Stop(NOT_ALLOWED, "an issue is changed at the desk only")
     if not (t is not None and t.get("allow_agents") is True) and mod("priority").in_agent():
@@ -756,7 +764,7 @@ def change(ref, revision, shown, request, raw, remote=None):
         if rec and not untouched(rec, now):
             raise Stop(CHANGED, "somebody else changed the issue in between; what is left wasn't written", reason="revision", issue=now.shape(), steps=rec["steps"])
         # also when an earlier try goes on: a blocker may have closed since, or a stranger written something
-        needs = warnings(I.World(), now, spec, target, sha([ref, revision, now.vis, said]), posts, base)
+        needs = warnings(I.World(), now, spec, target, sha([ref, revision, now.vis, said]), posts, base, own_texts(spec, rec["before"] if rec else facts(now)))
         accept(needs, spec.get("confirm") or [], now.shape({int(m.group(1)) for m in (re.match(r"untrusted-author:comment:(\d+):", k["code"]) for k in needs) if m}) if needs else None, bool(rec))
         if not rec:
             rec = {"request": request, "digest": digest, "ref": ref, "at": int(time.time()), "state": "started", "steps": [], "ref_made": False, "had": base, "before": facts(now),
@@ -804,7 +812,7 @@ def new(repo, shown, request, raw, remote=None):
                 raise Stop(CHANGED, "somebody else changed the new issue in between; what is left wasn't written", reason="revision", issue=now.shape())
         x = now.x if now else {"number": 0, "state": "OPEN", "assignees": {"nodes": []}, "issueType": {"name": spec["type"]} if spec.get("type") else None, "blocking": {"nodes": []}, "projectItems": {"nodes": []}}
         starts, also = set_free(I.World(), cfg, repo, x, ("CLOSED", [], set()), ("OPEN", labels, open_refs(blockers)))
-        needs = label_needs(cfg, code, added, []) + start_need(code, starts, also) + (text_needs(code, now, spec, None) if now and starts else []) \
+        needs = label_needs(cfg, code, added, []) + start_need(code, starts, also) + (text_needs(code, now, ("title", "body"), None) if now and starts else []) \
             + word_needs(vis, code, {k: posts[k].replace(mark, "").strip() for k in posts})
         accept(needs, spec.get("confirm") or [], now.shape() if now else None, bool(rec))
         if not rec:
