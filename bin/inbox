@@ -1023,9 +1023,10 @@ def repo_now(w, key, asked):
     if name and name.lower() != repo.lower():
         w.ask(key, f"GitHub calls {repo} now {name}. Should this still go there?", [repo])
     shown = w.d["valid"].get(repo)
-    own = [x["repo"] for x in named_repos(w.box, w.rep, w.defect(key)[0]["text"]) if x["repo"]]
-    if own and repo not in own and not w.d["repo"] and not named_in(w.d["texts"], repo) and repo not in ((w.rec.get("asked") or {}).get("targets") or []):
-        w.ask(key, f"This would go to {repo}, but the report says that this part is about {', '.join(own)}. Should it go to {repo}?", [repo])
+    # the part's own lines, else the ones above the first part; a name that no project has allows nothing
+    own = named_repos(w.box, w.rep, w.defect(key)[0]["text"]) or named_repos(w.box, w.rep, w.rep["preamble"])
+    if own and repo not in [x["repo"] for x in own] and not w.d["repo"] and not named_in(w.d["texts"], repo) and repo not in ((w.rec.get("asked") or {}).get("targets") or []):
+        w.ask(key, f"This would go to {repo}, but the report says that this part is about {', '.join(x['repo'] or x['text'] for x in own)}. Should it go to {repo}?", [repo])
     if vis == "private":
         ok = shown in ("private", "public") or (named_in(w.d["texts"], repo) if w.d.get("bound") else bool(w.d["texts"]))
     else:

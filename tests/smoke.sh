@@ -2320,6 +2320,9 @@ new p "widget-1 x" <<<$'## One\nRepo: zeta/vault\n\n## Two\nRepo: acme/site\n\n#
 eq "inbox: several known Repo lines: no pick, and all are shown" "$(now p)" '[["zeta/vault","acme/site","acme/widget"],["zeta/vault","acme/site"],false,null]'
 echo "file them" | dc p instruct $V,$S,$W >/dev/null; ib next >/dev/null
 eq "inbox: ... each defect goes only to its own repo, and none to the sender's" "$(fl p 1 acme/widget One x | jq -r .result) $(fl p 1 acme/site One x | jq -r .result) $(fl p 1 zeta/vault One x | jq -r .result) $(fl p 2 zeta/vault Two x | jq -r .result) $(fl p 3 acme/widget Three x | jq -r .result) $(fl p 3 zeta/vault Three x | jq -r .result)" "question question issue question question issue"
+fin p; new p "widget-1 x" <<<$'Repo: foo/other\n\n## One\nRepo: zeta/vault\n\n## Two\nRepo: foo/secret\n\n## Three\nText.'
+dc p file $V,$W >/dev/null; ib next >/dev/null
+eq "inbox: ... a defect whose own line, or the line above them all, names a repo that no project has is a question" "$(fl p 1 zeta/vault One x | jq -r .result) $(fl p 2 zeta/vault Two x | jq -r .result) $(fl p 3 zeta/vault Three x | jq -r .result)" "issue question question"
 i=0; for l in 'https://github.com/zeta/vault' '[zeta/vault](https://github.com/zeta/vault)' '<https://github.com/zeta/vault.git>' '`vault`, see below' '**zeta/vault**'; do
   fin p; new p "widget-1 x" <<<"Repo: $l"$'\n\n## One\nText.'; [[ "$(now p)" == '[["zeta/vault","acme/widget"],["zeta/vault"],true,null]' ]] && i=$((i + 1)) || bad "inbox Repo line: $l" "$(now p)"; done
 for l in 'https://example.com/zeta/vault' '???' ''; do
