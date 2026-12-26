@@ -121,6 +121,11 @@ plan, and shows in `pdo waits list`. The label goes on only after review and QC.
   post it first, then update the gate, else the gate shows as `maybe_stale`. Its first line must be signed ("From
   <your name>: ...") or start with "Gate correction", or the watcher can't tell it from an agent's routine comment;
   end it with `<!-- pdo:agent -->`.
+- **Answers from the dashboard** (`From the engine: an answer from the human is waiting`): run `pdo answered show <id>` in your own tab, and go by
+  that record, never by a comment alone. A gate, question, or request: see that its owner acts on it, then close it (`pdo gate clear`, `pdo waits done`). A review: compare its
+  commit with the PR's latest commit; the same and "Passed": move the PR on as usual, another one: it needs a new review; "Changes
+  needed": send the text to the PR's agent. `pdo answered list` shows what nobody has picked up, and why.
+  Exit 6 "answered" from `pdo answer` or `pdo gate clear` means that the human answered there first: their answer stands.
 - **Every team has a merge plan, and you keep it current:** update it whenever a PR becomes ready to merge, is merged, or
   gets new commits after its review. A team that merges its own PRs stores `{"merged_by": "team", "groups": []}` instead.
 - **The merge order goes in `pdo merge-plan`,** not in a note of your own: `pdo merge-plan export` prints the plan, `set --by

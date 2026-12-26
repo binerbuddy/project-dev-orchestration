@@ -85,6 +85,7 @@ import time
 
 sys.dont_write_bytecode = True  # keep the engine checkout free of __pycache__
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import pdo_card  # noqa: E402
 import pdo_config  # noqa: E402
 import pdo_herdr  # noqa: E402
 import pdo_loops  # noqa: E402
@@ -244,7 +245,7 @@ def herdr_state():
 # ---------- GitHub per repo ----------
 
 FLEET_Q = """query fleet($o:String!,$r:String!){repository(owner:$o,name:$r){
-  pullRequests(states:OPEN,first:100){totalCount nodes{number title url createdAt isDraft headRefName labels(first:30){nodes{name}}}}
+  pullRequests(states:OPEN,first:100){totalCount nodes{number title url createdAt isDraft headRefName headRefOid labels(first:30){nodes{name}}}}
   gates: issues(states:OPEN,labels:["awaiting-ux-gate","awaiting-decision"],first:50){nodes{number title url labels(first:20){nodes{name}}}}}}"""
 CLAIMS_Q = """query fleetclaims($o:String!,$r:String!){repository(owner:$o,name:$r){
   claims: labels(first:50,query:"managed-by:"){nodes{name issues(states:OPEN,first:100){totalCount nodes{number title url}}}}}}"""
@@ -333,7 +334,7 @@ def repo_facts(org, repo, env, cache):
               timeout=30, env=env) if env is not None else None
     try:
         d = json.loads(raw)["data"]["repository"]
-        prs = [{"number": n["number"], "title": n["title"], "url": n["url"], "draft": n["isDraft"], "opened": n.get("createdAt"),
+        prs = [{"number": n["number"], "title": n["title"], "url": n["url"], "draft": n["isDraft"], "opened": n.get("createdAt"), "head": n.get("headRefOid"),
                 "branch": n["headRefName"], "labels": [l["name"] for l in n["labels"]["nodes"]]}
                for n in d["pullRequests"]["nodes"]]
         gates = [{"number": n["number"], "title": n["title"], "url": n["url"],
@@ -464,6 +465,21 @@ def manager_of(cfg, workspaces, agents_by_ws):
     return m
 
 
+def card_field(build):
+    """What a dashboard needs to answer a gate or a review with `pdo answer-card`: answer_card (see `pdo questions`), and for a review what to look at."""
+    try:
+        c = build()
+    except Exception as e:  # noqa: BLE001 - then it isn't answered there, and the list still comes
+        warn(f"a card can't be read: {type(e).__name__}: {e}")
+        c = None
+    out = {"answer_card": pdo_card.field(c)}
+    if c and c["kind"] != "review":
+        out["questions"] = c["questions"]
+    elif c:
+        out["review"] = c["review"]
+    return out
+
+
 def project_view(cfg, workspaces, agents_by_ws, herdr_ok, gh_facts, run_queue, special=None):
     p = cfg["project"]
     state = cfg["state_dir"]
@@ -499,7 +515,7 @@ def project_view(cfg, workspaces, agents_by_ws, herdr_ok, gh_facts, run_queue, s
             if labels_merge in pr["labels"]:
                 merge_ready.append(item)
             elif labels_done in pr["labels"]:
-                qc_done.append(item)
+                qc_done.append(dict(item, **card_field(lambda: pdo_card.review_card(cfg, repo, pr["number"], pr.get("head"), pr["title"]))))
             elif labels_esc in pr["labels"]:
                 escalated.append(item)
             elif labels_ready in pr["labels"]:
@@ -523,14 +539,15 @@ def project_view(cfg, workspaces, agents_by_ws, herdr_ok, gh_facts, run_queue, s
             rec = pdo_config.gate_open(gm) or label_only  # a cleared gate's record says nothing about a label put back
             brief = rec.get("brief") or label_only.get("brief")
             gates.append(dict(g, repo=repo, pr=g.get("pr") or (pr_by_branch.get((repo, gm.get("branch"))) or {}).get("number"),
-                              since=rec.get("since") or (gm.get("paused") or {}).get("since") or rec.get("at"), name=rec.get("name") or g["title"], questions=rec.get("questions") or [],
+                              since=rec.get("since") or (gm.get("paused") or {}).get("since") or rec.get("at"), name=rec.get("name") or g["title"],
                               link=rec.get("link") or (brief or {}).get("link"),
                               paused=bool(gm.get("paused") and gm.get("hibernated_at")), brief=brief or None,
                               **pdo_config.remote_state(cfg, gm), transcript_missing=pdo_config.transcript_missing(gm), accepts_note=pdo_config.accepts_note(gm),
                               revision=pdo_config.question_revision(gm) if pdo_config.gate_open(gm)
                               else pdo_config.label_gate_revision(label_only),
                               **pdo_config.gate_stale(gm, snap_agents.get(f"{repo}#{g['number']}")),
-                              brief_missing=pdo_config.brief_missing(brief or {"link": rec.get("link")}, g.get("kind"))))
+                              brief_missing=pdo_config.brief_missing(brief or {"link": rec.get("link")}, g.get("kind")),
+                              **card_field(lambda: pdo_card.ask_card(cfg, repo, g["number"], meta=gm, held=pdo_config.held_entry(repo, g["number"], p)[1], kind=g.get("kind")))))
     try:
         cap = int(open(os.path.join(state, f"{p}-pr-cap"), encoding="utf-8").read().strip())
     except (OSError, ValueError):
@@ -1452,7 +1469,8 @@ def main():
             pdo_config.write_atomic(os.path.join(pdo_config.fleet_dir(), "waiting.json"), {
                 "at": int(time.time()), "waiting": report["waiting_on_you"], "orgs": {c["project"]: c["org"] for c in cfgs},
                 "read": sorted(f"{o}/{r}" for (o, r), f in facts.items() if f), "unread": sorted(unread),
-                "edges": sorted(edges), "opened": {f"{o}/{r}#{x['number']}": x["opened"] for (o, r), f in facts.items() for x in (f or {}).get("prs") or [] if x.get("opened")}})
+                "edges": sorted(edges), "heads": {f"{o}/{r}#{x['number']}": x["head"] for (o, r), f in facts.items() for x in (f or {}).get("prs") or [] if x.get("head")},
+                "opened": {f"{o}/{r}#{x['number']}": x["opened"] for (o, r), f in facts.items() for x in (f or {}).get("prs") or [] if x.get("opened")}})
         except OSError as e:
             warn(f"waiting.json: {e}")
     if a.json:

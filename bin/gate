@@ -296,7 +296,7 @@ def main():
         die("--remote is the human's own answer: it goes with clear --note and --if-revision, and nothing else")
     if (a.answer or a.why) and a.action not in ("enter", "ask", "brief", "where") or a.why and not a.answer:
         die("--answer phone|desk [--why] goes with enter, ask, brief, and where")
-    if not a.answer and a.action in ("enter", "where"):
+    if not a.answer and a.action in ("enter", "where") and a.kind != "ux":
         die("say whether the human may answer from a phone: --answer desk when the answer leads to a merge, a release, a deletion, "
             "spending money, or a change to credentials, permissions, or the network, or when unsure; --answer phone when it is none of these")
     cfg = pdo_config.load(a.project, "gate")
@@ -491,6 +491,11 @@ def main():
             print(json.dumps({"gate": "answered" if done else "changed" if now else "not open", "revision": now}))
             die(f"{a.repo}#{a.number}: " + ("already answered" if done else f"the gate changed (now {now}): show it again"
                                            if now else "no open gate") + "; nothing was changed", pdo_config.CHANGED)
+    c = pdo_config.card_answer(meta)
+    if c and not (a.no_resume or a.force) and (not c.get("picked_up_at") and c["complete"] or not c["complete"] and (a.note or a.design_lead)):
+        print(json.dumps({"gate": "answered", "revision": pdo_config.question_revision(meta)}))
+        die(f"{a.repo}#{a.number}: the human answered " + ("this gate" if c["complete"] else "a part of this gate, and the rest is theirs too")
+            + f" on the dashboard: pdo answered show {c['ids'][-1]}; nothing was changed", pdo_config.CHANGED)
     no = pdo_config.remote_block(cfg, meta) if a.remote else None
     if no:
         die(f"{a.repo}#{a.number} can't be answered from a remote device: {no}; nothing was changed", 3)

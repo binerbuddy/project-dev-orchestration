@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""answer-card — the human's answer to any card, from a dashboard at the desk.
+
+Usage: answer-card <ref> --project P --kind question|decision|ux|review|entry --if-revision R [--shown public|private] --request <uuid> --json <stdin
+
+<ref> is <org>/<repo>#<n>, or for an entry its id in `pdo waits`. R is `answer.revision` of the row that was shown. Stdin:
+  {"answers": [{"question": 0, "option": 1}, {"question": 2, "option": null}], "text": "...", "confirm": [], "post": true}
+question and option count in the lists of `pdo questions`; option null: the text answers it; a question not named stays open. A review has
+"verdict": "passed" or "changes" instead of answers. "post": false sends the answer without a comment on GitHub.
+
+The click is recorded first, and the record is what counts. Then it is posted as a comment on the card's issue or PR (in a public repo only
+after `confirm` has the code, which belongs to exactly this answer and comment), and handed to whoever waits: a paused agent resumes with it once every question is
+answered, and an agent, a lead, or the Human Review tab gets one fixed line that names the record (`pdo answered show <id>`). It is never
+typed over a question or unsent text. The first answer wins. It never merges, reviews on GitHub, or sets a label.
+
+Refused inside an agent's session, and from a remote device.
+Exit: 0 done or already; 1 nothing was recorded (only with "recorded": false on stdout); 2 usage; 3 not allowed, or not answerable here;
+4 refused text (reason key, comment, or request); 6 changed (reason revision, visibility, answered, or needs-confirm); 7 recorded, and the
+rest goes on by itself.
+"""
+import argparse
+import json
+import os
+import re
+import sys
+import uuid
+
+sys.dont_write_bytecode = True  # keep the engine checkout free of __pycache__
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import pdo_card  # noqa: E402
+import pdo_config  # noqa: E402
+from pdo_card import Stop  # noqa: E402
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="pdo answer-card", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("ref")
+    ap.add_argument("--project", required=True)
+    ap.add_argument("--kind", required=True, choices=pdo_card.KINDS)
+    ap.add_argument("--if-revision", required=True)
+    ap.add_argument("--shown", choices=("public", "private"))
+    ap.add_argument("--request", required=True)
+    ap.add_argument("--json", action="store_true", required=True)
+    ap.add_argument("--remote", metavar="DEVICE", help="always refused")
+    a = ap.parse_args()
+    try:
+        t = pdo_card.trial()
+        if a.remote is not None:
+            raise Stop(pdo_card.NOT_ALLOWED, "answered at the desk only", recorded=False)
+        if not (t is not None and t.get("allow_agents") is True) and pdo_card.mod("priority").in_agent():
+            raise Stop(pdo_card.NOT_ALLOWED, "only the human answers a card, from the dashboard: not inside an agent's session", recorded=False)
+        try:
+            request = str(uuid.UUID(a.request))
+        except ValueError:
+            raise Stop(pdo_card.USAGE, "--request must be a UUID", recorded=False) from None
+        cfg, err = pdo_config.try_load(a.project)
+        if not cfg:
+            raise Stop(pdo_card.USAGE, f"project {a.project} can't be read: {err}", recorded=False)
+        m = pdo_card.REF.fullmatch(a.ref)
+        if a.kind == "entry" and not re.fullmatch(r"[0-9a-f]{6,40}", a.ref) or a.kind != "entry" and not (
+                m and m.group(1).split("/")[0] == cfg["org"] and m.group(1).split("/")[1] in cfg["repo_root"]):
+            raise Stop(pdo_card.USAGE, f"{a.ref} isn't a card of {a.project}", recorded=False)
+        out = pdo_card.answer(cfg, a.kind, a.ref, a.if_revision, a.shown, request, sys.stdin.read(400000))
+    except Stop as e:
+        print(json.dumps({"result": {4: "refused", 6: "changed", 7: "unsure"}.get(e.code, "error"), "error": e.why, **e.out}, ensure_ascii=False))
+        print(f"answer-card: {e.why}", file=sys.stderr)
+        return e.code
+    except Exception as e:  # noqa: BLE001 - say for certain whether it counts
+        done = pdo_card.recorded(a.request)
+        print(json.dumps({"result": "unsure" if done else "error", "error": f"{type(e).__name__}", "recorded": bool(done), **({"open": done["open"]} if done else {})}))
+        print(f"answer-card: {type(e).__name__}", file=sys.stderr)
+        return pdo_card.UNSURE if done else pdo_card.FAILED
+    print(json.dumps(out, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

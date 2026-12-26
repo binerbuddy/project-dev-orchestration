@@ -68,6 +68,11 @@ class Stop(Exception):
         self.code = code
 
 
+def load_card():
+    import pdo_card  # it loads this file itself for the entries
+    return pdo_card
+
+
 def load(name):
     loader = importlib.machinery.SourceFileLoader("pdo_" + name.replace("-", "_"), os.path.join(BIN, name))
     mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
@@ -501,7 +506,18 @@ def due_at(day):
     return time.mktime((datetime.date.fromisoformat(day) + datetime.timedelta(days=1)).timetuple())
 
 
-def build(a):
+def heads():
+    """{ref: latest commit} of the open PRs, as fleet last read them."""
+    return (read("waiting.json", {}) or {}).get("heads") or {}
+
+
+def gather(cached=True):
+    """The items themselves, with their ids, as pdo_card needs them. Reads nothing from GitHub."""
+    import argparse as ap
+    return build(ap.Namespace(refresh=False, cached=cached, project=None, urgent=False), raw=True)
+
+
+def build(a, raw=False):
     now, errors = int(time.time()), []
     snap = read("waiting.json", {}) or {}
     age = now - snap.get("at", 0)
@@ -545,8 +561,17 @@ def build(a):
         # what is gone starts anew when it comes back; after a failed or old read nobody can tell, so the times stay
         pdo_config.write_atomic(path("waits-seen.json"), fresh if complete else {**seen, **fresh})
     cover(rows)
-    out = []
+    if raw:
+        return rows
+    out, latest = [], heads()
     for x in rows:
+        try:
+            card = load_card().item_card(x, latest)
+        except Exception as e:  # noqa: BLE001 - then it isn't answered on a page, and the list still comes
+            card = None
+            errors.append({"source": "answer-card", "project": x["project"], "error": f"whether a page may answer {x['id']} can't be read ({type(e).__name__})", "last_ok": None})
+        if card and card["complete"] and not card.get("asks"):
+            continue  # answered on a dashboard: `pdo answered` has it
         over, soon = now - x["since"] > DAY, bool(x["due"]) and due_at(x["due"]) - now < SOON
         pinned = bool((x["entry"] or {}).get("pinned"))
         group = 4 if x["waits_for"] else 1 if x["blocks"] or x["blocks_text"] or pinned else 2 if x["ready"] else 3 if x["kind"] == "read" else 4
@@ -560,7 +585,7 @@ def build(a):
                     "blocks_nothing": x["blocks_nothing"],
                     "minutes": x["minutes"], "steps": x["steps"], "due": x["due"], "since": x["since"], "since_kind": x["since_kind"],
                     "opened": x["opened"], "over_a_day": over, "due_soon": soon, "urgent": not x.get("covered_by") and (group == 1 or soon), "covered_by": x.get("covered_by"), "card": x.get("card"), "covering": x.get("covering") or [], "agent_asks": x.get("agent_asks"), "pinned": pinned, "waits_for": x["waits_for"] and shown(x["waits_for"]),
-                    "sources": sorted(x["sources"]), "by": x["by"], "can_finish": bool(x["entry"]), "revision": revision(x["entry"]) if x["entry"] else None})
+                    "sources": sorted(x["sources"]), "by": x["by"], "can_finish": bool(x["entry"]), "answer_card": load_card().field(card) if card else None, "review": (card or {}).get("review"), "revision": revision(x["entry"]) if x["entry"] else None})
     if a.project:
         out = [x for x in out if x["project"] == a.project]
         later, team_has = ({k: v for k, v in d.items() if k == a.project} for d in (later, team_has))

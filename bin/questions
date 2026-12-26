@@ -23,7 +23,9 @@ pr, doc or artifact); state (live, paused, held) and live_state (live rows: "men
 "idle at its prompt"); hours waited; questions (every question in full, with options: a gate's own
 questions from `gate enter --question`, else the transcript's; a bare "reviewed it? / Not yet" is
 dropped); question (the first one, whole, on one line); recommended (one entry per question: the
-option labelled "(Recommended)", else null); gate ({kind, name} when the agent waits at a gate, else
+option labelled "(Recommended)", else null); answer_card (whether a dashboard may answer it with `pdo answer-card`: {here, why_not, kind,
+ref, revision (64 characters, for its --if-revision), goes_to, how (resume, idle, next-pause, or lead), post_to ({ref, visibility, offer_without}
+or null), after (what an answer doesn't cover), open}; a question that is answered already has "answered": true, and keeps its place); gate ({kind, name} when the agent waits at a gate, else
 absent); desk (true for a desk gate, which never pauses: answer it at the tab); answer_format, with
 several questions "Q1=<option #>; Q2=..." (the answer command comes prefilled with the recommended
 options, "?" where there is none); route and route_why (below); answer (how to answer, in words) and
@@ -62,6 +64,7 @@ import time
 
 sys.dont_write_bytecode = True  # keep the engine checkout free of __pycache__
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import pdo_card  # noqa: E402
 import pdo_config  # noqa: E402
 import pdo_herdr  # noqa: E402
 
@@ -79,10 +82,7 @@ def screen_tail(pane, n=8):
     return "\n".join(lines[-n:])
 
 
-def filler(q):
-    """A bare "have you reviewed it? good to proceed?" with a "Not yet" option: it asks nothing to decide."""
-    return bool(re.search(r"reviewed|good to proceed", q.get("question") or "", re.I)
-                and any((o.get("label") or "").lower().startswith("not yet") for o in q.get("options") or []))
+NOT_HERE = {"here": False, "why_not": None, "kind": None, "ref": None, "revision": None, "goes_to": None, "how": None, "post_to": None, "after": [], "open": []}
 
 
 def recommended(q):
@@ -225,7 +225,8 @@ def collect(only=None, slots=None, now=None, only_repo=None):
         b = r.get("brief") or None
         r["brief"] = {k: b.get(k) for k in ("context", "options", "recommendation", "link")} if b else None
         r["brief_missing"] = pdo_config.brief_missing(r["brief"] or {"link": r.get("url") if r.get("gate") else None}, kind)
-        r["questions"] = [q for q in r["questions"] if not filler(q)]
+        r["questions"] = [q for q in r["questions"] if not pdo_config.filler(q)]
+        r["answer_card"] = None
         first = (r["questions"] or [{}])[0]
         r["question"] = " ".join((first.get("question") or (r.get("gate") or {}).get("name") or "").split())
         r["repo"], r["issue"] = (r["agent"].split("#")[0], int(r["agent"].split("#")[1])) if r["agent"] else (None, None)
@@ -249,6 +250,17 @@ def collect(only=None, slots=None, now=None, only_repo=None):
             fill = "<text>"
         r["answer"] = r["answer"].replace('"<text>"', f'"{fill}"')
         cfg, _ = pdo_config.try_load(r["project"])
+        if cfg and r["repo"]:  # the page's answer: the same questions, in the same order, as `answer-card` counts them
+            try:
+                card = pdo_card.ask_card(cfg, r["repo"], r["issue"], held=pdo_config.held_entry(r["repo"], r["issue"], r["project"])[1])
+            except Exception as e:  # noqa: BLE001 - then it is answered in its tab, and the list still comes
+                card = {"error": type(e).__name__}
+            if card and "error" not in card and [q["question"] for q in card["questions"]] == [q["question"] for q in r["questions"]]:
+                r["questions"], r["answer_card"], r["answered"] = card["questions"], pdo_card.field(card), card["complete"] and not card.get("asks")
+            else:
+                r["answer_card"] = dict(NOT_HERE, why_not="It can't be read what is asked, so answer it in its tab.")
+        else:
+            r["answer_card"] = dict(NOT_HERE, why_not="It is a standing tab's own question: answer it there.")
         r["issue_url"] = f"https://github.com/{cfg['org']}/{r['repo']}/issues/{r['issue']}" if cfg and r["repo"] else None
         r.setdefault("type", None)
         r["route"], r["route_why"], r["route_to"] = ("human", None, None) if not (r["agent"] and cfg) else \
@@ -256,6 +268,7 @@ def collect(only=None, slots=None, now=None, only_repo=None):
         r["command"] = r["answer"]
         if r["route"] == "design-lead":
             r["answer"] = f'{r["route_to"]} answers it' + (" (held: asked by peer message)" if r["state"] == "held" else "")
+    out = [r for r in out if not r.pop("answered", False)]  # answered on a dashboard: `pdo answered` has it until it is picked up
     if only_repo:
         out = [r for r in out if r["agent"] and r["agent"].split("#")[0] == only_repo]
     out.sort(key=lambda x: -(x["hours"] or 0))

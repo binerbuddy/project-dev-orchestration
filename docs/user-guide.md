@@ -118,6 +118,8 @@ waited, whether it is live or paused, each question in full with its options and
 the command that answers it. With several questions that command comes prefilled with the recommendations,
 such as `--note "Q1=1; Q2=?"`: replace each `?` with an option number or your own words.
 
+- **On a dashboard** that uses `pdo answer-card`: any card, also a review or an entry of `pdo waits`. A question that is open in a tab is still
+  answered there. `pdo answered list` shows who got each answer. It needs `pdo answered timer install` once.
 - **A live question:** answer in the agent's tab.
 - **A paused question:** `pdo answer <repo> <n> "<text>"`.
 - **A gate** (`awaiting-decision`, on the issue and its PR): its comment names what
@@ -210,6 +212,7 @@ start yourself (not dispatched) finds the engine through `pdo` on PATH, else thr
 | `watch --peek` | the watcher's snapshot, without consuming events |
 | `questions [--json]` | every question and gate waiting on you, across projects, with the command to answer each |
 | `answer <repo> <n> "<text>"` | answer a paused agent (the orchestrator resumes it first) |
+| `answered list` / `answered show <id>` | answers given on a dashboard: who got them, and what was said |
 | `gate clear <repo> <n> --note "Q1=..; Q2=.."` / `gate desk <repo> <n>` | clear a gate / mark it as needing you at the tab |
 | `start-design-lead` / `design-lead status` | open the project's Design Lead tab / whether it runs, is approved, and answers live |
 | `mem-gate status` | the machine-wide memory gate: what is free and reserved (external jobs: `reserve --mb N --agent LABEL --wait S`, then `release --agent LABEL`) |

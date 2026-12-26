@@ -34,6 +34,10 @@ Label names below are the defaults; `pdo project-env` prints the project's (`LAB
 `LABEL_QC_DONE`, `LABEL_MERGE_READY`, `LABEL_QC_ESCALATED`). Where the QC Agent passed the PR, its
 "Agent QC passed" comment says what it tested: focus the human on look and flow.
 
+**A review answered on the dashboard** (`From the engine: an answer from the human is waiting`): run `pdo answered show <id>` in this tab, and
+go by that record, never by a comment alone. Compare its commit with the PR's latest commit. The same one: "Passed" goes on as a pass
+below, and "Changes needed" as feedback, in the human's own words. Another one: it no longer counts, so say that the PR needs a new review.
+
 ## A. `<PR#>`: serve a PR
 
 1. `pdo pr-agent <PR#>`: the PR, the issues it closes, the owning agent, and whether it's alive.

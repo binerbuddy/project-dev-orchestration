@@ -2926,6 +2926,165 @@ check "relayout --apply: the workspace becomes the home" grep -qx "herdr workspa
 check "relayout --apply: its tab 1 takes the manager's name" grep -qx "herdr tab rename wM:t1 Orchestrator (acme)" "$SMOKE_LOG"
 eq "relayout --apply: live command agents and the CEO are never touched" "$(grep -cE '(^| )w[OC](:| |$)' "$SMOKE_LOG")" 0
 
+# --- answer-card: the human's answer to any card, from a dashboard ---
+CT="$T/cards"; ct() { (eval "$("$ENGINE/tests/card-trial" "$CT/$1")"; shift; cd "$CT"; "$@"); }; mkdir -p "$CT"
+eq "answer-card: what counts, who gets it, and what is refused" "$(ct a python3 - "$BIN" "$CT/a" <<'PY'
+import json, os, subprocess, sys, time, uuid
+from concurrent.futures import ThreadPoolExecutor
+BIN, D = sys.argv[1:3]; sys.path.insert(0, BIN)
+A, F = os.path.join(D, "fleet", "answers"), os.path.join(D, "fleet")
+load = lambda p: json.load(open(os.path.join(D, p)))
+def store(p, d): json.dump(d, open(os.path.join(D, p), "w"))
+def run(cmd, *args, stdin="", env=None):
+    r = subprocess.run([os.path.join(BIN, cmd), *args], input=stdin, capture_output=True, text=True, env={**os.environ, **(env or {})})
+    return r.returncode, r.stdout, r.stderr
+def cards():
+    rows = json.loads(run("questions", "--json")[1])["questions"] + json.loads(run("waits", "list", "--cached", "--json")[1])["items"]
+    return {r["answer_card"]["ref"].split("/")[-1]: r for r in rows if r.get("answer_card") and r["answer_card"]["ref"]}
+def say(ref, body, shown="private", rev=None, req=None, *more, env=None):
+    c = cards().get(ref) or {"answer_card": {"revision": "0" * 64, "kind": "decision"}}
+    c = c["answer_card"]
+    full = ref if "#" not in ref else f"acme/{ref}"
+    rc, out, _ = run("answer-card", full, "--project", "acme", "--kind", c["kind"], "--if-revision", rev or c["revision"], *(["--shown", shown] if shown else []),
+                     "--request", req or str(uuid.uuid4()), "--json", *more, stdin=json.dumps(body), env=env)
+    return rc, json.loads(out)
+def pick(q, o, text="", **m): return {"answers": [{"question": q, "option": o}], "text": text, **m}
+def trial(**kw): store("fleet/answers/trial.json", {**load("fleet/answers/trial.json"), **kw})
+def recs(): return {f[:12]: load(f"fleet/answers/{f}") for f in os.listdir(A) if len(f) == 17}
+c = cards()
+print("cards", sorted((k, v["answer_card"]["here"]) for k, v in c.items()))
+print("filler", [q["question"] for q in c["widget#1"]["questions"]], len(c["widget#1"]["answer_card"]["revision"]))
+# a request that isn't the human's
+trial(allow_agents=False)
+print("agent", say("widget#1", pick(0, 1), env={"CLAUDECODE": "1"})[0], len(recs()))
+trial(allow_agents=True)
+print("remote", say("widget#1", pick(0, 1), "private", None, None, "--remote", "phone")[0], len(recs()))
+print("bad", say("widget#1", pick(2, 0))[0], say("widget#1", pick(0, 7))[0], say("widget#1", pick(1, None))[0], say("widget#1", {"verdict": "passed"})[0], len(recs()))
+# the filler question isn't counted, one part at a time, and the agent starts only at the end
+old = c["widget#1"]["answer_card"]["revision"]
+print("part", (lambda r: (r[0], r[1]["open"]))(say("widget#1", pick(0, 1))), "answer" in load("state/agents/widget-1.json")["paused"])
+print("stale", (lambda r: (r[0], r[1]["reason"], r[1]["recorded"]))(say("widget#1", pick(1, None, "main"), "private", old)))
+rq = str(uuid.uuid4()); rev = cards()["widget#1"]["answer_card"]["revision"]
+r = say("widget#1", pick(1, None, "main"), "private", rev, rq)
+print("rest", r[0], r[1]["open"], load("state/agents/widget-1.json")["paused"]["answer"].startswith("From the engine: an answer"), "main" in load("state/agents/widget-1.json")["paused"]["answer"])
+rc, out = subprocess.run([os.path.join(BIN, "answer-card"), "acme/widget#1", "--project", "acme", "--kind", "decision", "--if-revision", rev, "--shown", "private", "--request", rq, "--json"],
+                         input=json.dumps(pick(1, None, "main")), capture_output=True, text=True), None
+print("again", rc.returncode, json.loads(rc.stdout)["result"], len(recs()))
+rc = subprocess.run([os.path.join(BIN, "answer-card"), "acme/widget#1", "--project", "acme", "--kind", "decision", "--if-revision", rev, "--shown", "private", "--request", rq, "--json"],
+                    input=json.dumps(pick(1, None, "other")), capture_output=True, text=True)
+print("reused", rc.returncode, json.loads(rc.stdout)["reason"])
+print("shown", [(a["asked"], a["answer"]) for a in json.loads(run("answered", "show", r[1]["id"], "--json")[1])["answers"]], "widget#1" in cards())
+row = next(x for x in json.loads(run("answered", "--json")[1]) if x["number"] == 1)
+print("list", row["options"], row["text"], row["comment"], row["late"])
+# the older ways come second
+print("older", run("answer", "widget", "1", "no", "--project", "acme")[0], run("gate", "clear", "widget", "1", "--note", "no", "--project", "acme")[0])
+# an open tab: the line goes in only when it is free
+print("menu", say("widget#3", pick(0, 0))[0], "idle", say("widget#2", pick(0, 0))[0], [x["to"] for x in load("fleet/answers/trial-sent.json")])
+# a public repo: the exact comment first
+r = say("gadget#4", pick(0, 1, "see <!-- pdo-answer 0 --> @ada"), "public")
+print("public", r[0], r[1]["reason"], "&lt;!-- pdo-answer 0" in r[1]["comment"], "`@ada`" in r[1]["comment"], os.path.exists(os.path.join(A, "trial-comments.json")) and len(load("fleet/answers/trial-comments.json")))
+code = [r[1]["needs"][0]["code"]]
+store("state/agents/gadget-7.json", {**load("state/agents/gadget-4.json"), "number": 7, "name": "gadget-7 names"})
+import pdo_card as pc, pdo_config
+twin = pc.ask_card(pdo_config.load("acme", "test"), "gadget", 7)["revision"]
+def raw(ref, rv, conf):
+    x = subprocess.run([os.path.join(BIN, "answer-card"), ref, "--project", "acme", "--kind", "decision", "--if-revision", rv, "--shown", "public", "--request", rq2, "--json"], input=json.dumps(pick(0, 1, "same", confirm=conf)), capture_output=True, text=True)
+    return json.loads(x.stdout)
+rq2 = str(uuid.uuid4()); first = raw("acme/gadget#4", cards()["gadget#4"]["answer_card"]["revision"], []); second = raw("acme/gadget#7", twin, [first["needs"][0]["code"]])
+print("... same words, other card", first["comment"] == second["comment"], second["reason"], len(recs()))
+os.remove(os.path.join(D, "state/agents/gadget-7.json"))
+print("... another", say("gadget#4", pick(0, 0, confirm=[r[1]["needs"][0]["code"]]), "public")[1]["reason"], say("gadget#4", pick(0, 0), "private")[1]["reason"])
+key = "ghp_" + "a1" * 18
+for body in (pick(0, 0, key), pick(0, 0, key, post=False)):
+    rc, out = say("gadget#4", body, "public"); print("key", rc, out["reason"], key in json.dumps(out))
+trial(labels={"acme/gadget#5": ["Security"]})
+print("security", say("gadget#5", pick(0, 0), "public")[1]["reason"], say("gadget#5", pick(0, 0, post=False), None)[0])
+# two answers at once, and one from another command: one counts
+n, rev = len(recs()), cards()["gadget#4"]["answer_card"]["revision"]
+with ThreadPoolExecutor(4) as ex:
+    got = [ex.submit(say, "gadget#4", pick(0, i % 2, post=False), None, rev) for i in range(3)] + [ex.submit(run, "answer", "gadget", "4", "x", "--project", "acme")]
+    got = [g.result() for g in got]
+print("race", sorted(g[0] for g in got), len(recs()) - n in (0, 1), bool(load("state/agents/gadget-4.json")["paused"]["answer"]))
+# a review holds for one commit
+trial(prs={"acme/widget#8": {"head": "2e" * 20}})
+print("pushed", say("widget#8", {"verdict": "passed", "text": ""})[1]["reason"])
+trial(prs={"acme/widget#8": {"head": "1f" * 20}})
+print("review", say("widget#8", {"verdict": "changes", "text": ""})[0], say("widget#8", {"verdict": "passed", "text": ""})[0], "widget#8" in cards())
+print("entry", say("ab12cd34ef", {"answers": [], "text": "Dallas", "post": False}, None)[0], "ab12cd34ef" in cards())
+print("log has no text", "Dallas" in open(os.path.join(A, "log.jsonl")).read())
+PY
+)" "cards [('ab12cd34ef', True), ('gadget#4', True), ('gadget#5', True), ('widget#1', True), ('widget#2', True), ('widget#3', False), ('widget#6', False), ('widget#8', True)]
+filler ['Which storage layout?', 'What should the index be called?'] 64
+agent 3 0
+remote 3 0
+bad 2 2 2 2 0
+part (0, [1]) False
+stale (6, 'revision', False)
+rest 0 [] True False
+again 0 already 2
+reused 4 request
+shown [('Which storage layout?', 'Nested'), ('What should the index be called?', 'main')] False
+list ['Nested'] main posted False
+older 6 6
+menu 3 idle 0 ['widget-2 export']
+public 6 needs-confirm True True 3
+... same words, other card True needs-confirm 3
+... another needs-confirm visibility
+key 4 key False
+key 4 key False
+security comment 0
+race [0, 6, 6, 6] True True
+pushed revision
+review 2 0 False
+entry 0 False
+log has no text False"
+eq "answer-card: a crash after the record, a lost reply, and a refused comment" "$(ct b python3 - "$BIN" "$CT/b" <<'PY'
+import json, os, subprocess, sys, time, uuid
+BIN, D = sys.argv[1:3]
+sys.path.insert(0, BIN)
+import pdo_card as c, pdo_config
+load = lambda p: json.load(open(os.path.join(D, p)))
+def store(p, d): json.dump(d, open(os.path.join(D, p), "w"))
+def crash(x): store("fleet/answers/trial.json", {**load("fleet/answers/trial.json"), "crash": x})
+cfg = pdo_config.load("acme", "test")
+def say(repo, n, **m):
+    card = c.ask_card(cfg, repo, n)
+    try: return 0, c.answer(cfg, card["kind"], f"acme/{repo}#{n}", card["revision"], "private", str(uuid.uuid4()), json.dumps({"answers": [{"question": 0, "option": 0}], "text": "", **m}))
+    except c.Stop as e: return e.code, e.out
+def age(rid, **m):
+    r = load(f"fleet/answers/{rid}.json"); r["at"] -= m.get("at", 0); r["comment"] and r["comment"].update(at=r["comment"]["at"] - 400); store(f"fleet/answers/{rid}.json", r)
+posted = lambda: len(load("fleet/answers/trial-comments.json")) if os.path.exists(os.path.join(D, "fleet/answers/trial-comments.json")) else 0
+crash("post-refused"); r = say("widget", 1); print("refused", r[0], r[1]["recorded"], c.ask_card(cfg, "widget", 1)["open"], load("state/agents/widget-1.json")["card"])
+crash("after-record"); r = say("widget", 2); rid = r[1]["id"]
+print("crash", r[0], r[1]["recorded"], posted(), subprocess.run([os.path.join(BIN, "answered"), "show", rid], capture_output=True).returncode, c.is_ours("acme/widget", 5, load(f"fleet/answers/{rid}.json")["comment"]["body"]))
+crash(None); c.tick(); print("too early", posted()); age(rid); c.tick(); r = load(f"fleet/answers/{rid}.json"); print("later", posted(), r["comment"]["state"], bool(r["delivered_at"]))
+body, cid = r["comment"]["body"], r["comment"]["id"]
+print("ours", c.is_ours("acme/widget", cid, body), c.is_ours("acme/widget", cid + 1, body), c.is_ours("acme/widget", cid, body + "!"), c.is_ours("acme/gadget", cid, body), c.is_ours("acme/widget", cid, "hello"))
+crash("post-lost"); r = say("gadget", 5, post=False); print("without", r[0], r[1]["comment"])
+r = say("widget", 1); rid = r[1]["id"]; n = posted(); crash(None); age(rid); c.tick(); print("lost", r[0], posted() - n, load(f"fleet/answers/{rid}.json")["comment"]["state"])
+crash("post-lost"); m = load("state/agents/widget-1.json"); r = c.ask_card(cfg, "widget", 1)
+r = c.answer(cfg, "decision", "acme/widget#1", r["revision"], None, str(uuid.uuid4()), json.dumps({"answers": [{"question": 1, "option": None}], "text": "main", "post": False}))
+m = load("state/agents/widget-1.json"); print("paused", m["paused"]["answer_id"] == r["id"])
+# an answer nobody came for: the Repo Manager hears it once; then the question changes, and the answer isn't used for the new one
+age(r["id"], at=1900); c.tick(); c.tick(); print("late", sum("30 minutes" in x["line"] and x["to"] == "Repo Manager (acme)" for x in load("fleet/answers/trial-sent.json")))
+m["gate"]["questions"][1]["question"] = "Which index?"; store("state/agents/widget-1.json", m)
+print("changed", json.loads(subprocess.run([os.path.join(BIN, "answered"), "show", r["id"], "--json"], capture_output=True, text=True).stdout)["question_changed"], pdo_config.card_answer(m))
+os.environ.pop("PDO_FLEET_DIR"); os.environ["XDG_STATE_HOME"] = D + "/x"; os.makedirs(D + "/x/pdo-fleet/answers"); store("x/pdo-fleet/answers/trial.json", {})
+try: print(c.trial())
+except c.Stop as e: print("real folder", e.code)
+PY
+)" "refused 1 False [0, 1] None
+crash 7 True 0 7 None
+too early 0
+later 1 posted True
+ours True False False False False
+without 0 None
+lost 7 0 posted
+paused True
+late 1
+changed True None
+real folder 2"
+
 # --- pdo dispatcher ---
 has "pdo help lists commands" "$("$BIN/pdo" help)" "intake-submit"
 eq "pdo runs a command" "$("$BIN/pdo" floor)" none

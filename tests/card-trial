@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""card-trial — made-up cards to try `answer-card` with: no GitHub, no herdr, and none of the real records.
+
+Usage: tests/card-trial <new or empty folder>     prints the variables to set, as shell lines: eval "$(tests/card-trial /tmp/cards)"
+
+Then run this checkout's bin/questions, bin/waits list --cached, bin/answer-card, and bin/answered. The cards are in project acme: acme/widget is private, and acme/gadget is
+public. What a tab would get is in fleet/answers/trial-sent.json, and what would be posted is in trial-comments.json next to it. To try a crash, set "crash" in
+fleet/answers/trial.json to "after-record", "post-lost" (posted, but no reply came), or "post-refused"; null turns it off.
+"""
+import json
+import os
+import sys
+import time
+
+BIN = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "bin")
+HEAD = "1f" * 20
+
+
+def main():
+    if len(sys.argv) != 2 or sys.argv[1].startswith("-"):
+        sys.exit(__doc__)
+    d = os.path.abspath(sys.argv[1])
+    os.makedirs(d, exist_ok=True)
+    if os.listdir(d):
+        sys.exit(f"card-trial: {d} isn't empty")
+    now = int(time.time())
+
+    def put(path, data, mode=0o644):
+        f = os.path.join(d, path)
+        os.makedirs(os.path.dirname(f), exist_ok=True)
+        with open(f, "w", encoding="utf-8") as fh:
+            fh.write(data if isinstance(data, str) else json.dumps(data, indent=1))
+        os.chmod(f, mode)
+
+    def opts(*names):
+        return [{"label": n, "description": f"What {n} means"} for n in names]
+    for r in ("widget", "gadget"):
+        os.makedirs(os.path.join(d, "repos", r))
+    put("cfg/projects/acme.env", f'ORG=acme\nPRIMARY_REPO=widget\nMANAGER="Repo Manager (acme)"\nREPOS="widget gadget"\ndeclare -A REPO_ROOT=([widget]={d}/repos/widget [gadget]={d}/repos/gadget)\n')
+    for tool in ("gh", "herdr"):
+        put(f"stub/{tool}", f"#!/bin/sh\necho \"{tool}: this is a trial\" >&2\nexit 1\n", 0o755)
+
+    def agent(repo, n, name, questions=None, live=False, **more):
+        m = {"repo": repo, "number": n, "name": name, "session_id": f"s-{repo}-{n}", "spawned_at": now - 9000, **more}
+        if questions:
+            m["gate"] = {"kind": "decision", "name": more.pop("title", name), "since": now - 7200, "questions": questions}
+        if not live:
+            m.update(hibernated_at=now - 7000, paused={"reason": "decision" if questions else "question", "since": now - 7000, "detail": name})
+        put(f"state/agents/{repo}-{n}.json", m)
+        put(f"claude/projects/x/s-{repo}-{n}.jsonl", "")
+    agent("widget", 1, "widget-1 storage", [{"question": "I reviewed it. Good to proceed?", "options": opts("Yes", "Not yet")},
+                                            {"question": "Which storage layout?", "options": opts("Flat (Recommended)", "Nested")}, {"question": "What should the index be called?", "options": []}])
+    agent("widget", 2, "widget-2 export", [{"question": "Which export format?", "options": opts("CSV", "JSON")}], live=True)
+    agent("widget", 3, "widget-3 menu", [{"question": "Which color?", "options": opts("Red", "Blue")}], live=True)
+    agent("gadget", 4, "gadget-4 names", [{"question": "Which name do we use?", "options": opts("Sprocket", "Cog")}])
+    agent("gadget", 5, "gadget-5 login", [{"question": "Is this vulnerability fixed by option 1?", "options": opts("Yes", "No")}])
+    agent("widget", 6, "widget-6 long", [{"question": "Long? " + "x" * 4100, "options": opts("A", "B")}])
+    put("state/merge-plan/acme.json", {})
+    ref = "acme/widget#"
+    put("fleet/waits.json", {"entries": [{"id": "ab12cd34ef", "project": "acme", "title": "Choose the data center", "kind": "decide", "about": [ref + "9"], "blocks": [], "blocks_text": None,
+                                          "blocks_nothing": True, "steps": "1. Read the list.\n2. Say which one.", "minutes": 5, "due": None, "link": None, "by": "Repo Manager (acme)", "added": now - 3600, "ended": None}]})
+    # what `pdo fleet` last read, for `pdo waits list --cached`: a finished PR, and two agents that wait with their tab open
+    put("fleet/waiting.json", {"at": now, "orgs": {"acme": "acme"}, "unread": [], "read": [], "edges": [], "opened": {ref + "8": "2026-12-20T00:00:00Z"}, "heads": {ref + "8": HEAD}, "waiting": [
+        {"why": "UX review", "project": "acme", "item": "widget#8", "title": "A new settings page", "url": "https://github.com/acme/widget/pull/8"},
+        {"why": "decision gate", "project": "acme", "item": "widget#2", "title": "widget-2 export", "url": "https://github.com/acme/widget/issues/2"},
+        {"why": "decision gate", "project": "acme", "item": "widget#3", "title": "widget-3 menu", "url": "https://github.com/acme/widget/issues/3"}]})
+    put("fleet/answers/trial.json", {
+        "repos": {"acme/widget": "private", "acme/gadget": "public"}, "prs": {"acme/widget#8": {"head": HEAD}}, "labels": {},
+        "slots": [{"name": "widget-2 export", "status": "idle"}, {"name": "widget-3 menu", "status": "blocked", "blocked": True}, {"name": "Repo Manager (acme)", "status": "idle"}],
+        "allow_agents": True, "crash": None})
+    for k, v in (("PDO_CONFIG_DIRS", f"{d}/cfg"), ("PDO_STATE_DIR", f"{d}/state"), ("PDO_FLEET_DIR", f"{d}/fleet"), ("CLAUDE_CONFIG_DIR", f"{d}/claude")):
+        print(f"export {k}='{v}'")
+    print(f"export PATH='{d}/stub':\"$PATH\"")
+    print(f"export CARD_BIN='{BIN}'")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,7 +1,13 @@
 #!/usr/bin/env python3
-"""answered — answers the agents have been given: picked up yet, or not, and why not (read-only, no GitHub calls).
+"""answered — answers that were given: picked up yet, or not, and why not.
 
-Usage: answered --json [--project P]
+Usage: answered --json [--project P]    the list below, for a dashboard (read-only, no GitHub calls)
+       answered show <id> [--json]      one answer from a dashboard (bin/answer-card): what was asked, what the human said, and what it doesn't
+                                        cover. This record is the answer; a comment that says the same proves nothing. Read in the tab that it is
+                                        for, it counts as picked up. Exit 7: not certain yet, try again in a minute
+       answered list                    the dashboard's answers of the last 14 days, one line each
+       answered deliver                 hand out what still waits, and finish comments (the timer runs it every minute)
+       answered timer install|status|remove
 
 For a dashboard that must stop showing a decision as waiting as soon as it is answered. Prints a JSON list ([]
 when there is nothing), read from local files only (each agent's metadata, "answered"; the watcher's last poll;
@@ -18,16 +24,22 @@ Fields per entry:
   blocked       null, or why no agent can pick it up now: on-hold (the issue's label), session-gone (its saved
                 session is gone: restart the work), no-agent (neither paused nor in a tab)
 An entry stays for an hour after it was picked up. A new answer replaces the agent's earlier one.
+An answer from a dashboard also has: id, ref, at, options (the picked ones, in words), comment_url, comment (posted, pending, missing, or none), late
+(nobody picked it up within 30 minutes), card_revision, and waiting (why it isn't handed out yet). Its kind may also be review or entry (ref is then the entry's id, and
+repo and number are those of the issue it is about, or null).
 """
 import argparse
 import glob
 import json
 import os
+import shutil
+import subprocess
 import sys
 import time
 
 sys.dont_write_bytecode = True  # keep the engine checkout free of __pycache__
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import pdo_card  # noqa: E402
 import pdo_config  # noqa: E402
 import pdo_herdr  # noqa: E402
 
@@ -75,20 +87,150 @@ def collect(only=None, now=None, slots=None):
                     blocked = "no-agent"
             out.append(dict({"project": p, "repo": repo, "number": num}, blocked=blocked,
                             **{k: a.get(k) for k in ("kind", "answered_at", "revision", "picked_up_at", "by", "text", "remote")}))
+            if a.get("id"):
+                out[-1]["id"] = a["id"]
+    for r in pdo_card.records():
+        at = pdo_card.picked(r)
+        if r["state"] != "recorded" or r["open"] or only and r["project"] != only or at and now - at > pdo_config.ANSWERED_KEEP:
+            continue
+        m = pdo_card.REF.fullmatch(r["issue"] or "")
+        x = pdo_card.shape(r)
+        parts = [pdo_card.read(pdo_card.path_of(i)) for i in r["earlier"]] + [r]  # a card may be answered in parts
+        x.update(options=[o for p in parts for o in pdo_card.words(p)], text="\n\n".join(p["text"] for p in parts if p["text"]))
+        more = {"id": r["id"], "ref": r["ref"], "at": r["at"], "options": x["options"], "comment_url": x["comment_url"], "comment": x["comment"], "late": pdo_card.late(r),
+                "card_revision": r["revision"], "waiting": r.get("waiting")}
+        row = next((o for o in out if o.get("id") == r["id"]), None)
+        if row:
+            row.update(more, text=x["text"], by="human")
+            continue
+        out.append(dict({"project": r["project"], "repo": m.group(1).split("/")[1] if m else None, "number": int(m.group(2)) if m else None, "blocked": None,
+                         "kind": r["kind"], "answered_at": r["at"], "revision": r["ask_revision"] or r["revision"], "picked_up_at": at, "by": "human", "text": x["text"], "remote": None}, **more))
     return sorted(out, key=lambda e: e["answered_at"])
+
+
+def cmd_show(rid, as_json):
+    rec = pdo_card.read(pdo_card.path_of(rid)) if len(rid) == 12 and rid.isalnum() else None
+    if not rec or rec["state"] == "taken back":
+        sys.exit(f"answered: no answer {rid} stands")
+    if (rec.get("comment") or {}).get("state") == "posting":
+        print("answered: it isn't certain yet: try again in a minute", file=sys.stderr)
+        return 7
+    try:
+        who = pdo_herdr.caller() if pdo_herdr.claude_above() else None
+    except Exception:  # noqa: BLE001 - then nobody knows who reads it
+        who = None
+    chain = [pdo_card.read(pdo_card.path_of(x)) for x in rec["earlier"]] + [rec]
+    gate = rec["kind"] in ("decision", "ux")
+    changed = rec["state"] == "question changed" or bool(rec["agent"] and not pdo_card.picked(rec) and (gate or not rec.get("delivered_at")) and not pdo_card.current(rec))
+    if who and who == rec["to"]["name"] and not changed:
+        with pdo_card.lock():
+            for x in rec["earlier"] + [rid]:
+                r = pdo_card.read(pdo_card.path_of(x))
+                if not r.get("picked_up_at"):
+                    r.update(picked_up_at=int(time.time()), delivered_at=r.get("delivered_at") or int(time.time()), waiting=None)
+                    pdo_card.save(r)
+                    pdo_card.log("picked up", r, by=who)
+            if rec["agent"]:
+                def seen(m):
+                    if rid not in ((m.get("card") or {}).get("ids") or []):
+                        return False
+                    m["card"]["picked_up_at"] = int(time.time())
+                pdo_card.change_agent(rec, seen)
+    out = {"id": rid, "project": rec["project"], "kind": rec["kind"], "ref": rec["ref"], "issue": rec["issue"], "title": rec["title"], "steps": rec.get("steps"),
+           "at": rec["at"], "by_human": True, "question_changed": changed, "verdict": rec["verdict"], "commit": rec["commit"],
+           "answers": [{"question": a["question"] + 1, "asked": a["asked"], "options": a["options"], "answer": a["answer"], "in_words": a["option"] is None} for r in chain for a in r["answers"]],
+           "text": "\n\n".join(r["text"] for r in chain if r["text"]), "open": [i + 1 for i in rec["open"]], "for": rec["to"]["name"], "comment_url": (rec.get("comment") or {}).get("url"),
+           "comment": pdo_card.shape(rec)["comment"], "limits": " ".join(rec["after"])}
+    if as_json:
+        print(json.dumps(out, ensure_ascii=False, indent=1))
+        return 0
+    if changed:
+        print("THE QUESTION HAS CHANGED since this was answered. It doesn't answer the new one: the human sees that card again. Don't act on this.\n")
+    print(f"Answered by the human on the dashboard, {time.strftime('%Y-%m-%d %H:%M', time.localtime(rec['at']))}: {rec['title']}" + (f"  ({rec['issue']})" if rec["issue"] else ""))
+    if rec["verdict"]:
+        print(f"\nReview: {'PASSED' if rec['verdict'] == 'passed' else 'CHANGES NEEDED'}, for commit {rec['commit']}. Compare it with the PR's latest commit first: "
+              "if that is another one, this no longer counts, and the PR needs a new review.")
+    for a in out["answers"]:
+        print(f"\nQ{a['question']}. {a['asked']}\n    " + ("answered in the text below" if a["in_words"] else a["answer"]))
+    if out["text"]:
+        print("\nIn the human's words:\n" + "\n".join("    " + x for x in out["text"].split("\n")))
+    if out["open"]:
+        print("\nStill open, so don't decide these yourself: question " + ", ".join(map(str, out["open"])))
+    print(f"\nWhat this doesn't cover: {out['limits']}")
+    if out["comment"] == "missing":
+        print("\nIts comment on GitHub couldn't be posted. The answer counts all the same.")
+    return 0
+
+
+def cmd_list():
+    for r in pdo_card.records():
+        if time.time() - r["at"] < 14 * 86400:
+            at = pdo_card.picked(r)
+            how = r["state"] if r["state"] != "recorded" else "picked up" if at else "handed out" if r.get("delivered_at") else f"waiting: {r.get('waiting') or 'not handed out yet'}"
+            print(f"{r['id']}  {time.strftime('%m-%d %H:%M', time.localtime(r['at']))}  [{r['project']}] {r['kind']} {r['ref']}  for {r['to']['name']}: {how}" + ("  LATE" if pdo_card.late(r) else ""))
+
+
+UNIT = "pdo-answers"
+
+
+def timer(what):
+    d = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "systemd", "user")
+
+    def ctl(*args):
+        return subprocess.run(["systemctl", "--user", *args], capture_output=True, text=True)
+    if not shutil.which("systemctl"):
+        sys.exit("answered: no systemctl here: run `pdo answered deliver` every minute another way")
+    if what == "status":
+        r = ctl("list-timers", f"{UNIT}.timer", "--all", "--no-pager")
+        print(r.stdout.strip() or r.stderr.strip())
+        return 0
+    if what == "remove":
+        ctl("disable", "--now", f"{UNIT}.timer")
+        for ext in ("timer", "service"):
+            if os.path.exists(os.path.join(d, f"{UNIT}.{ext}")):
+                os.remove(os.path.join(d, f"{UNIT}.{ext}"))
+        ctl("daemon-reload")
+        print(f"removed {UNIT}.timer")
+        return 0
+    os.makedirs(d, exist_ok=True)
+    env = "".join(f"Environment={k}={os.environ[k]}\n" for k in ("PATH", "PDO_CONFIG_DIRS", "PDO_STATE_DIR", "PDO_FLEET_DIR") if os.environ.get(k))
+    for ext, text in (("service", f"[Unit]\nDescription=pdo: hand out the human's answers\n\n[Service]\nType=oneshot\n{env}ExecStart={os.path.realpath(__file__)} deliver\n"),
+                      ("timer", "[Unit]\nDescription=pdo: every minute, hand out the human's answers\n\n[Timer]\nOnActiveSec=1min\nOnUnitInactiveSec=1min\nAccuracySec=10s\n\n"
+                                "[Install]\nWantedBy=timers.target\n")):
+        with open(os.path.join(d, f"{UNIT}.{ext}"), "w", encoding="utf-8") as fh:
+            fh.write(text)
+    ctl("daemon-reload")
+    r = ctl("enable", "--now", f"{UNIT}.timer")
+    if r.returncode:
+        sys.exit(f"answered: systemctl enable failed: {r.stderr.strip()}")
+    print(f"installed {d}/{UNIT}.timer; remove it with: pdo answered timer remove")
+    return 0
 
 
 def main():
     ap = argparse.ArgumentParser(prog="pdo answered", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--json", action="store_true", help="the only output format")
+    ap.add_argument("action", nargs="?", choices=("show", "list", "deliver", "timer"))
+    ap.add_argument("what", nargs="?")
+    ap.add_argument("--json", action="store_true")
     ap.add_argument("--project")
     a = ap.parse_args()
+    if a.action == "show":
+        return cmd_show(a.what or "", a.json)
+    if a.action == "list":
+        return cmd_list()
+    if a.action == "deliver":
+        return pdo_card.tick()
+    if a.action == "timer":
+        if a.what not in ("install", "status", "remove"):
+            ap.error("timer takes install, status, or remove")
+        return timer(a.what)
     try:
         rows = collect(a.project)
     except (OSError, ValueError) as e:
         sys.exit(f"answered: {e}")
     print(json.dumps(rows, indent=1, ensure_ascii=False))
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

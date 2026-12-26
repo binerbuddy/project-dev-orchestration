@@ -325,6 +325,16 @@ watcher).
   whole question; what desk was said for, only a lead changes (`lead_names`), and rewording doesn't undo a "desk" that
   someone else said. `pdo_herdr.caller` finds the session through the parent processes and Claude Code's own session
   file, not through an argument or the environment. `--desk` is something else: it stops the pause.
+- **Answers from a dashboard (2026-12-25).** `bin/answer-card` takes the human's answer to any card: a question, a gate, a finished PR's review,
+  or an entry of `pdo waits`. The record in `<fleet dir>/answers/` is what counts. The comment is only a copy, because a comment can be edited, or
+  written by somebody who copied its mark; so the watcher skips a marked comment only when a record has exactly that comment (repo, id, and
+  checksum), and treats any other as an ordinary one. `bin/pdo_card.py` builds each card in one place, so `questions`, `fleet`, `waits`,
+  and `answer-card` count the same questions in the same order. `answer_card.revision` covers everything that is shown, and changes with each
+  part that is answered. One lock covers the check and the record, and `answer`, `gate clear`, and a lead's answer give way to
+  a recorded one (exit 6), so the first answer wins. An answer that GitHub refuses before anybody has it is taken back; after that it always counts. Whoever waits gets one
+  fixed line that names the record, never the text itself, and never over a question or unsent text. A paused agent resumes when every
+  question is answered. `pdo-answers.timer` (`pdo answered timer install`) hands out what had to wait, finishes comments, and after 30 minutes tells
+  the Repo Manager once. `tests/card-trial` sets up made-up cards without GitHub or herdr.
 - **Pause all and stop one (2026-12-25).** Repairs for a terminal, over SSH too. Neither takes text, and only the human and
   leads may use them, except that anyone may pause (`pdo_config.operator`). `bin/new-work` is a switch of its own rather than saved and restored
   limits: nothing is overwritten, so nothing can be restored wrongly. It acts in `mem-gate reserve`, which every spawn and

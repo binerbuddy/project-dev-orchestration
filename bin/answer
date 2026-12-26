@@ -113,6 +113,11 @@ def main():
             print(f"answer: {a.repo}#{a.number}: " + ("already answered" if done else f"the question changed (now {now})"
                   if now else "it asks nothing now") + "; nothing was sent", file=sys.stderr)
             sys.exit(pdo_config.CHANGED)
+    c = pdo_config.card_answer(meta)
+    if c and not (c["complete"] and c.get("picked_up_at")):  # answered on a dashboard, whole or in part: that stands
+        print(json.dumps({"answer": "answered", "revision": pdo_config.question_revision(meta)}))
+        print(f"answer: {a.repo}#{a.number}: the human answered " + ("it" if c["complete"] else "a part of it, and the rest is theirs too") + f" on the dashboard (pdo answered show {c['ids'][-1]}); nothing was sent", file=sys.stderr)
+        sys.exit(pdo_config.CHANGED)
     if a.remote:
         no = pdo_config.remote_block(cfg, meta)
         if no:

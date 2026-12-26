@@ -104,6 +104,7 @@ import time
 
 sys.dont_write_bytecode = True  # keep the engine checkout free of __pycache__
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import pdo_card  # noqa: E402
 import pdo_config  # noqa: E402
 import pdo_herdr  # noqa: E402
 
@@ -525,7 +526,7 @@ def hibernated_agents(org, repos, seen, prev=None):
                     if json.dumps(pz, sort_keys=True) != was:
                         return False  # answered, closed or resumed since it was read: that wins
                     if reply:
-                        if not old and pz.get("reason") in ("ux-gate", "decision", "question"):
+                        if not old and not (pz.get("answer_id") and (m.get("answered") or {}).get("id") == pz["answer_id"]) and pz.get("reason") in ("ux-gate", "decision", "question"):
                             text = reply["detail"] if reply["kind"] in ("answer", "comment") and pdo_config.UNSURE not in reply["detail"] else None
                             pdo_config.mark_answered(m, pz["reason"], "label" if not text else "lead" if pz.get("answered_by_lead")
                                                      else "human", text, reply.get("at"), (m.get("answered") or {}).get("revision")
@@ -634,16 +635,20 @@ def human_comment(org, repo, num, pr, since):
 def read_comments(org, repo, num, pr, since):
     since, found = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(since)), []
     for n in {num, (pr or {}).get("number")} - {None}:
-        out = run(["gh", "api", f"repos/{org}/{repo}/issues/{n}/comments?since={since}&per_page=50", "--jq",
+        raw = run(["gh", "api", f"repos/{org}/{repo}/issues/{n}/comments?since={since}&per_page=50", "--jq",
                    '[.[] | select(.author_association == "OWNER" or .author_association == "MEMBER" or '
-                   '.author_association == "COLLABORATOR") | {url: .html_url, body: .body[:4000], created_at}]'])
+                   '.author_association == "COLLABORATOR") | {id, url: .html_url, body, created_at}]'])
         try:
-            fresh = [c for c in json.loads(out) if c["created_at"] >= since]
+            fresh = [c for c in json.loads(raw) if c["created_at"] >= since]
         except ValueError:
             raise LookupError(f"could not read the comments of {repo}#{n}") from None  # not the same as "no comments"
         for c in fresh:
-            if agent_comment(c.get("body")) or lead_comment(c.get("body")):
-                continue
+            ours = pdo_card.is_ours(f"{org}/{repo}", c.get("id"), c.get("body"))
+            if ours is None:
+                raise LookupError(f"the comment of an answer on {repo}#{n} isn't recorded yet")
+            c["body"] = (c.get("body") or "")[:4000]
+            if ours or agent_comment(c["body"]) or lead_comment(c["body"]):
+                continue  # an answer from a dashboard is delivered from its record, never from its comment
             if c["url"] not in COMMENT_BY:
                 COMMENT_BY[c["url"]] = pdo_config.posted_by_agent(c["body"], epoch(c["created_at"]))
             if COMMENT_BY[c["url"]] is not True:

@@ -659,6 +659,54 @@ def question_revision(meta, pending=None):
                      b if b and (b.get("at") or 0) >= (q.get("asked_at") or 0) else None)
 
 
+def filler(q):
+    """A bare "have you reviewed it? good to proceed?" with a "Not yet" option: it asks nothing to decide."""
+    return bool(re.search(r"reviewed|good to proceed", q.get("question") or "", re.I)
+                and any((o.get("label") or "").lower().startswith("not yet") for o in q.get("options") or []))
+
+
+def asked(meta, held=None):
+    """(the questions a card shows, the menu that its agent has open or None). The one list for `questions` and `answer-card`: both
+    count in it, so a number means the same question in both. held: a lead's record of a question sent by peer message."""
+    meta = meta or {}
+    q = pending_question(meta.get("session_id"))
+    g = gate_open(meta)
+    rows = (g or {}).get("questions") or (q or {}).get("questions") or []
+    if not g and not q and held and not (meta.get("paused") or {}).get("reason") == "question":
+        rows = [{"question": held.get("question") or "", "multiSelect": False, "options": []}]
+    return [x for x in rows if not filler(x)], q
+
+
+def card_base(meta, held=None):
+    """What is asked right now, whole, as a checksum; None when nothing is. Unlike question_revision, it stays the same while the
+    agent is paused or resumed with the same question."""
+    import hashlib
+    meta = meta or {}
+    g, pz = gate_open(meta), meta.get("paused") or {}
+    rows, q = asked(meta, held)
+
+    def brief(b):
+        return {k: (b or {}).get(k) for k in ("context", "options", "recommendation", "link")}
+    if g:
+        parts = ["gate", g["since"], g.get("kind"), g.get("name"), g.get("link"), rows, brief(g.get("brief"))]
+    elif q:
+        parts = ["question", q.get("asked_at"), rows]
+    elif pz.get("reason") == "question" and meta.get("hibernated_at"):
+        parts = ["paused", pz.get("since"), pz.get("detail")]
+    elif held:
+        parts = ["held", held.get("asked_at"), rows]
+    else:
+        return None
+    return hashlib.sha256(json.dumps(parts, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def card_answer(meta):
+    """The human's answer from a dashboard (bin/answer-card) to exactly what this agent asks now: {ids, complete, picked_up_at}, or None.
+    It stands: no lead, note, or second answer replaces it."""
+    c = (meta or {}).get("card") or None
+    return c if c and c.get("ids") and c.get("base") == card_base(meta, held_entry(meta.get("repo"), meta.get("number"))[1]) else None
+
+
 def gate_answered(meta, seen=None, polled_at=0):
     """Its open gate no longer waits on the human: a paused agent has its reply (an answer, a comment, or the
     label removed), or the watcher's last poll (seen: its snapshot row; polled_at) found the gate label gone."""
