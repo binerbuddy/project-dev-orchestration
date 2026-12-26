@@ -873,8 +873,9 @@ iss() { jq -nc --argjson n "$1" --arg t "$2" --arg l "$3" '{number: $n, title: $
     html_url: "h23", url: "u23", created_at: "2026-01-01T00:00:00Z", body: "", issue_dependencies_summary: {blocked_by: 2, blocking: 0}}'
 } >"$T/alpha-issues.jsonl"
 jq -n '{data: {repository: {pullRequests: {totalCount: 2, nodes: [
-  {number: 10, title: "agent three", url: "https://github.com/alpha/tool/pull/10", isDraft: false, headRefName: "feat/3", labels: {nodes: [{name: "ready for QC"}]}},
-  {number: 11, title: "agent four", url: "https://github.com/alpha/tool/pull/11", isDraft: false, headRefName: "feat/4", labels: {nodes: [{name: "Ready for Merge"}]}}]},
+  {number: 10, title: "agent three", url: "https://github.com/alpha/tool/pull/10", isDraft: false, headRefName: "feat/3", labels: {nodes: [{name: "ready for QC"}, {name: "awaiting-decision"}]}},
+  {number: 11, title: "agent four", url: "https://github.com/alpha/tool/pull/11", isDraft: false, headRefName: "feat/4", labels: {nodes: [{name: "Ready for Merge"}]}},
+  {number: 12, title: "a doc to decide on", url: "https://github.com/alpha/tool/pull/12", isDraft: false, headRefName: "docs/x", labels: {nodes: [{name: "awaiting-decision"}]}}]},
   gates: {nodes: [{number: 6, title: "a prototype", url: "https://github.com/alpha/tool/issues/6"}]},
   claims: {nodes: [
     {name: "managed-by:orchestrator-alpha", issues: {totalCount: 3, nodes: [
@@ -905,9 +906,10 @@ eq "fleet: queue depth" "$(jq -c '.projects[0].queue | [.eligible, .urgent]' <<<
 has "fleet: a project with no queue is reported, not fatal" "$(jq -r '.projects[1].queue.error' <<<"$out" 2>/dev/null)" "every repo is self-managed"
 eq "fleet: PRs vs cap" "$(jq -c '.projects[0].prs | [.open, .awaiting_human, .cap]' <<<"$out" 2>/dev/null)" '[2,2,10]'
 eq "fleet: a label-only gate carries its brief and what it lacks" "$(jq -c '.projects[0].ux_gates[] | select(.number == 6) | [.brief.context, .brief_missing, .transcript_missing]' <<<"$out" 2>/dev/null)" '["The prototype is up.",[],false]'
+eq "fleet: a PR gated by itself is listed; a builder's PR with its issue's label isn't" "$(jq -c '[.projects[0].ux_gates[] | [.number, .kind]]' <<<"$out" 2>/dev/null)" '[[6,"ux"],[12,"decision"]]'
 eq "fleet: a label-only gate with no name goes by the issue's title" "$(jq -c '.projects[0].ux_gates[] | select(.number == 6) | [.name, .questions, .link, .accepts_note]' <<<"$out" 2>/dev/null)" '["a prototype",[],"https://example.com/p#c",false]'
 eq "fleet: ux_gates carry a revision and the stale mark" "$(jq -c '.projects[0].ux_gates[] | select(.number == 6) | [(.revision | test("^[0-9a-f]{12}$")), .maybe_stale, .maybe_stale_url]' <<<"$out" 2>/dev/null)" '[true,false,null]'
-eq "fleet: waiting on you ranked by impact" "$(jq -c '[.waiting_on_you[].why]' <<<"$out" 2>/dev/null)" '["merge (QC passed)","UX gate","question","QC","intake inbox"]'
+eq "fleet: waiting on you ranked by impact" "$(jq -c '[.waiting_on_you[].why]' <<<"$out" 2>/dev/null)" '["merge (QC passed)","decision gate","UX gate","question","QC","intake inbox"]'
 eq "fleet: rate limits per GH_USER identity" "$(jq -c '[.system.gh[] | "\(.user)=\(.graphql.remaining)"]' <<<"$out" 2>/dev/null)" '["(active gh account)=4000","gbot=4000"]'
 eq "fleet: agent count" "$(jq -c '.system.agents | [.herdr_total, .claude, .project_active, .self_managed_active]' <<<"$out" 2>/dev/null)" '[3,3,1,1]'
 eq "fleet: a self-managed repo's agent is not in the project's active" "$(jq -c '.projects[1].agents | [(.active | length), (.self_managed | map(.agent + ":" + .owner))]' <<<"$out" 2>/dev/null)" '[0,["lib#5:Lib Lead"]]'
@@ -2065,6 +2067,7 @@ eq "gate ask: on a gate with no brief, refused until one is given" "$("$BIN/gate
 echo '{"repo":"widget","number":83,"name":"widget-83 asked","hibernated_at":5,"session_id":"s83","paused":{"reason":"question","since":5}}' >"$T/state/agents/widget-83.json"; : >"$CC/projects/-w/s83.jsonl"
 eq "gate brief: with no gate, attaches to the paused question (checked as a decision)" "$("$BIN/gate" brief widget 83 --context "c" --link "https://example.com/d#s" --project acme >/dev/null 2>&1; echo $?) $("$BIN/gate" brief widget 83 "${BR[@]}" --link "https://example.com/d#s" --project acme | jq -r .on) $(jq -c '[.paused.brief.recommendation.label, .gate]' "$T/state/agents/widget-83.json")" '2 paused question ["One table",null]'
 echo '{"repo":"widget","number":84,"name":"widget-84 parked","hibernated_at":5,"paused":{"reason":"parked","since":5}}' >"$T/state/agents/widget-84.json"
+eq "gate enter: without an agent, the questions and brief are kept as a label-only gate's, and it says so" "$("$BIN/gate" enter widget 78 --answer phone --kind decision --name "map tiles" --question "Which? | Ours (Recommended) | Theirs" "${BR[@]}" --link "https://example.com/m#2" --project acme 2>"$T/g78" | jq -c '[.gate,.agent,.answer_at,(.revision|length),(.next|test("no agent"))]') $(jq -c '[.kind,.name,(.questions|length),(.brief.context|length>0)]' "$T/state/gate-briefs/widget-78.json") $(grep -c 'only be answered at the desk' "$T/g78") $(ls "$T/state/agents" | grep -c widget-78)" '["entered",false,"desk",12,true] ["decision","map tiles",1,true] 1 0'
 eq "gate brief: a label-only gate's brief goes to gate-briefs, checked by the label's kind" "$("$BIN/gate" brief widget 79 --context "The map is up." --link "https://example.com/m#1" --project acme 2>/dev/null | jq -r .on) $(jq -c '[.kind, .brief.context]' "$T/state/gate-briefs/widget-79.json")" 'label gate ["ux","The map is up."]'
 check "gate brief: refused with no gate or pending question (exit 3)" bash -c '"$0" brief widget 84 --context c --project acme >/dev/null 2>&1; [ $? = 3 ]' "$BIN/gate"
 eq "questions: brief, brief_missing and a gone session per row" "$(CLAUDE_CONFIG_DIR="$CC" python3 - "$BIN" "$T/state" <<'PY'
@@ -2415,9 +2418,9 @@ wf '{waiting: [
  {why:"stalled 4h (x)",project:"acme",item:"widget-6 y",title:"",url:null},{why:"intake inbox",project:"acme",item:"3 report(s)",title:"",url:null}],
  edges: [[($o+"/widget#2"),($o+"/widget#9")]], opened: {($o+"/widget#1"):"2026-01-02T00:00:00Z"}}'
 eq "waits: gates, questions, reviews, labels, and ready PRs, in order; stalled agents and the inbox stay out" "$(wl | jq -c '[.items[] | [.group,.kind,(.about.ref // "" | split("#")[1]),.sources[0]]]')" \
-  '[[1,"review","2","review"],[1,"decide","3","gate"],[1,"decide",null,"question"],[2,"do","1","merge-ready"],[4,"do","5","label"]]'
-eq "waits: what it blocks, from GitHub's own links and for a stopped agent" "$(wl | jq -c '[.items[:3][].blocks[0] | [(.ref // "" | split("#")[1]),.text]]')" '[["9",null],[null,"the work on widget#3"],[null,"the agent widget-4 x"]]'
-eq "waits: a screen's footer is no title; when a PR was opened; nothing to finish here" "$(wl | jq -c '[.items[2].title,.items[3].opened,.items[3].about.type,(.items|map(.can_finish)|any),.errors]')" '["A question from widget-4 x",1767312000,"pr",false,[]]'
+  '[[1,"review","2","review"],[2,"do","1","merge-ready"],[4,"decide","3","gate"],[4,"do","5","label"],[4,"decide",null,"question"]]'
+eq "waits: what it blocks, from GitHub's own links and for a stopped agent" "$(wl | jq -c '[(.items[0],.items[2],.items[4]).blocks[0] | [(.ref // "" | split("#")[1]),.text]]')" '[["9",null],[null,"the work on widget#3"],[null,"the agent widget-4 x"]]'
+eq "waits: a screen's footer is no title; when a PR was opened; nothing to finish here" "$(wl | jq -c '[.items[4].title,.items[1].opened,.items[1].about.type,(.items|map(.can_finish)|any),.errors]')" '["A question from widget-4 x",1767312000,"pr",false,[]]'
 eq "waits: the same ids and times on the next read" "$(wl | jq -c '[.items[]|[.id,.since]]')" "$(sleep 1; wl | jq -c '[.items[]|[.id,.since]]')"
 eq "waits add: refused for an agent, taken from a lead and from the human" "$(as_tab "widget-92 other" env PDO_FLEET_DIR="$WD/fl" "$BIN/waits" add "${WA[@]}" --blocks-nothing >/dev/null 2>&1; echo $?) $(as_tab CEO env PDO_FLEET_DIR="$WD/fl" "$BIN/waits" add "${WA[@]}" --title Other --blocks-nothing >/dev/null 2>&1; echo $?) $(wh add "${WA[@]}" --blocks widget#8 --about widget#7 --due "$(date -d tomorrow +%F)" --json | jq -r .result)" "3 0 added"
 eq "waits add: ... and from a tab that waits-askers.txt names" "$(printf '# who\nwidget-92 other\n' >"$WD/fl/waits-askers.txt"; as_tab "widget-92 other" env PDO_FLEET_DIR="$WD/fl" "$BIN/waits" add "${WA[@]}" --title Third --blocks-text "phase 4" >/dev/null 2>&1; echo $?; rm "$WD/fl/waits-askers.txt")" 0

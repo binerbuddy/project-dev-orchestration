@@ -52,7 +52,7 @@ DAY, SOON = 86400, 48 * 3600
 KEEP_ENDED = 30 * DAY
 KINDS = ("do", "decide", "review", "read")
 REF_RE = re.compile(r"(?:([A-Za-z0-9][\w.-]*)/)?([A-Za-z0-9_][\w.-]*)#([1-9]\d{0,7})")
-TITLES = {1: "Blocks a team's next step", 2: "Ready to merge", 3: "Reading", 4: "Blocks nothing, or nobody said"}
+TITLES = {1: "Blocks a team's next step", 2: "Ready to merge", 3: "Reading", 4: "Blocks nothing else, or nobody said"}
 
 
 class Stop(Exception):
@@ -316,7 +316,7 @@ def stamp(iso):
 
 def item(project, title, kind, source, refs=(), **more):
     return dict({"project": project, "title": title, "kind": kind, "about": set(refs), "sources": {source}, "link": None, "minutes": None, "steps": None,
-                 "due": None, "by": None, "blocks": set(), "blocks_text": None, "blocks_nothing": False, "ready": False, "entry": None, "asked": None}, **more)
+                 "due": None, "by": None, "blocks": set(), "blocks_text": None, "blocks_nothing": False, "stops": None, "ready": False, "entry": None, "asked": None}, **more)
 
 
 def from_fleet(snap, planned, by_team):
@@ -337,9 +337,9 @@ def from_fleet(snap, planned, by_team):
                 continue  # counted with the plan's
             out.append(item(p, x["title"], "review", "review", refs, link=link))
         elif why.startswith(("decision gate", "UX gate")):
-            out.append(item(p, x["title"], "review" if why.startswith("UX") else "decide", "gate", refs, link=link, blocks_text=f"the work on {x['item']}"))
+            out.append(item(p, x["title"], "review" if why.startswith("UX") else "decide", "gate", refs, link=link, stops=f"the work on {x['item']}"))
         elif why == "question" or why.startswith("paused: question"):
-            out.append(item(p, x["title"] if x["title"] and "Enter to select" not in x["title"] else f"A question from {x['item']}", "decide", "question", link=link, blocks_text=f"the agent {x['item']}", agent=x["item"]))
+            out.append(item(p, x["title"] if x["title"] and "Enter to select" not in x["title"] else f"A question from {x['item']}", "decide", "question", link=link, stops=f"the agent {x['item']}", agent=x["item"]))
         elif why.startswith("needs you"):
             out.append(item(p, x["title"], "do", "label", refs, link=link))
     return out
@@ -391,7 +391,7 @@ def joined(items):
         y = hits[0]
         y["sources"] |= x["sources"]
         y["blocks"] |= x["blocks"]
-        for k in ("link", "minutes", "steps", "due", "blocks_text"):
+        for k in ("link", "minutes", "steps", "due", "blocks_text", "stops"):
             if y[k] is None and not (k == "blocks_text" and y["blocks_nothing"]):
                 y[k] = x[k]
         y["ready"] = y["ready"] and x["ready"]
@@ -445,10 +445,12 @@ def build(a):
     for x in rows:
         over, soon = now - x["since"] > DAY, bool(x["due"]) and due_at(x["due"]) - now < SOON
         group = 1 if x["blocks"] or x["blocks_text"] else 2 if x["ready"] else 3 if x["kind"] == "read" else 4
+        # a gate that stops only its own issue is no blocker of the team's next step: group 4, though it says what it stops
+        text = x["blocks_text"] or (None if x["blocks_nothing"] else x["stops"])
         first_opened = [t for t in (stamp(opened.get(r)) for r in x["about"]) if t]
         out.append({"id": x["id"], "project": x["project"], "title": x["title"], "kind": x["kind"], "group": group,
                     "about": next(({"ref": r, "url": url_of(r), "type": "pr" if r in opened else "issue"} for r in sorted(x["about"])), None), "link": x["link"],
-                    "blocks": [{"ref": r, "url": url_of(r), "text": None} for r in sorted(x["blocks"])] + ([{"ref": None, "url": None, "text": x["blocks_text"]}] if x["blocks_text"] else []),
+                    "blocks": [{"ref": r, "url": url_of(r), "text": None} for r in sorted(x["blocks"])] + ([{"ref": None, "url": None, "text": text}] if text else []),
                     "blocks_nothing": x["blocks_nothing"],
                     "minutes": x["minutes"], "steps": x["steps"], "due": x["due"], "since": x["since"], "since_kind": x["since_kind"],
                     "opened": min(first_opened, default=None), "over_a_day": over, "due_soon": soon, "urgent": over or soon,

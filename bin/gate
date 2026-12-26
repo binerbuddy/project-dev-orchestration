@@ -447,18 +447,28 @@ def main():
         stated(cfg, meta, a)
         if pdo_config.notify(cfg, f"{meta.get('name') or f'{a.repo}#{a.number}'}: {what}", a.name, brief["link"]):
             meta["gate"]["notified_at"] = int(time.time())
-        if os.path.exists(meta_file):
+        agent = os.path.exists(meta_file)
+        if agent:
             write_meta(meta_file, meta)
+        else:  # no agent asks this: keep the questions and the brief as a label-only gate's, where fleet finds them
+            rec = {"repo": a.repo, "number": a.number, "kind": a.kind, "name": a.name.strip(), "questions": questions, "brief": brief, "at": int(time.time())}
+            os.makedirs(os.path.join(cfg["state_dir"], "gate-briefs"), exist_ok=True)
+            write_meta(os.path.join(cfg["state_dir"], "gate-briefs", f"{a.repo}-{a.number}.json"), rec)
+            if a.answer == "phone":
+                print("gate: warning: no agent asks this, so it can only be answered at the desk", file=sys.stderr)
         chain = pdo_config.route_chain(cfg["project"], a.repo, qtype)
         owner = next((h for h in chain if h["kind"] == "fallback" or (h["active"] and h["address"])), chain[-1])
-        print(json.dumps({"gate": "entered", "answer_at": pdo_config.answer_at(meta), "revision": pdo_config.question_revision(meta), "label": label, "on": [f"{k} #{n}" for k, n in targets],
+        print(json.dumps({"gate": "entered", "agent": agent, "answer_at": pdo_config.answer_at(meta) if agent else "desk",
+                          "revision": pdo_config.question_revision(meta) if agent else pdo_config.label_gate_revision(rec), "label": label, "on": [f"{k} #{n}" for k, n in targets],
                           "notified": bool(meta["gate"]["notified_at"]),
                           "owner": {k: owner[k] for k in ("kind", "name", "project", "address")},
                           "route": ("" if owner["kind"] == "fallback" else
                                     f"{owner['name']} owns this gate: also send it the brief with `pdo design-lead ask {a.repo} "
                                     f"{a.number} \"<the gate's question and brief>\"" + (f" --type {qtype}" if qtype else "")
                                     + f" --project {cfg['project']}` and SendMessage; its signed answer counts as the human's. "),
-                          "next": "ask the human these same questions with your question UI (AskUserQuestion), each with "
+                          "next": f"{a.repo}#{a.number} has no agent, so nothing is resumed by itself: `pdo fleet` lists this gate for the human, who answers "
+                                  f"in a comment. Watch for it, then: pdo gate clear {a.repo} {a.number}" if not agent else
+                                  "ask the human these same questions with your question UI (AskUserQuestion), each with "
                                   "its options and the recommended one first; that is their notification. Once answered: "
                                   f"pdo gate clear {a.repo} {a.number}, then continue. "
                                   + ("No answer: wait in your tab; a desk gate is never paused." if a.desk else

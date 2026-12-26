@@ -507,7 +507,16 @@ def project_view(cfg, workspaces, agents_by_ws, herdr_ok, gh_facts, run_queue, s
             if repo in managed and {labels_ready, labels_done, labels_merge, labels_esc} & set(pr["labels"]):
                 awaiting += 1
                 awaiting_by_repo[repo] += 1
-        for g in f["gates"]:  # the agent's `pdo gate enter` record names the gate and what to look at
+        # a PR gated by itself, with no issue and no agent; a builder's PR carries its issue's label too, and the issue is listed
+        gated = [(x, k) for x in f["prs"] for lab, k in (("awaiting-ux-gate", "ux"), ("awaiting-decision", "decision")) if lab in x["labels"]]
+        if gated:
+            built = set()
+            for name in os.listdir(os.path.join(state, "agents")) if os.path.isdir(os.path.join(state, "agents")) else []:
+                m = read_json(os.path.join(state, "agents", name), {}) if name.endswith(".json") else {}
+                if isinstance(m, dict) and m.get("repo") == repo and m.get("branch"):
+                    built.add(m["branch"])
+            gated = [{"number": x["number"], "title": x["title"], "url": x["url"], "kind": k} for x, k in gated if x["branch"] not in built]
+        for g in f["gates"] + gated:  # the agent's `pdo gate enter` record names the gate and what to look at
             gm = (read_json(os.path.join(state, "agents", f"{repo}-{g['number']}.json"), {}) or {})
             # its decision brief: the `gate enter` record's, else one `gate brief` attached to a label-only gate
             label_only = pdo_config.label_gate(state, repo, g["number"])
