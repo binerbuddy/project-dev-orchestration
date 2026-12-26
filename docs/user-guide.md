@@ -76,8 +76,8 @@ You can also type into any agent's tab directly, or reach it through Remote Cont
 6. **On a QC pass, the agent wraps the PR up.** You merge it by hand. Finished agents close on their own.
 
 **Big features** go design → build: a design agent writes the design doc and asks you the key decisions,
-then the orchestrator starts a build agent that works through every phase. You review working prototypes
-at UX sign-offs, never design docs.
+then the orchestrator starts a build agent that works through every phase. You review the
+finished PR, never design docs. UX questions on the way go to the Design Lead or the Product/UX lead.
 
 ## QC
 
@@ -120,13 +120,12 @@ such as `--note "Q1=1; Q2=?"`: replace each `?` with an option number or your ow
 
 - **A live question:** answer in the agent's tab.
 - **A paused question:** `pdo answer <repo> <n> "<text>"`.
-- **A gate** (`awaiting-ux-gate` or `awaiting-decision`, on the issue and its PR): its comment names what
+- **A gate** (`awaiting-decision`, on the issue and its PR): its comment names what
   is being decided, links what to look at and lists its questions. Clear it with
   `pdo gate clear <repo> <n> --note "Q1=2; Q2=1"`, by a comment on the issue or PR, or in the tab. A label alone (`decision-answered`, `ux-answered`, or removing the waiting label) carries no answer, so the agent asks again. While its agent
   is live, answer in the tab: a `--note` would not reach it, so `gate clear` refuses one. Agents can't open a
   gate without its questions (`gate enter --question`) and a decision brief: a few sentences of context, two or
-  more options with what each leads to, a recommendation, and a link to the exact comment or doc section (a UX
-  gate needs only the context and link). `gate ask` adds questions, and `--replace` swaps them; `pdo gate brief`
+  more options with what each leads to, a recommendation, and a link to the exact comment or doc section. `gate ask` adds questions, and `--replace` swaps them; `pdo gate brief`
   adds or fixes a brief without re-entering the gate, also on a paused question with no gate or a gate that has
   only its label (fleet's `ux_gates` rows carry it). `pdo questions`
   shows the brief and names what a brief lacks, and flags a paused agent whose saved session is gone
@@ -165,7 +164,7 @@ such as `--note "Q1=1; Q2=?"`: replace each `?` with an option number or your ow
 | `Ready for Merge` / `UX testing skipped` | All QC done; awaiting code review and merge (UX skipped: no visible change). |
 | `QC escalated` | Agent QC failed twice; you decide. |
 | `needs UX review` | Always gets a human UX review. Intake sets it on issues; it's carried onto their PRs. |
-| `awaiting-ux-gate` | On an issue and its PR: the agent is waiting for your prototype sign-off. |
+| `awaiting-ux-gate` | Retired: only on gates from before December 25, 2026. |
 | `awaiting-decision` | On an issue and its PR: the agent is waiting for your design decision. |
 | `likely-fixed` | The agent thinks it's already done; you confirm and close. |
 | `has-follow-ups` | The PR body lists follow-ups the agent didn't file; `/project-intake follow-ups` lists them to promote. |
@@ -235,7 +234,7 @@ start yourself (not dispatched) finds the engine through `pdo` on PATH, else thr
 When one machine runs several projects, open the CEO first (`claude -n CEO`) and type `/ceo`.
 Tell it what matters now ("work acme issues", "fire up acme to intake and work #412", "work
 dnd3yond and ti4"): it starts those teams (`pdo team-up`) and pauses the others (`pdo floor P1`). It runs `pdo fleet` and gives you **one** "Waiting on you" list for
-every project, ranked by impact (PRs ready to merge, questions, UX gates, then QC and the intake
+every project, ranked by impact (PRs ready to merge, questions, gates, then QC and the intake
 inbox), plus the constraint that binds most right now (memory, usage, disk, GitHub calls).
 
 | Say | What happens |

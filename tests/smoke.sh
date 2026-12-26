@@ -2066,7 +2066,7 @@ eq "gate desk: marks the open gate" "$("$BIN/gate" desk widget 81 --project acme
 "$BIN/gate" clear widget 81 --project acme >/dev/null 2>&1
 check "gate desk: refused once the gate is cleared" bash -c '! "$0" desk widget 81 --project acme 2>/dev/null' "$BIN/gate"
 check "gate clear: removes the label" grep -qx "gh issue edit 81 -R acme/widget --remove-label awaiting-decision" "$SMOKE_LOG"
-eq "gate enter --kind ux: needs only context and a link" "$("$BIN/gate" enter widget 81 --answer desk --kind ux --name "phase 2 map" --question "Approve? | Approve (Recommended) | Changes needed" --context "The map prototype is up." --link "https://example.com/pr#c1" --project acme 2>/dev/null | jq -r .gate) $("$BIN/gate" ask widget 81 --question "Colors? | Warm | Cool" --project acme 2>/dev/null | jq -r .gate)" "entered asked"
+eq "gate enter --kind ux: refused, says what to do instead, and changes nothing" "$(: >"$SMOKE_LOG"; "$BIN/gate" enter widget 81 --answer desk --kind ux --name "phase 2 map" --question "Approve? | Approve (Recommended) | Changes needed" --context "The map prototype is up." --link "https://example.com/pr#c1" --project acme 2>"$T/ux.err" >/dev/null; echo $?) $(grep -c 'design-lead ask' "$T/ux.err") $(grep -c 'pdo waits add' "$T/ux.err") $(grep -c 'add-label' "$SMOKE_LOG")" "1 1 1 0"
 "$BIN/gate" clear widget 81 --project acme >/dev/null 2>&1
 echo '{"repo":"widget","number":82,"name":"widget-82 old gate","hibernated_at":1,"gate":{"kind":"decision","name":"layout","link":"https://example.com/x","since":1,"questions":[]}}' >"$T/state/agents/widget-82.json"
 eq "gate ask: on a gate with no brief, refused until one is given" "$("$BIN/gate" ask widget 82 --question "q? | a | b" --project acme >/dev/null 2>&1; echo $?) $("$BIN/gate" ask widget 82 --question "q? | a | b" "${BR[@]}" --project acme 2>/dev/null | jq -r .gate)" "2 asked"
@@ -2563,6 +2563,11 @@ eq "waits: a team that merges its own PRs leaves only what needs the human" "$(w
 wp '[(7, {}, {}), (8, {"hold": "after the release"}, {}), (9, {"hold": "x", "needs_human": {"what": "Look", "kind": "review"}}, {})]' team
 wf '{waiting: [{why:"UX review",project:"acme",item:"widget#7",title:"a",url:"u"},{why:"UX review",project:"acme",item:"widget#8",title:"b",url:"u"},{why:"QC escalated",project:"acme",item:"widget#8",title:"b",url:"u"},{why:"UX review",project:"acme",item:"widget#9",title:"c",url:"u"},{why:"UX review",project:"acme",item:"widget#10",title:"d",url:"u"}]}'
 eq "waits: a label alone doesn't list a PR that its own team's plan handles; an escalation, a request, and a PR outside the plan stay" "$(wl | jq -c '[.items[]|select(.about.ref // "" | test("#(7|8|9|10)$"))|.about.ref|split("#")[1]|tonumber]|sort') $(wl | jq -c '.team_has.acme|map(split("#")[1])')" '[8,9,10] ["7","8"]'
+wp '[(20, {"review_first": True, "waits_on": ["widget#21"]}, {}), (21, {"review_first": True}, {}), (24, {"review_first": True, "waits_on": ["widget#21"]}, {})]'
+wf '{waiting: [{why:"UX review",project:"acme",item:"widget#20",title:"a",url:"u"}], edges: [[($o+"/widget#20"),($o+"/widget#50")]]}'
+eq "waits: a labeled PR whose plan puts something first is in the last group with what it waits for, not counted; one without the label is only counted" "$(wl | jq -c '[.items[]|select(.about.ref // "" | test("#2[014]$"))|[(.about.ref|split("#")[1]),.group,.urgent,.waits_for]]') $(wl | jq -c .later) $(w list --cached | grep -c 'not yet: .*widget#21')" '[["21",1,true,null],["20",4,false,"It waits on widget#21"]] {"acme":1} 1'
+wp '[(20, {"review_first": True}, {}), (21, {"review_first": True}, {})]'
+eq "waits: ... and moves up by itself once nothing comes first" "$(wl | jq -c '[.items[]|select(.about.ref // "" | endswith("#20"))|[.group,.waits_for]]')" '[[1,null]]'
 # one request that answers several
 wp '[(20, {"review_first": True}, {}), (21, {"review_first": True}, {}), (22, {"needs_human": {"what": "Q5", "kind": "decide", "due": "2026-01-09", "part_of": "widget#30"}}, {}), (23, {"needs_human": {"what": "Q6", "kind": "decide", "part_of": "widget#99"}}, {})]'
 wf '{waiting: [{why:"decision gate",project:"acme",item:"widget#30",title:"The card",url:"g",since:5},{why:"question",project:"acme",item:"widget-30 card",title:"The card?",url:null},{why:"UX gate",project:"acme",item:"widget#21",title:"A gate",url:"h",since:5}], edges: [[($o+"/widget#20"),($o+"/widget#50")]]}'
@@ -2579,7 +2584,7 @@ card = m.item("beta", "The other card", "decide", "gate", ["zz/other#1"], gate_l
 part = m.item("acme", "Q7", "decide", "merge-plan", ["zz/tool#24"], part_of="zz/other#1", due="2026-01-09")
 ready = m.item("acme", "Merge me", "do", "merge-plan", ["zz/tool#26"], part_of="zz/other#1", ready=True)
 label = m.item("acme", "Label", "do", "label", ["zz/tool#27"], part_of="zz/other#1")
-m.from_plans = lambda errors: ([part, ready, label], {}, set(), {}, {}, {}); m.from_fleet = lambda *a: [card]
+m.from_plans = lambda errors: ([part, ready, label], {}, set(), {}, {}, {}, set()); m.from_fleet = lambda *a: [card]
 m.read = lambda n, d, r=m.read: {"at": __import__("time").time(), "waiting": []} if n == "waiting.json" else r(n, d)
 def show(project):
     for x in (card, part, ready, label): x.pop("covered_by", None), x.pop("card", None), x.pop("covering", None)

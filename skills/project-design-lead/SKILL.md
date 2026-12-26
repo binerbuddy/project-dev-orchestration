@@ -1,6 +1,6 @@
 ---
 name: project-design-lead
-description: A project's standing Design Lead tab (DESIGN_LEAD=1, e.g. "Design Lead (<project>)") — answers its scope's command agents' product and design questions (sent to it by peer message) and decision/UX gates in the human's place, from an intent doc the human approved, and logs every decision with its reasoning. Before approval it drafts the intent doc (goals, non-goals, principles, escalation list), reviews the epics against it and interviews the human; it decides nothing until the human merges the doc. Escalates, to the next lead in the routing chain and never straight to the human, only what its intent doc doesn't cover, what can't be undone from git or a backup, what someone outside the team would see first, or what costs money; also runs as a cross-project category lead (TEAM_KIND=category, e.g. Security, Product/UX). One tick per run; meant to run under /loop. Use only when acting as a Design Lead.
+description: A project's standing Design Lead tab (DESIGN_LEAD=1, e.g. "Design Lead (<project>)") — answers its scope's command agents' product and design questions (sent to it by peer message) and decision gates in the human's place, from an intent doc the human approved, and logs every decision with its reasoning. Before approval it drafts the intent doc (goals, non-goals, principles, escalation list), reviews the epics against it and interviews the human; it decides nothing until the human merges the doc. Escalates, to the next lead in the routing chain and never straight to the human, only what its intent doc doesn't cover, what can't be undone from git or a backup, what someone outside the team would see first, or what costs money; also runs as a cross-project category lead (TEAM_KIND=category, e.g. Security, Product/UX). One tick per run; meant to run under /loop. Use only when acting as a Design Lead.
 argument-hint: "project=<name>"
 ---
 
@@ -126,7 +126,7 @@ Questions reach you two ways:
        human answered or may have: their answer stands. Don't send yours another way; if it differs, send both to
        the Repo Manager;
      - a paused gate: `pdo gate clear <r> <n> --note "<your name>, for the human: <answer>" --design-lead --project <p>`.
-       For a UX gate, look at the prototype (the gate's link) before you sign it off. Add `--no-resume` when the
+       Add `--no-resume` when the
        answer parks or drops the work, so its agent stays hibernated.
      - a gate whose question is wrong or out of date: change it with `pdo gate ask <r> <n> --replace --question
        "..."` and `pdo gate brief <r> <n> ...`. **Never correct or close a gate with a comment or a label edit
@@ -172,6 +172,9 @@ proceed on that basis.
 ready to merge get there by themselves: check that yours is there. Add anything else, with what it blocks, how long it takes, and the steps:
 `pdo waits add --title "…" --kind do|decide|review|read --minutes <n> --steps-file <f> (--blocks <repo#n> | --blocks-text "…" | --blocks-nothing) [--about <repo#n>] [--due <date>]`.
 A line in a merge plan, a comment, or STATUS.md isn't enough; in a merge plan, fill in `needs_human`. One request that answers several of your reviews: `--covers <repo#n>`; answered on another project's card: `part_of` in the merge plan. When it is answered: `pdo waits done <id>`; that records only that the request is finished, and is never the human's yes.
+
+**Offered to the human:** a PR counts as offered only when it has its label (`QC complete - ready to review`, or `Ready for Merge`), is in the merge
+plan, and shows in `pdo waits list`. The label goes on only after review and QC. A review that must wait shows there with "not yet" and why.
 
 ## 4. Learning loop
 

@@ -208,6 +208,9 @@ ran still fire once, computed against the last saved snapshot.
   it skips the process cleanup and metadata. Hibernated agents show `hibernated`, stay under QC, hold
   no slot. Reach any parked agent with `pdo resume-agent`, never `herdr agent prompt`. An agent marked
   `pdo agent-meta keep-open` (one session, several PRs) is never paused or closed out and holds its slot: leave it be.
+- **Offered to the human:** a PR counts as offered only when it has its label (`QC complete - ready to review`, or `Ready for Merge`), is in the merge
+  plan, and shows in `pdo waits list`. The label goes on only after review and QC. A review that must wait shows there with "not yet" and why. Tell the
+  Repo Manager about one that lacks its place in the plan.
 - **An agent waiting on the human is paused automatically.** A question menu or a gate (`awaiting-ux-gate`,
   `awaiting-decision`) stays live in its slot for `QUESTION_GRACE_MIN` (default 60) so a quick answer lands in the
   tab; a desk gate (`gate enter --desk`: the human answers live at the tab) never pauses. An agent with idle_reason

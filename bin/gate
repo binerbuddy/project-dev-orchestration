@@ -414,6 +414,10 @@ def main():
     if a.action == "enter":
         if not a.kind or not a.name:
             die("enter needs --kind ux|decision and --name")
+        if a.kind == "ux":
+            die("there are no UX gates any more; nothing was changed. A UX question goes to a lead: pdo design-lead ask <repo> <n> \"<question, options, "
+                "recommendation>\" --type ux. The human sees the finished PR in its review (QC complete - ready to review). Only if the work really can't go on "
+                "without the human: ask your Repo Manager to add it with pdo waits add, kind decide or review. A design decision is still --kind decision")
         if GENERIC.match(a.name.strip()):
             die(f"--name '{a.name}' doesn't say what is being decided (e.g. \"storage layout and sync model\")")
         if not questions:

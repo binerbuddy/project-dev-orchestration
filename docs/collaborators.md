@@ -71,7 +71,7 @@ names them): don't start it; ask that manager. An issue GitHub shows as "blocked
 | `Ready for Merge` | QC is done; awaiting code review and merge. Only a human applies it by hand. |
 | `QC escalated` | The team's QC Agent failed the PR twice; a maintainer decides. |
 | `needs UX review` | The change is visible to users: it always gets a human UX review. |
-| `awaiting-ux-gate` | On an issue and its PR: an agent waits for a human to sign off a prototype. |
+| `awaiting-ux-gate` | Retired: only on gates from before December 25, 2026. |
 | `awaiting-decision` | On an issue and its PR: an agent waits for a human's design decision. |
 | `likely-fixed` | An agent thinks the issue is already done; a maintainer confirms and closes. |
 | `epic-phase` | One phase of an epic; worked only as part of the epic's build. |

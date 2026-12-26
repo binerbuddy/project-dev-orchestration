@@ -28,7 +28,7 @@ difference; never rename it.
 | `ux-answered` | | `d0d7de` | The human answered; the agent hasn't picked it up yet | watch (replaces `awaiting-ux-gate`), resume-agent (removes it) |
 | `needs-triage` | | `d0d7de` | Not yet reviewed by a human; the queue skips it | queue, intake, collaborators |
 | `epic-phase` | | `c5def5` | A phase of an epic; worked only by the epic's build agent | queue, spawn, feature-design |
-| `awaiting-ux-gate` | | `fbca04` | An agent waits for a human's prototype sign-off (on the issue and its PR) | hibernate, watch, feature-build, dispatch brief |
+| `awaiting-ux-gate` | | `fbca04` | Retired: only on gates from before December 25, 2026. Don't create it | hibernate, watch |
 | `awaiting-decision` | | `fbca04` | An agent waits for a human's design decision (on the issue and its PR) | gate, hibernate, watch, feature-design |
 | `likely-fixed` | | `d0d7de` | An agent thinks the default branch already does this; a human confirms | queue, watch, hibernate, dispatch brief |
 | `has-follow-ups` | | `bfd4f2` | The PR body has a "Follow-ups (not filed)" list; `/project-intake follow-ups` harvests them | lifecycle skills, pr-triage, intake |
@@ -42,7 +42,7 @@ difference; never rename it.
 
 **Colors.** A label's color says what it asks of a human, and each label has one color in every repo.
 - **Yellow (`fbca04`) is only "a human must act now":** `QC complete - ready to review`, `QC escalated`,
-  `awaiting-ux-gate`, `awaiting-decision`, plus any repo-specific label with the same meaning (e.g. a "requires
+  `awaiting-decision`, plus any repo-specific label with the same meaning (e.g. a "requires
   criteria review" label). Nothing else is yellow or yellow-ish (gold, olive).
 - **Green (`0e8a16`) is only `Ready for Merge`.** No other label is green or green-ish (pale or teal greens).
 - **Grey is information:** `needs UX review` (a human review comes later, not now), `needs-triage` (intake handles

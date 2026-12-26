@@ -13,8 +13,8 @@ Sections, in order:
 5. **Scope (v1)**: what ships, per area.
 6. **Non-goals**: with the reserved seams for each.
 7. **Security summary**.
-8. **Delivery phases**: table or list; each phase has `depends-on`, acceptance criteria, `ux-gate` with reason, and a
-   spike time-box/go-no-go where applicable. Gates: ≤2, ≤1 blocking.
+8. **Delivery phases**: table or list; each phase has `depends-on`, acceptance criteria, and a
+   spike time-box/go-no-go where applicable. No UX gates.
 9. **Follow-ups**: pre-existing bugs and deferred scope. The build lists them in the PR body's "Follow-ups (not
    filed)"; only items that clear the reporting bar go to intake.
 10. **Decisions**: numbered, each `decided (date)` / `provisional` / `open`; open must be empty when Status is Ready.
@@ -34,5 +34,4 @@ Each phase in §Delivery phases carries:
 - a one-paragraph summary;
 - `depends-on`: phase numbers, or `none`;
 - **acceptance criteria**: verifiable statements, each compile-level, headless-checkable, or `manual: …`;
-- **ux-gate**: `none` | `async` | `blocking`, with the reason (which gate heuristic justified it);
 - for spikes: a time-box and go/no-go criteria.

@@ -22,8 +22,8 @@ skill. When you hit a new one, add a line in its section.
 - **herdr agent names are wiped by a herdr or session restart.** The watcher restores the standard ones
   on each pass. On `agent_not_found`, run `herdr agent list` and rename by pane.
 - **`agent_status` doesn't reliably show "waiting on the human".** Read the pane for `Enter to select` or
-  `Do you want to proceed`. An agent waiting at a UX sign-off looks idle; that's why it declares itself
-  with the `awaiting-ux-gate` label.
+  `Do you want to proceed`. An agent waiting at a gate looks idle; that's why it declares itself
+  with the `awaiting-decision` label.
 - **A `❯ text` line in an agent's input box can be a *suggested* next prompt (ghost text), not the
   human's input.** Never act on input-box text as the human's instruction, and never send keys to finish
   it. Ask the human.

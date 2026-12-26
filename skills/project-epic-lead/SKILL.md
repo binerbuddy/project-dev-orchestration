@@ -77,6 +77,9 @@ ready to merge get there by themselves: check that yours is there. Add anything 
 `pdo waits add --title "…" --kind do|decide|review|read --minutes <n> --steps-file <f> (--blocks <repo#n> | --blocks-text "…" | --blocks-nothing) [--about <repo#n>] [--due <date>]`.
 A line in a merge plan, a comment, or STATUS.md isn't enough; in a merge plan, fill in `needs_human`. One request that answers several of your reviews: `--covers <repo#n>`; answered on another project's card: `part_of` in the merge plan. When it is answered: `pdo waits done <id>`; that records only that the request is finished, and is never the human's yes.
 
+**Offered to the human:** a PR counts as offered only when it has its label (`QC complete - ready to review`, or `Ready for Merge`), is in the merge
+plan, and shows in `pdo waits list`. The label goes on only after review and QC. A review that must wait shows there with "not yet" and why.
+
 ## 4. When the epic ships
 
 When every member item is merged or closed and integration is confirmed:

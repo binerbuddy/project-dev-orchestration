@@ -127,7 +127,7 @@ footer{border-top:1px solid var(--line);padding-top:24px;font-size:13px;color:va
   <h2>From report to merge</h2>
   <p>Read top to bottom. The route diamond splits work three ways; small and build both end in a PR, while design ends in a plan that starts a build. Mono text inside a box names the sub-agents that step spawns.</p>
   <figure>
-    <div class="scroll"><svg class="flow" viewBox="0 0 980 1560" role="img" aria-label="Flowchart: report, intake with one exploration sub-agent, approval gate, issue on the board, orchestrator claims and spawns, route decision into small, design and build columns. Small: plan consortium, implement, review and triage. Design: survey, consortium, decisions gate, epic, which starts the build. Build: phase loop, UX gates, finalize with review and triage. Small and build merge at PR ready for QC, then hibernate, QC Agent, pass decision with a findings loop, visible change decision leading to UX review or ready for merge, wrap-up, human merge, close-out.">
+    <div class="scroll"><svg class="flow" viewBox="0 0 980 1560" role="img" aria-label="Flowchart: report, intake with one exploration sub-agent, approval gate, issue on the board, orchestrator claims and spawns, route decision into small, design and build columns. Small: plan consortium, implement, review and triage. Design: survey, consortium, decisions gate, epic, which starts the build. Build: phase loop, UX questions to a lead, finalize with review and triage. Small and build merge at PR ready for QC, then hibernate, QC Agent, pass decision with a findings loop, visible change decision leading to UX review or ready for merge, wrap-up, human merge, close-out.">
 <defs>
 <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker>
 <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--human)"/></marker>
@@ -244,8 +244,8 @@ footer{border-top:1px solid var(--line);padding-top:24px;font-size:13px;color:va
 <text class="sa" x="790" y="556" text-anchor="middle">executor, Code Review +</text>
 <text class="sa" x="790" y="570" text-anchor="middle">Adversary, verifier</text>
 <rect class="n hu" x="670" y="606" width="240" height="58" rx="6"/>
-<text class="t" x="790" y="630" text-anchor="middle">UX gates</text>
-<text class="d" x="790" y="647" text-anchor="middle">owner tries working prototypes</text>
+<text class="t" x="790" y="630" text-anchor="middle">UX questions</text>
+<text class="d" x="790" y="647" text-anchor="middle">a lead answers, no stop</text>
 <rect class="n ag" x="670" y="692" width="240" height="58" rx="6"/>
 <text class="t" x="790" y="711" text-anchor="middle">Finalize, review + triage</text>
 <text class="sa" x="790" y="728" text-anchor="middle">same panel as small,</text>
@@ -355,7 +355,7 @@ footer{border-top:1px solid var(--line);padding-top:24px;font-size:13px;color:va
         <li>Intake: what the feature must do, for whom, and what it must not do.</li>
         <li>Design worktree on <code>docs/&lt;slug&gt;-design</code>.</li>
         <li>Survey in parallel: the code today, project notes, and a sweep of related issues (umbrella, fixed-by, related, stale).</li>
-        <li>Draft the doc: phases with dependencies and acceptance criteria, UX gates (at most two, at most one blocking), decisions marked decided / provisional / open.</li>
+        <li>Draft the doc: phases with dependencies and acceptance criteria, decisions marked decided / provisional / open.</li>
         <li>Panel review of the design, up to 3 rounds; unresolved points become provisional decisions.</li>
         <li>Decisions gate with you.</li>
         <li>Commit the doc, then create the epic and one <code>epic-phase</code> sub-issue per phase, chained by "blocked by".</li>
@@ -365,7 +365,7 @@ footer{border-top:1px solid var(--line);padding-top:24px;font-size:13px;color:va
         <span class="sa par"><b>Search sub-agents</b><span>code survey &middot; parallel</span></span>
         <span class="sa par"><b>Architect &middot; Security &middot; Adversary &middot; UI/UX</b><span>design panel &middot; parallel &middot; + profile roles</span></span>
       </div>
-      <div class="gate"><b>Gate</b><span>The only one: you decide the open choices, confirm the provisional ones and the UX gates, decide what happens to related issues, and approve any write to another repo. No product code is written on this route.</span></div>
+      <div class="gate"><b>Gate</b><span>The only one: you decide the open choices, confirm the provisional ones, decide what happens to related issues, and approve any write to another repo. No product code is written on this route.</span></div>
     </article>
 
     <article class="stage" id="s-build">
@@ -374,7 +374,7 @@ footer{border-top:1px solid var(--line);padding-top:24px;font-size:13px;color:va
         <li>Load and validate the design doc; its decisions and non-goals are pinned into every sub-agent's brief.</li>
         <li>Worktree <code>feat/&lt;epic#&gt;-&lt;slug&gt;</code> from the design branch; a committed progress ledger tracks every phase.</li>
         <li>Phase loop in dependency order, each phase in its own background session: implement, compile gate, fresh-eyes review of the phase diff, phase QC (up to 3 cycles), verifier, ledger update. One commit per phase, pushed and noted on the phase issue.</li>
-        <li>At each UX gate: comment on the PR and label the PR and the issue <code>awaiting-ux-gate</code> (yellow: your move). The issue label frees the slot. Blocking gates stop; async gates let independent phases continue.</li>
+        <li>UX questions on the way go to the Design Lead or the Product/UX lead. The build goes on, and you see the UX in the finished PR's review.</li>
         <li>Finalize: full compile and smoke run, doc marked Implemented, a merged QC checklist, the same review and triage cycle as the small route, a verifier over the whole doc, then <code>ready for QC</code>.</li>
       </ol>
       <div class="subs">
@@ -384,7 +384,7 @@ footer{border-top:1px solid var(--line);padding-top:24px;font-size:13px;color:va
         <span class="sa"><b>Verifier</b><span>per phase, then once over the whole doc</span></span>
         <span class="sa"><b>PR review + triage sessions</b><span>at the end &middot; as in the small route</span></span>
       </div>
-      <div class="gate"><b>Gates</b><span>Confirm acceptance criteria if the doc lacks them; sign off prototypes at the UX gates the design declared; decide if a spike phase comes back no-go. Nothing else stops for approval.</span></div>
+      <div class="gate"><b>Gates</b><span>Confirm acceptance criteria if the doc lacks them; decide if a spike phase comes back no-go. Nothing else stops for approval.</span></div>
     </article>
 
     <article class="stage" id="s-review">

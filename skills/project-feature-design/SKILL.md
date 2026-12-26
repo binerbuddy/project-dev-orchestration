@@ -1,6 +1,6 @@
 ---
 name: project-feature-design
-description: Take a large or cross-cutting feature in the current repo from idea to an implementation-ready design doc - code/memory/issue survey, proposal, consortium review, one human decisions gate, committed doc with a phased delivery plan and UX gates, then a GitHub epic with one sub-issue per phase. Use when a feature is too big for /project-small-feature-or-bug-fix, needs design decisions, or when asked to design, revise or complete a design doc. Output feeds /project-feature-build.
+description: Take a large or cross-cutting feature in the current repo from idea to an implementation-ready design doc - code/memory/issue survey, proposal, consortium review, one human decisions gate, committed doc with a phased delivery plan, then a GitHub epic with one sub-issue per phase. Use when a feature is too big for /project-small-feature-or-bug-fix, needs design decisions, or when asked to design, revise or complete a design doc. Output feeds /project-feature-build.
 argument-hint: "<feature description> | <path to existing design doc>"
 ---
 
@@ -57,7 +57,7 @@ rule: `../project-pr-review/references/review-roles.md`.
   worktree is already on a `docs/<slug>-design` branch, work there and skip phase 2; if it is untracked or sits on any
   other branch, do phase 2 first and move the doc into the new design worktree. Then jump to the first phase whose
   output is missing or invalid (e.g. Status says decisions are taken and there is no §Tracking → go to phase 8; phases
-  lack acceptance criteria or gates → phase 4 for those parts, then 5 with reviewers told to review only the
+  lack acceptance criteria → phase 4 for those parts, then 5 with reviewers told to review only the
   additions). Never re-run the full consortium on a doc whose decisions are already taken unless the user asks or the
   gaps change the design.
 - **New design**: start at phase 1.
@@ -109,22 +109,14 @@ elsewhere (untracked in another worktree), move it here.
 Write the doc following the doc contract. Points that matter most for the build:
 
 - **Phase plan.** Each phase: number, name, one-paragraph summary, `depends-on`, **acceptance criteria** (verifiable
-  statements: compile-level, headless-checkable, or "manual: …"), **ux-gate** (`none` | `async` | `blocking`, with
-  the reason), and for spikes a time-box plus go/no-go criteria. Order phases so a new UI container lands early with
-  one minimal card in it, before the phases that fill it. Backend-only and consumer-wiring phases are the natural
-  companions to run while an async gate is out.
+  statements: compile-level, headless-checkable, or "manual: …"), and for spikes a time-box plus go/no-go criteria. Order phases so a new UI container lands early with
+  one minimal card in it, before the phases that fill it.
 - **Decisions.** Every design choice gets a line with status `decided (date)`, `provisional` (revisit after hands-on
-  use), or `open`. Provisional decisions generate a gate at the phase that lands them.
-- **Gate heuristics** (apply, and say which one justified each gate):
-  1. A new container that later phases fill → `blocking`, right after the shell lands.
-  2. A component reused outside its home page → `async` after the spike, screenshot-first.
-  3. An interaction pattern with no precedent in the app → `async`.
-  4. A decision marked provisional → `async` at its phase.
-  5. Fan-out: the more phases depend on a UI, the earlier and harder its gate.
-  Wording, colours, spacing never gate: they go in the final UX QC checklist. Cap: two gates per feature, at most one
-  blocking.
+  use), or `open`. Provisional decisions go into the UX QC checklist of the finished PR.
+- **No UX gates.** The build doesn't stop between phases for the human. A UX question that comes up goes to the project's Design Lead or the
+  Product/UX lead (`pdo design-lead ask <repo> <n> "<question, options, recommendation>" --type ux`).
 - **UX is build-then-review.** Make the UX calls yourself, record each in §Decisions as `ux, build-then-review`, and
-  let the human react in UX review (the gates above, and the UX QC checklist). Only direction-level UX questions
+  let the human react in the finished PR's review (the UX QC checklist). Only direction-level UX questions
   the issue didn't settle (e.g. a wizard or a form) go to the decisions gate, and anything that changes what the
   issue asks for. Under a routing map, such a question goes to its lead first (`pdo design-lead ask ... --type ux`).
 - Constraints: test work only as §Tests allows; respect §Conventions, §Do not and the repo's `AGENTS.md`; the
@@ -140,7 +132,7 @@ selective. Extra deliverables per role:
 
 - **Architect**: phase ordering and dependency sanity, seams (one resolution point, not three), simpler alternatives,
   anything that will not survive the next feature in the area.
-- **UI / UX**: nominated UX gates (phase, `async`/`blocking`, heuristic that justifies it), missing containers,
+- **UI / UX**: what the human should look at in the finished PR, missing containers,
   existing components/patterns to reuse, a11y.
 - **Security**: threat notes per surface, what the server must validate, what stored strings can reach, auth scoping.
 - **Adversary**: per phase, the most likely way it is wrong; the single phase most likely to need rework;
@@ -161,7 +153,7 @@ the human's notification); `pdo gate clear` once the answers are in. Say with `-
 as a prompt (text, not your question UI): fold them in the same way. Until then, proceed until truly blocked (see the top of this skill).
 
 Present, batched with your tool's question UI (Claude Code `AskUserQuestion`: ≤4 questions per call, repeat as
-needed): open decisions; provisional decisions that need confirming; the proposed gates (phase + kind); the issue
+needed): open decisions; provisional decisions that need confirming; the issue
 dispositions (absorb this umbrella? close these stale issues? anything to add?); and every write the plan makes in
 a repo other than this one (filing the epic or phases there, commenting on or closing its issues, a
 `Closes <org>/<other-repo>#<n>` line), each listed for a yes or no. Without a yes, the item stays read-only: link it
@@ -193,12 +185,12 @@ relying on it. Create (or update, if the sweep found an epic) in this order, rec
 1. **Epic issue**: if the sweep found one, edit its body to add "Design: <GitHub URL of the doc on the docs branch>
    (rev N). Phases tracked as sub-issues." and set type Epic. Otherwise
    `gh api -X POST repos/<org>/<repo>/issues -f title="<Feature>" -f type=Epic -f body=<goal paragraph + doc link +
-   phase table (number, name, gate)>`. Its number drives the feature branch name (`feat/<epic#>-<slug>`). Once the doc
+   phase table (number, name)>`. Its number drives the feature branch name (`feat/<epic#>-<slug>`). Once the doc
    is READY, add the `route:build` label to the epic (and remove `route:design` / `needs-design` if present): the
    orchestrator dispatches the epic itself to `/project-feature-build`.
 2. **Phase issues**: one per phase, created in dependency order: `title: "Phase N: <name>"`, `type: Feature`, the
    epic's P label **plus `epic-phase`** (`-f "labels[]=epic-phase"`), body = summary + acceptance criteria as a task
-   list + gate + spike note + depends-on. `epic-phase` tells the orchestrator never to dispatch a phase on its own; the
+   list + spike note + depends-on. `epic-phase` tells the orchestrator never to dispatch a phase on its own; the
    epic's `/project-feature-build` run works every phase. Attach each to the epic:
    `gh api -X POST repos/<org>/<repo>/issues/<epic#>/sub_issues -F sub_issue_id=<phase id>`. Blocked-by chain from
    `depends-on`:
@@ -219,9 +211,9 @@ Verify every write by the id or URL the command returned, never by searching for
 ## 9. Memory and report
 
 Save a project-memory note `<slug>-design` (if your tool has project memory): doc path/branch/rev, epic and phase issue
-numbers, gates, design pins the build must not relitigate, and the next step. Add its line to the memory index.
+numbers, design pins the build must not relitigate, and the next step. Add its line to the memory index.
 
-Report: doc path, branch, revision; epic and phase issue links; the phase plan with gates and why each gate exists;
+Report: doc path, branch, revision; epic and phase issue links; the phase plan;
 decisions summary; stale issues flagged; the exact next command: `/project-feature-build <doc path>`.
 
 Under the orchestrator (design route) the doc needs no human review after its decisions gate: once it is READY, the

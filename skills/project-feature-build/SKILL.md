@@ -1,6 +1,6 @@
 ---
 name: project-feature-build
-description: Implement a design doc produced by /project-feature-design in the current repo as one PR with phased, bisectable commits - per-phase build, compile gate, fresh-context review, headless QC, verifier and checkpoint, a committed progress ledger, GitHub phase issues kept in sync, UX gates where the doc declares them, then the review/triage cycle and the ready-for-QC label. Use when asked to build or resume building a feature from a design doc or an epic routed to build.
+description: Implement a design doc produced by /project-feature-design in the current repo as one PR with phased, bisectable commits - per-phase build, compile gate, fresh-context review, headless QC, verifier and checkpoint, a committed progress ledger, GitHub phase issues kept in sync, then the review/triage cycle and the ready-for-QC label. Use when asked to build or resume building a feature from a design doc or an epic routed to build.
 argument-hint: "<path to design doc> [resume]"
 ---
 
@@ -10,13 +10,13 @@ argument-hint: "<path to design doc> [resume]"
 
 Implement a design produced by `/project-feature-design` as one PR with phased, bisectable commits: per-phase build →
 compile gate → fresh-context review → headless QC → verifier → checkpoint, with a committed progress ledger, GitHub
-phase issues kept in sync, UX gates where the doc declares them, then the review/triage cycle and `ready for QC`. For
+phase issues kept in sync, then the review/triage cycle and `ready for QC`. For
 small features and bug fixes use `/project-small-feature-or-bug-fix`.
 
 Arguments: the path to the design doc, optionally followed by `resume`.
 
-Autonomous except at three points: (1) confirming drafted acceptance criteria if the doc lacks them; (2) UX gates
-declared in the doc's phase plan; (3) a spike that comes back no-go. There is no plan-approval gate and the
+Autonomous except at two points: (1) confirming drafted acceptance criteria if the doc lacks them; (2) a spike that
+comes back no-go. The human sees the UX in the finished PR's review, never at a stop between phases. There is no plan-approval gate and the
 review-triage gates are waived (as in `/project-small-feature-or-bug-fix`).
 
 **While a question waits, proceed until truly blocked.** After you ask the human something, keep working on the
@@ -58,7 +58,7 @@ available.
 
 ## 0. Load and validate
 
-1. Read the doc. Validate it against the doc contract: phases with `depends-on`, acceptance criteria, `ux-gate`;
+1. Read the doc. Validate it against the doc contract: phases with `depends-on`, acceptance criteria;
    §Decisions with no `open` items; §Tracking filled.
 2. Missing acceptance criteria → draft them per phase and confirm once with the user (your tool's question UI).
    Missing §Tracking → run phase 8 of `/project-feature-design` inline, then continue.
@@ -138,39 +138,26 @@ For each phase:
    5. Read-only verifier (OMC: `oh-my-claudecode:verifier`; otherwise a fresh sub-agent or pass): acceptance
       criteria vs diff + QC evidence. Fix small gaps; list larger ones as known issues.
    6. Update the ledger phase block, commit, and return a compact report (≤40 lines): commits, criteria pass/fail,
-      divergences, known issues, screenshot paths, gate package if any.
+      divergences, known issues, screenshot paths.
 3. **Lead, after each phase**: update the resumability note; push; phase issue → Project Status In Progress (the
    `Closes #N` lines move it to Done on merge; never close phase issues yourself) and `gh issue comment` on it with commits, criteria status, divergences, QC evidence, and screenshot
-   paths under `.omc/qa/<slug>/shots/` (the API cannot upload images; the gate PR comment carries them). If a
+   paths under `.omc/qa/<slug>/shots/` (the API cannot upload images). If a
    divergence changes the design: bump the doc revision (affected section + §Revision log) and commit.
 4. **Spike phases**: honour the doc's time-box; write go/no-go with evidence to the ledger and the phase issue.
    No-go → push, report what was learned and the options, STOP. This is a human decision.
-5. **Gates**: build the package first: a PR comment starting `<!-- ux-gate-phase-N -->` with a task-list of what to
-   look at and confirm, the screenshots for the phase (paths, plus the line "Open them: `pdo shots <PR#>`"), the dev-server URL, and any decision the run needs. Leave the dev servers running. Ledger status →
-   `gate pending`. Push first, then mark the gate with `pdo gate enter <repo> <issue#> --kind ux --name "phase N: <what>"
-   --question "Approve phase N (<what>) as shown? | Approve (Recommended) | Changes needed" [--question ...] --context "<2-3
-   plain sentences: what the phase changes and why it needs your eyes now>" --link <PR comment URL> --answer phone|desk` (a decision gate also
-   takes `--option "<label>::<consequence>"` (two or more) and `--recommend "<label>::<why>"`), one `--question` per open decision, each with its options and the recommended one (outside an engine
-   install: add the `awaiting-ux-gate` label to the issue and PR by hand). Say with `--answer phone|desk` whether the human may answer it from a phone: `desk` when the answer leads to a merge, a release, a deletion, spending money, or a change to credentials, permissions, or the network, or when you are unsure; `phone` when it is none of these. Say it again after any change to the question. It labels the issue and PR and comments.
-   Then ask the same questions with your question UI; that is the human's notification. Never a bare "Have you
-   reviewed it? / Not yet": it decides nothing. Once approved,
-   `pdo gate clear <repo> <issue#>` and go on. Unanswered for an hour (QUESTION_GRACE_MIN), the watcher pauses you (dev
-   servers stopped, session kept, label left on) and resumes you when the human clears the gate or replies. A gate the
-   human must answer live at your tab (approving each step there) takes `--desk`, and is never paused.
-   - `blocking`: push, post, report, STOP. The user resumes with `/project-feature-build <doc> resume`.
-   - `async`: post, then continue with phases whose `depends-on` excludes the gated phase. Before starting a dependent
-     phase, check for feedback (ticks/notes on the gate comment via `gh api`, a comment on the phase issue, or chat).
-     Still pending with only dependent phases left → treat as blocking.
-   - Feedback handling on either kind: approved → ledger `gate approved`, continue. Changes requested → fold into the
-     doc (revision bump), run a fix mini-phase through the same loop, re-post the package under the same marker
-     (PATCH the comment after confirming its marker; keep `[x]` on surviving items), then continue.
+5. **UX questions between phases**: there are no UX gates. Decide what the doc and the app's existing patterns settle, and record it in the ledger.
+   For the rest, ask a lead: `pdo design-lead ask <repo> <n> "<question, options, recommendation>" --type ux`, and go on with the phases that don't
+   depend on the answer. If the doc still marks a phase with `ux-gate`, treat it as such a question, with the phase's screenshots, and don't stop for the
+   human. Put what the human should look at into the PR's UX QC checklist. Only if nothing can go on without the human: ask your Repo Manager to add
+   it with `pdo waits add` (kind `decide` or `review`). A design decision that only the human can make is still a gate:
+   `pdo gate enter <repo> <issue#> --kind decision …`, as your brief says.
 6. **Regression**: every phase reruns the full smoke. A failure in an earlier phase's check is fixed in the current
    phase and recorded in both phase blocks.
 
 ## Resume
 
-Read the ledger (and the resumability note). Rebuild the position: which phases are done, which gate is pending, PR
-number, checklist comment id. Check gate feedback as in 3.5 and fold it in. Continue the loop from the first non-done
+Read the ledger (and the resumability note). Rebuild the position: which phases are done, PR number,
+checklist comment id. Continue the loop from the first non-done
 phase. Never re-run a done phase.
 
 ## 4. Finalize

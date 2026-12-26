@@ -108,9 +108,11 @@ the queue status, the P-labels and the QC labels.
 - **Stop at `ready for QC`.** Stop every dev server and browser you started before labelling. Never
   merge.
 - **Answer remote QC on the PR**, with an `@mention`; the reporter reads GitHub, not your session.
-- **Gates (UX sign-off, design decisions):** push, then `pdo gate enter <repo> <n> --kind ux|decision --name "<what is
-  decided>" --question "<question> | <option> | <option (Recommended)>" [--question ...]` plus a decision brief: `--context "<2-3 plain sentences: what this is and why it matters now>" --option "<label>::<what happens if chosen>"` (two or more) `--recommend "<one option's label>::<why, in one line>" --link <the exact comment or doc section, not the bare issue>` and `--answer phone|desk` (a UX gate needs only `--context`, `--link`, and `--answer`; `pdo gate brief` adds or fixes one without re-entering) (no engine: add
-  `awaiting-ux-gate` / `awaiting-decision` to the issue and its PR by hand), then ask the same questions with your
+- **UX questions** go to a lead, never to a stop for the human: `pdo design-lead ask <repo> <n> "<question, options, recommendation>" --type ux`. The human sees
+  the UX in the finished PR's review.
+- **Gates (design decisions):** push, then `pdo gate enter <repo> <n> --kind decision --name "<what is
+  decided>" --question "<question> | <option> | <option (Recommended)>" [--question ...]` plus a decision brief: `--context "<2-3 plain sentences: what this is and why it matters now>" --option "<label>::<what happens if chosen>"` (two or more) `--recommend "<one option's label>::<why, in one line>" --link <the exact comment or doc section, not the bare issue>` and `--answer phone|desk` (`pdo gate brief` adds or fixes one without re-entering) (no engine: add
+  `awaiting-decision` to the issue and its PR by hand), then ask the same questions with your
   question UI (never a bare "reviewed it? / Not yet"). Say with `--answer phone|desk` whether the human may answer it from a phone: `desk` when the answer leads to a merge, a release, a deletion, spending money, or a change to credentials, permissions, or the network, or when you are unsure; `phone` when it is none of these. Say it again after any change to the question. Once answered, `pdo gate clear <repo> <n>` and continue. To change what an open gate asks, use `pdo gate ask --replace` and `pdo gate brief`, never a comment alone. An agent waiting on the human (a gate, a question menu, likely-fixed /
   on-hold, open blockers) is paused, after an hour for a question or gate (QUESTION_GRACE_MIN; `gate enter --desk`
   never pauses) and 10 idle minutes otherwise, and resumed first when the human replies: in the tab before then, by a comment on the issue or PR, by the `decision-answered` / `ux-answered` label (without a comment the agent asks again), or via `pdo answer`.

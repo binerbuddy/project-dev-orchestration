@@ -31,11 +31,11 @@ manager: the queue and watcher skip them. Humans merge product PRs by hand.
 These are engine behaviour, not one team's taste; an overlay can change them where the engine
 allows, and records its own standing preferences in its own docs.
 
-- `MAX_ACTIVE` 3 active command agents (project env; also `WEEKLY_CEILING`, `FIVE_HOUR_CEILING`); parked, hibernated and UX-gate agents don't hold a slot.
+- `MAX_ACTIVE` 3 active command agents (project env; also `WEEKLY_CEILING`, `FIVE_HOUR_CEILING`); parked, hibernated and gated agents don't hold a slot.
 - Keep 10% of the weekly usage in reserve (spawning stops at 90% weekly, or 90% of the 5-hour window).
 - The urgent bypass is P1-urgent AND on the queue status, nothing less.
 - Spawn floor via `pdo floor` (persisted).
-- No human review of design docs; prototypes get reviewed at UX gates.
+- No human review of design docs, and no UX gates between phases: the human reviews the finished PR.
 - Agents stop at `ready for QC`; merging is manual.
 - Agents answer remote QC on the PR.
 - QC fixtures only when the data matters, and only on the never-merged `qc-fixtures` branch

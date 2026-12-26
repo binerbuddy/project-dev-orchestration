@@ -341,6 +341,8 @@ watcher).
   which is wrong for one session that makes several PRs in a row. `pdo agent-meta keep-open` marks its record: `bin/watch`
   then never pauses, hibernates, or closes it out, `bin/hibernate` refuses it (a shutdown's `--force` still works), and it
   counts as active, never parked, because it holds memory and keeps working. PR events still fire. `pdo fleet` names it.
+- **No UX gates (2026-12-25).** The human's look at the UX is the review of the finished PR (`QC complete - ready to review`). `gate enter --kind ux` is refused and
+  says what to do instead; old ones can still be answered and cleared. UX questions on the way go to a lead (`design-lead ask --type ux`).
 - **What waits on the human (2026-12-25).** `bin/waits` keeps the requests of Repo Managers and leads (`waits.json` in the fleet folder) and joins them
   with fleet's waiting list (`waiting.json`, written by each full `fleet` run) and the merge plans. Entries about one PR or issue become one, in which the
   team's own words win; a gate keeps its kind and its link. One request can answer several (`--covers`, or `part_of` in a plan): those stay in the list, marked

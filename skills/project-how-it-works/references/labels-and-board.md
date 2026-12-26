@@ -48,7 +48,7 @@ wrong (a "small" fix that needs a migration or a design decision) stops and asks
 | `needs UX review` | On an issue or PR: the change is visible or design-sensitive, so it always gets a human UX review. Carried from issues onto PRs. Add it to a PR any time to pull it back into review. |
 | `QC escalated` | Agent QC failed twice; a human decides what happens next. |
 | `has-follow-ups` | On a PR: its body has a "Follow-ups (not filed)" list (ideas, cleanup, test gaps below the reporting bar). `/project-intake follow-ups` lists them so a human can promote any to issues. |
-| `awaiting-ux-gate` | On an issue and its PR: the agent waits for a human's prototype sign-off. |
+| `awaiting-ux-gate` | Retired: only on gates from before December 25, 2026. New ones are refused. |
 | `awaiting-decision` | On an issue and its PR: the agent waits for a human's design decision. |
 | `decision-answered`, `ux-answered` | The human answered that gate; the agent hasn't picked it up yet. The engine swaps it in when it sees the answer, and the resumed agent takes it off. Set by hand without a comment, it carries no answer: the agent asks again. |
 | `likely-fixed` | The agent thinks main already does this; a human confirms and closes. |
@@ -88,5 +88,5 @@ Deterministic, no model judgement:
    Nothing below it starts, CWT included.
 6. **Urgent bypass:** P1-urgent **and** on CWT starts even when every slot is full. Neither alone does.
 
-At most a few command agents are active at once (default 3); agents parked at QC or a UX gate don't
+At most a few command agents are active at once (default 3); agents parked at QC or a gate don't
 count.

@@ -99,7 +99,7 @@ Then give the human **one unified "Waiting on you" list** across all projects, r
 1. **Merge blockers:** PRs that passed QC and wait only for review and merge, and anything a
    cross-project dependency says blocks another team.
 2. **Questions:** agents (or managers) with a question pending; name the workspace.
-3. **Gates:** UX sign-offs (`awaiting-ux-gate`), and design decisions a manager escalated.
+3. **Gates:** design decisions a manager escalated. There are no UX gates; the human's look is the finished PR's review.
 4. **QC:** PRs at `ready for QC`.
 5. **Intake inbox:** the count, and that `/project-intake inbox` in the `intake` workspace drains it.
 

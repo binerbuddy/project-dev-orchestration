@@ -371,10 +371,10 @@ def stamp(iso):
 
 def item(project, title, kind, source, refs=(), **more):
     return dict({"project": project, "title": title, "kind": kind, "about": set(refs), "sources": {source}, "link": None, "minutes": None, "steps": None,
-                 "due": None, "by": None, "blocks": set(), "blocks_text": None, "blocks_nothing": False, "stops": None, "ready": False, "entry": None, "asked": None, "main": next(iter(refs), None), "gate_link": None, "opened": None, "covers": set(), "part_of": None}, **more)
+                 "due": None, "by": None, "blocks": set(), "blocks_text": None, "blocks_nothing": False, "stops": None, "ready": False, "entry": None, "asked": None, "main": next(iter(refs), None), "gate_link": None, "opened": None, "covers": set(), "part_of": None, "waits_for": None}, **more)
 
 
-def from_fleet(snap, planned, by_team, team_has):
+def from_fleet(snap, planned, by_team, team_has, later, first):
     """Items from fleet's waiting list. team_has gets the PRs whose own team reviews and merges them."""
     out = []
     for x in snap.get("waiting") or []:
@@ -391,8 +391,10 @@ def from_fleet(snap, planned, by_team, team_has):
                 continue  # the team merges it, or its plan says that something else comes first
             out.append(item(p, x["title"], "do", "merge-ready", refs, link=link, ready=True))
         elif why in ("UX review", "QC", "QC escalated"):
-            if planned.get(ref) == "later":
-                continue  # counted with the plan's
+            if planned.get(ref) == "later" and why != "QC escalated":
+                out.append(item(p, x["title"], "review", "review", refs, link=link, waits_for=first.get(ref) or "its merge plan says that something else comes first"))
+                later[p] = later.get(p, 1) - 1
+                continue
             if why != "QC escalated" and p in by_team and planned.get(ref) in ("ready", "team"):
                 team_has.setdefault(p, []).append(ref)
                 continue  # its plan asks nothing of the human, and a label alone doesn't
@@ -412,7 +414,7 @@ def from_fleet(snap, planned, by_team, team_has):
 def from_plans(errors):
     """(items, {ref: ready|later|team|wait}, projects whose team merges, {project: not up yet}, {blocker: refs it blocks}, {ref: opened})."""
     mp = load("merge-plan")
-    out, planned, by_team, later, blocks, opened = [], {}, set(), {}, {}, {}
+    out, planned, by_team, later, blocks, opened, first = [], {}, set(), {}, {}, {}, {}
     for name in pdo_config.projects():
         cfg = pdo_config.cached_load(name)
         if not cfg or not cfg.get("org"):
@@ -433,13 +435,14 @@ def from_plans(errors):
                 if not w["done"]:
                     blocks.setdefault(f"{cfg['org']}/{w['repo']}#{w['number']}", set()).add(ref)
             if need == "later":
+                first[ref] = "; ".join(r for r in (i["reason"] or "").split("; ") if "needs your review first" not in r.lower()) or None
                 later[name] = later.get(name, 0) + 1
             elif need:
                 out.append(item(name, need["what"], need["kind"], "merge-plan", [ref],
                                 link=i["review_url"] or i["url"], minutes=need["minutes"], steps=need["steps"], due=need["due"], blocks_text=need["blocks"], part_of=full_ref(need["part_of"], cfg)))
             elif i["state"] == "ready" and v["merged_by"] != "team":
                 out.append(item(name, i["summary"] or i["title"], "do", "merge-plan", [ref], link=i["url"], ready=True, steps=i["local_test"]))
-    return out, planned, by_team, later, blocks, opened
+    return out, planned, by_team, later, blocks, opened, first
 
 
 def joined(items):
@@ -469,6 +472,7 @@ def joined(items):
             if y[k] is None and not (k == "blocks_text" and y["blocks_nothing"]):
                 y[k] = x[k]
         y["ready"] = y["ready"] and x["ready"]
+        y["waits_for"] = y["waits_for"] and x["waits_for"]  # somebody asks for it now
     return done
 
 
@@ -512,12 +516,13 @@ def build(a):
         errors.append({"source": "fleet", "project": None, "error": "the last read is old", "last_ok": snap["at"]})
     for r in snap.get("unread") or []:
         errors.append({"source": "github", "project": None, "error": f"{r} couldn't be read, so its items are missing", "last_ok": None})
-    plans, planned, by_team, later, blocks, opened = from_plans(errors)
+    plans, planned, by_team, later, blocks, opened, first = from_plans(errors)
     opened.update(snap.get("opened") or {})
     for blocker, blocked in snap.get("edges") or []:
         blocks.setdefault(blocker, set()).add(blocked)
     team_has = {}
-    fleet_items = from_fleet(snap, planned, by_team, team_has)
+    fleet_items = from_fleet(snap, planned, by_team, team_has, later, first)
+    later = {k: v for k, v in later.items() if v > 0}
     own = [item(e["project"], e["title"], e["kind"], "team", e["about"], link=e["link"], minutes=e["minutes"], steps=e["steps"], due=e["due"], by=e["by"],
                 blocks=set(e["blocks"]), blocks_text=e["blocks_text"], blocks_nothing=e["blocks_nothing"], entry=e, asked=e["added"], covers=set(e.get("covers") or []))
            for e in entries() if not e.get("ended")]
@@ -544,7 +549,7 @@ def build(a):
     for x in rows:
         over, soon = now - x["since"] > DAY, bool(x["due"]) and due_at(x["due"]) - now < SOON
         pinned = bool((x["entry"] or {}).get("pinned"))
-        group = 1 if x["blocks"] or x["blocks_text"] or pinned else 2 if x["ready"] else 3 if x["kind"] == "read" else 4
+        group = 4 if x["waits_for"] else 1 if x["blocks"] or x["blocks_text"] or pinned else 2 if x["ready"] else 3 if x["kind"] == "read" else 4
         # a gate that stops only its own issue is no blocker of the team's next step: group 4, though it says what it stops
         text = x["blocks_text"] or (None if x["blocks_nothing"] else x["stops"])
         refs = [x["main"]] * bool(x["main"]) + sorted(x["about"] - {x["main"]})
@@ -554,12 +559,12 @@ def build(a):
                     "blocks": [{"ref": r, "url": url_of(r), "text": None} for r in sorted(x["blocks"])] + ([{"ref": None, "url": None, "text": text}] if text else []),
                     "blocks_nothing": x["blocks_nothing"],
                     "minutes": x["minutes"], "steps": x["steps"], "due": x["due"], "since": x["since"], "since_kind": x["since_kind"],
-                    "opened": x["opened"], "over_a_day": over, "due_soon": soon, "urgent": not x.get("covered_by") and (group == 1 or soon), "covered_by": x.get("covered_by"), "card": x.get("card"), "covering": x.get("covering") or [], "agent_asks": x.get("agent_asks"), "pinned": pinned,
+                    "opened": x["opened"], "over_a_day": over, "due_soon": soon, "urgent": not x.get("covered_by") and (group == 1 or soon), "covered_by": x.get("covered_by"), "card": x.get("card"), "covering": x.get("covering") or [], "agent_asks": x.get("agent_asks"), "pinned": pinned, "waits_for": x["waits_for"] and shown(x["waits_for"]),
                     "sources": sorted(x["sources"]), "by": x["by"], "can_finish": bool(x["entry"]), "revision": revision(x["entry"]) if x["entry"] else None})
     if a.project:
         out = [x for x in out if x["project"] == a.project]
         later, team_has = ({k: v for k, v in d.items() if k == a.project} for d in (later, team_has))
-    out.sort(key=lambda x: (x["group"], not x["pinned"], x["due"] or "9999", x["since"], -sum(1 for b in x["blocks"] if b["ref"]), x["opened"] or now, x["project"], x["about"]["ref"] if x["about"] else "~", x["title"]))
+    out.sort(key=lambda x: (x["group"], bool(x["waits_for"]), not x["pinned"], x["due"] or "9999", x["since"], -sum(1 for b in x["blocks"] if b["ref"]), x["opened"] or now, x["project"], x["about"]["ref"] if x["about"] else "~", x["title"]))
     if a.urgent:
         out = [x for x in out if x["urgent"]]
     return {"at": snap.get("at"), "errors": errors, "later": later, "team_has": team_has, "items": out}
@@ -591,6 +596,8 @@ def cmd_list(a):
         bits = [f"{x['kind']}", f"{x['minutes']} min" if x["minutes"] else None, f"due {x['due']}" if x["due"] else None,
                 {"asked": "asked {} ago", "opened": "opened {} ago", "seen": "seen for {}"}[x["since_kind"]].format(ago(x["since"])), f"blocks {blocks}" if blocks else None]
         print(f"{'!' if x['urgent'] else ' '} [{x['project']}] {refs + ': ' if refs else ''}{x['title']}  ({'; '.join(b for b in bits if b)})  {x['id']}")
+        if x["waits_for"]:
+            print(f"    not yet: {x['waits_for']}")
         if x["covering"]:
             print(f"    answers these too: {', '.join(r.split('/')[1] for r in x['covering'])}")
         if x["card"]:
