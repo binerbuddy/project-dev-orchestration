@@ -3677,7 +3677,7 @@ sed 's/"idle"/"working"/g' "$T/z-ws.json" >"$T/z-ws-busy.json"; sed 's/"idle"/"w
 out="$("${ZR[@]}" SMOKE_HERDR_WS="$T/z-ws-busy.json" SMOKE_HERDR_AGENTS="$T/z-agents-busy.json" "$BIN/team-refresh" zeta --if-idle 2>&1)"; rc=$?
 has "team-refresh --if-idle: a working lead is skipped" "$rc $out" "skip: Zeta Lead: it is working"
 out="$(python3 -B "$BIN/../tests/issue.py" "$BIN/.." "$T" 2>&1)"
-eq "triage and issue: every case with a made-up GitHub" "$(grep -c '^ok' <<<"$out") $(grep -v '^ok' <<<"$out")" "85 "
+eq "triage and issue: every case with a made-up GitHub" "$(grep -c '^ok' <<<"$out") $(grep -v '^ok' <<<"$out")" "94 "
 out="$(python3 -B "$BIN/../tests/issuewrite.py" "$BIN/.." "$T" 2>&1)"
 eq "issue change and new: every case with a made-up GitHub" "$(grep -c '^ok' <<<"$out") $(grep -v '^ok' <<<"$out")" "167 "
 out="$(python3 -B "$BIN/../tests/issuequeue.py" "$BIN/.." "$T" 600 2>&1)"

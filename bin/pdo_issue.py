@@ -30,14 +30,18 @@ LEVELS = ("P1", "P2", "P3", "P4")
 # ---------- GitHub ----------
 
 WHO = "author{login __typename}"
+BLOCKED = "blocking(first:50){totalCount nodes{number state repository{nameWithOwner} labels(first:100){totalCount nodes{name}}}}"
+BLOCKED_BARE = "blocking(first:50){totalCount nodes{number state repository{nameWithOwner}}}"
 CORE = f"""number title body url state stateReason createdAt {WHO} editor{{login __typename}} lastEditedAt issueType{{name}}
  fullDatabaseId assignees(first:20){{totalCount nodes{{login}}}} labels(first:100){{totalCount nodes{{name}}}}
  blockedBy(first:50){{totalCount nodes{{number state title fullDatabaseId repository{{nameWithOwner}}}}}}
- blocking(first:50){{totalCount nodes{{number state repository{{nameWithOwner}} labels(first:100){{totalCount nodes{{name}}}}}}}}
+ {BLOCKED}
  projectItems(first:50) @include(if:$b){{totalCount nodes{{project{{number owner{{... on Organization{{login}} ... on User{{login}}}}}} fieldValueByName(name:"Status"){{... on ProjectV2ItemFieldSingleSelectValue{{name}}}}}}}}
  timelineItems(last:1,itemTypes:[RENAMED_TITLE_EVENT]){{nodes{{... on RenamedTitleEvent{{createdAt actor{{login __typename}}}}}}}}"""
+# A list leaves the labels of the blocked issues out: 50 issues of 50 blocked ones each cost 28 points instead of 3. blocked_labels() reads them where there are any
 LIST_Q = f"""query($o:String!,$r:String!,$l:[String!],$c:String,$b:Boolean!){{repository(owner:$o,name:$r){{nameWithOwner visibility
- issues(first:50,after:$c,states:OPEN,labels:$l,orderBy:{{field:CREATED_AT,direction:ASC}}){{pageInfo{{hasNextPage endCursor}} nodes{{{CORE}}}}}}}}}"""
+ issues(first:50,after:$c,states:OPEN,labels:$l,orderBy:{{field:CREATED_AT,direction:ASC}}){{pageInfo{{hasNextPage endCursor}} nodes{{{CORE.replace(BLOCKED, BLOCKED_BARE)}}}}}}}}}"""
+BLOCKED_Q = "query($o:String!,$r:String!){{repository(owner:$o,name:$r){{nameWithOwner {}}}}}"
 COMMENT = f"fullDatabaseId createdAt body lastEditedAt editor{{login __typename}} {WHO}"
 SHOW_Q = f"""query($o:String!,$r:String!,$n:Int!,$b:Boolean!){{repository(owner:$o,name:$r){{nameWithOwner visibility issue(number:$n){{{CORE}
  comments(last:{NEWEST}){{totalCount nodes{{{COMMENT}}}}}}}}}}}"""
@@ -93,6 +97,17 @@ def ask(repo, query, **var):
     if x["nameWithOwner"].lower() != repo.lower():
         raise Unread(f"GitHub calls it {x['nameWithOwner']} now")
     return x
+
+
+def blocked_labels(repo, issues):
+    """Put the issues that these hold up, with their labels, in the place of the list's own answer, which has no labels. Nothing to ask for most lists."""
+    todo = [x for x in issues if x["blocking"]["totalCount"]]
+    for i in range(0, len(todo), 25):
+        part = todo[i:i + 25]
+        size = {x["number"]: min(50, x["blocking"]["totalCount"] + 5) for x in part}  # the size is what costs; a few more, because one may come in between
+        got = ask(repo, BLOCKED_Q.format(" ".join(f"i{n}:issue(number:{n}){{{BLOCKED.replace('first:50', f'first:{k}', 1)}}}" for n, k in size.items())))
+        for x in part:
+            x["blocking"] = got[f"i{x['number']}"]["blocking"]
 
 
 def visibility(x):
@@ -410,6 +425,7 @@ def triage(project=None, cached=False):
         rows, cur = [], None
         for _ in range(PAGES):
             x = ask(repo, LIST_Q, l=TRIAGE, c=cur, b=bool(cfg.get("project_number")))  # a login without a board may not be allowed to read any
+            blocked_labels(repo, x["issues"]["nodes"])
             world.look_ahead(cfg, repo, [i["number"] for i in x["issues"]["nodes"]])
             rows += [item(world, cfg, repo, visibility(x), i) for i in x["issues"]["nodes"]]
             if not x["issues"]["pageInfo"]["hasNextPage"]:

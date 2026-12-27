@@ -1,5 +1,5 @@
 """Tests of pdo_issue (triage list, issue show, issue repos): issue.py <engine> <new folder>. A made-up GitHub, no network and no herdr. Prints ok or FAIL for each."""
-import contextlib, copy, io, json, os, subprocess, sys, tempfile, types
+import contextlib, copy, io, json, os, re, subprocess, sys, tempfile, types
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.realpath(sys.argv[1]) + "/bin")
 T = tempfile.mkdtemp(dir=sys.argv[2]); os.environ.update(PDO_FLEET_DIR=T + "/fleet", PDO_STATE_DIR=T + "/state")
@@ -34,11 +34,15 @@ class GH:
         if a[1] != "graphql": return R(0, self.perm[a[1].split("/")[4]] + "\n") if a[1].split("/")[4] in self.perm else R(1, "", "HTTP 404")
         v = dict(x.split("=", 1) for x in a[2:] if "=" in x); x = {"nameWithOwner": repo, "visibility": self.vis.get(repo, "PRIVATE")}; at = int(v.get("c") or 0)
         rows = self.issues.get(repo, [])
-        if "issue(number" in v["query"]:
+        if ":issue(number:" in v["query"]:
+            x.update({f"i{n}": copy.deepcopy(next(i for i in rows if i["number"] == int(n))) for n in re.findall(r"i(\d+):issue\(number:\1\)", v["query"])})
+        elif "issue(number" in v["query"]:
             i = next((i for i in rows if i["number"] == int(v["n"])), None)
             if not i: return R(1, {"data": {"repository": {"issue": None}}, "errors": [{"message": "Could not resolve to an Issue with the number of 5."}]}, "gh: Could not resolve to an Issue")
             i = copy.deepcopy(i); i["comments"]["nodes"] = i["comments"]["nodes"][-20:]; x["issue"] = i
-        elif "issues(" in v["query"]: x["issues"] = {"pageInfo": {"hasNextPage": len(rows) > at + 50, "endCursor": str(at + 50)}, "nodes": rows[at:at + 50]}
+        elif "issues(" in v["query"]:
+            x["issues"] = {"pageInfo": {"hasNextPage": len(rows) > at + 50, "endCursor": str(at + 50)}, "nodes": copy.deepcopy(rows[at:at + 50])}
+            for b in (b for i in x["issues"]["nodes"] for b in i.get("blocking", {"nodes": []})["nodes"]): b.pop("labels")  # the list doesn't ask for them
         else: x.update(issueTypes={"nodes": [{"name": "Bug", "isEnabled": True}, {"name": "Old", "isEnabled": False}]}, labels={"pageInfo": {"hasNextPage": len(self.labels) > at + 100, "endCursor": str(at + 100)}, "nodes": [{"name": l} for l in self.labels[at:at + 100]]})
         return R(0, {"data": {"repository": x}})
 def new(*rows, repo="acme/widget", tabs=("Orchestrator (widget)", "Orchestrator (lib)"), floor=None):
@@ -82,6 +86,26 @@ for n, k in (("on hold", dict(labels=["on-hold"])), ("claimed here", dict(labels
              ("in progress on the board", dict(projectItems=status("In Progress"))), ("an epic without a route", dict(issueType={"name": "Epic"})), ("an epic's phase", dict(labels=["epic-phase"]))): x = S(**k); ok(f"{n}: nothing starts, with a reason", ("0000", True), (will(x), all(s["held_by"] for s in x["starts"].values())))
 ok("a closed blocker holds nothing", "1110", will(S(blockedBy=[dep("acme/lib#4", "CLOSED")]))); ok("the board's own column starts P4 too", "1111", will(S(projectItems=status("Work This")))); ok("... another board's doesn't", "1110", will(S(projectItems=status("Work This", 8))))
 ok("a blocker of a P2 runs as P2", "1111", will(S(blocking=[dep("acme/widget#9", labels=["P2-high"])]))); ok("... not of one that is on hold itself", "1110", will(S(blocking=[dep("acme/widget#9", labels=["P2-high", "on-hold"])])))
+asked = lambda: [x for r, a in G.calls for x in a if x.startswith("query=") and ":issue(number:" in x]
+new(issue(1, blocking=[dep("acme/widget#9", labels=["P2-high"])]), issue(2)); d = I.triage()["issues"]; ok("a list reads the labels of blocked issues in a second query, only for an issue that blocks some", (["1111", "1110"], 1, True, False), ([will(i) for i in d], len(asked()), "i1:issue(number:1)" in asked()[0], "i2:" in asked()[0]))
+new(issue(1), issue(2)); I.triage(); ok("... and not at all where nothing is blocked", 0, len(asked()))
+new(*[issue(n, blocking=[dep("acme/widget#900", labels=["P2-high"])]) for n in range(1, 61)]); d = I.triage(); ok("... for a long list in parts, on each page", (60, {"1111"}, 3), (len(d["issues"]), {will(i) for i in d["issues"]}, len(asked())))
+x = issue(1, blocking=[dep("acme/widget#9")]); x["blocking"]["totalCount"] = 60; new(x); ok("... more of them than can be read: an error, not a guess", (0, 1), (len(I.triage()["issues"]), len(I.triage()["errors"])))
+x = issue(1, blocking=[dep("acme/widget#9")]); x["blocking"]["nodes"][0]["labels"]["totalCount"] = 101; new(x); ok("... more labels than can be read: an error, too", 1, len(I.triage()["errors"]))
+
+def cost(q):
+    """GitHub's points for a query, by its published rule: each list is asked for once per item of the list around it; that sum, divided by 100."""
+    total, sizes, last = 0, [1], 1
+    for m in re.finditer(r"\((?:[^()]*\b(?:first|last):(\d+))?[^()]*\)|[{}]", q[q.index("{"):]):
+        if m[0] == "{": sizes.append(sizes[-1] * last); last = 1
+        elif m[0] == "}": sizes.pop(); last = 1
+        elif m[1]: total += sizes[-1]; last = int(m[1])
+    return max(1, round(total / 100))
+OLD = I.LIST_Q.replace(I.BLOCKED_BARE, I.BLOCKED)
+ok("the rule gives what GitHub itself said on December 26, 2026 (a dry run): 28 with all labels, 8 with ten blocked issues", (28, 8), (cost(OLD), cost(OLD.replace("blocking(first:50)", "blocking(first:10)"))))
+ok("a page of the list costs 3 points", 3, cost(I.LIST_Q))
+new(*[issue(n, blocking=[dep("acme/widget#900")]) for n in range(1, 26)]); I.triage(); ok("... and the labels for 25 issues that block one each 2 more", [2], [cost(x) for x in asked()])
+ok("one issue costs 1", 1, cost(I.SHOW_Q))
 x = one(issue(1), floor="P2"); ok("the floor", ("1100", ["the floor is P2"]), (will(x), x["starts"]["P3"]["held_by"])); x = one(issue(1), tabs=()); ok("no orchestrator", ("0000", ["no orchestrator is running"]), (will(x), x["starts"]["P1"]["held_by"]))
 ok("an agent's tab is open", "0000", will(one(issue(1), tabs=("Orchestrator (widget)", "widget-1 a fix")))); ok("a tab of issue 12 isn't one of issue 1", "1110", will(one(issue(1), tabs=("Orchestrator (widget)", "widget-12 a fix"))))
 new(issue(1)); pdo_config.new_work_paused = lambda: {"at": 1}; ok("new work is paused", "0000", will(I.triage()["issues"][0])); new(issue(1)); pdo_config.priority_issues = lambda: ({"acme/widget#1"}, "ahead"); ok("a team priority starts P4 too", "1111", will(I.triage()["issues"][0]))

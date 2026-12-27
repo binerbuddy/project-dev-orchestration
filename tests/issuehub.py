@@ -100,7 +100,10 @@ class Hub:
             c = [self.comment(c) for c in i.get("comments", [])]
             x["issue"] = {"comments": page(c, 100)} if "comments(first" in q else {**self.node(repo, v["n"]), "comments": {"totalCount": len(c), "nodes": c[-20:]}}
         elif "issues(" in q:
-            x["issues"] = page([self.node(repo, n) for n, i in sorted(r["issues"].items(), key=lambda t: int(t[0])) if i.get("state", "OPEN") == "OPEN" and "needs-triage" in i.get("labels", [])], 50)
+            rows = [self.node(repo, n) for n, i in sorted(r["issues"].items(), key=lambda t: int(t[0])) if i.get("state", "OPEN") == "OPEN" and "needs-triage" in i.get("labels", [])]
+            for b in (b for i in rows for b in i["blocking"]["nodes"]):
+                b.pop("labels")  # the list doesn't ask for them
+            x["issues"] = page(rows, 50)
         else:
             x.update(issueTypes={"nodes": [{"name": t, "isEnabled": True} for t in r.get("types", [])]}, labels=page([{"name": l} for l in r["labels"]], 100))
         return out(0, {"data": {"repository": x}})
